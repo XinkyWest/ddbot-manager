@@ -1,0 +1,83 @@
+{
+  "deleted": [
+    {
+      "path": "DDbot管理器\\DDBOTManager_prev-20261011-005857.exe",
+      "sha256_12": "e1b96622bc4b",
+      "bytes": 229376
+    },
+    {
+      "path": "DDbot管理器\\DDBOTManager_prev-20261011-010943.exe",
+      "sha256_12": "e986a6e12e6f",
+      "bytes": 231424
+    },
+    {
+      "path": "DDbot管理器\\DDBOTManager_prev-20261011-012111.exe",
+      "sha256_12": "d614d6906a5c",
+      "bytes": 231424
+    },
+    {
+      "path": "DDbot管理器\\manager.log",
+      "sha256_12": "1cf4f728e9cd",
+      "bytes": 15374
+    },
+    {
+      "path": "ui-assert-results.txt",
+      "sha256_12": "6f404d17e349",
+      "bytes": 936
+    },
+    {
+      "path": "docs\\evidence\\legacy-build-20261010.exe",
+      "sha256_12": "ef27e5315c97",
+      "bytes": 223232
+    },
+    {
+      "path": "DDBOT\\DDBOT-WSa.exe.bak",
+      "sha256_12": "3c8ae4fa9558",
+      "bytes": 42271744
+    }
+  ],
+  "archived": [
+    {
+      "from": "DDbot管理器\\测试执行-轮1-A.md",
+      "to": "docs\\archive\\测试执行-轮1-A.md"
+    },
+    {
+      "from": "DDbot管理器\\测试执行-轮1-B.md",
+      "to": "docs\\archive\\测试执行-轮1-B.md"
+    },
+    {
+      "from": "DDbot管理器\\测试执行-轮2-T.md",
+      "to": "docs\\archive\\测试执行-轮2-T.md"
+    },
+    {
+      "from": "DDbot管理器\\测试报告.md",
+      "to": "docs\\archive\\测试报告.md"
+    },
+    {
+      "from": "DDbot管理器\\测试用例-轮2.md",
+      "to": "docs\\archive\\测试用例-轮2.md"
+    },
+    {
+      "from": "DDbot管理器\\测试用例.md",
+      "to": "docs\\archive\\测试用例.md"
+    },
+    {
+      "from": "DDbot管理器\\轮次记录.md",
+      "to": "docs\\archive\\轮次记录.md"
+    },
+    {
+      "from": "测试用例.md",
+      "to": "docs\\archive\\DDManager__测试用例.md"
+    },
+    {
+      "from": "notify.bot.offline.tmpl",
+      "to": "docs\\archive\\notify.bot.offline.tmpl"
+    },
+    {
+      "from": "notify.bot.online.tmpl",
+      "to": "docs\\archive\\notify.bot.online.tmpl"
+    }
+  ],
+  "missing": [],
+  "errors": []
+}

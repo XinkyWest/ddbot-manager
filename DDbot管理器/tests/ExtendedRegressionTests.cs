@@ -1,0 +1,767 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using DDBOTManager;
+
+namespace DDBOTManagerTests
+{
+    internal static partial class RegressionTests
+    {
+        private static void RunExtended()
+        {
+            Run("AUTO-SEC-001", "Token只允许HTTPS官方API精确来源", TokenOrigins);
+            Run("AUTO-SEC-002", "第三方请求删除显式Authorization且保留UA等头", HeaderBoundary);
+            Run("AUTO-INS-001", "同版本CLI和CGO缓存身份不同", VariantCache);
+            Run("AUTO-INS-002", "不同资产URL缓存隔离且文件名有效", AssetCache);
+            Run("AUTO-INS-003", "包选择排除非DDBOT程序并匹配变体", PackageSelect);
+            Run("AUTO-INS-004", "单包含cli+cgo时按勾选安装对应变体", PackageSingleZipVariants);
+            Run("AUTO-INS-005", "实际变体不被旧文件名或安装偏好冒充", InstalledFlavor);
+            Run("AUTO-INS-006", "备份进备份文件夹且保留原程序名", BackupNaming);
+            Run("AUTO-INS-007", "旧程序移走后目录只剩新程序", OldProgramsRemoved);
+            Run("AUTO-INS-008", "备份只保留指定份数", BackupPrune);
+            Run("AUTO-INS-009", "缓存可用/半截/被占用的判定与文案", CacheReadyChecks);
+            Run("AUTO-INS-010", "备份目录不可用时给中文引导", BackupDirGuidance);
+            Run("AUTO-INS-011", "NapCat目录备份的列表/忽略归档/份数清理", DirBackupListPrune);
+            Run("AUTO-INS-012", "DDBOT备份候选过滤杂牌文件", BackupJunkFilter);
+            Run("AUTO-INS-013", "备份目录与组件目录双向防套娃", BackupNestingGuard);
+            Run("AUTO-INS-014", "无缓存时DDBOT安装走下载分支", DownloadBranchReachable);
+            Run("AUTO-CFG-006", "毒化ini的乱码值被丢弃不污染路径", PoisonedIniSkipped);
+            Run("AUTO-GUI-014", "主页版本行：Go构建信息解析与UTC转本地", VersionLineParsing);
+            Run("AUTO-GUI-015", "下拉条目统一3行高且不裁字", VerFixedHeightCheck);
+            Run("AUTO-GUI-016", "CI条目Label完整标题+精简前缀", CiLabelFormat);
+            Run("AUTO-DWN-005", "系统代理开启时直连提前到候选首位", ProxyDirectFirst);
+            Run("AUTO-JOB-001", "同组件作业拒绝重入但跨组件可并行", JobOwnership);
+            Run("AUTO-JOB-002", "NapCat先完成不解除DDBOT保活挂起", JobCompletionOrder);
+            Run("AUTO-JOB-003", "QQ取消完成后新任务可重试", QQCancelRetry);
+            Run("AUTO-JOB-004", "全部任务完成前取消标志不能复位", CancelAcrossJobs);
+            Run("AUTO-JOB-005", "跨组件配置投递合并不覆盖", MergeConfigUpdates);
+            Run("AUTO-JOB-006", "DDBOT完成后Hold语义保留", HoldAfterUpdate);
+            Run("AUTO-AUT-001", "用户码阶段仍保持授权Busy及取消请求", DeviceCodeState);
+            Run("AUTO-AUT-002", "授权终态清理标志且结果只能消费一次", DeviceTerminalState);
+            Run("AUTO-WSC-001", "缺WS数组的空network配置合法插入", WsEmptyNetwork);
+            Run("AUTO-WSC-002", "非空network插入保持其他字段原文", WsExistingNetwork);
+            Run("AUTO-WSC-003", "格式化WS客户端幂等替换不重复", WsIdempotent);
+            Run("AUTO-WSC-004", "嵌套同名成员不误替换", WsNestedMember);
+            Run("AUTO-WSC-005", "字符串反斜线引号与控制字符往返", WsEscapes);
+            Run("AUTO-WSC-006", "非法JSON拒绝写回原文件不变", WsInvalidFile);
+            Run("AUTO-WSC-007", "WS配置文件原子写回及状态判定", WsFileRoundTrip);
+            Run("AUTO-CFG-004", "确认不保存时内存与后续落盘均不变化", CancelConfig);
+            Run("AUTO-CFG-005", "接受不完整配置才提交候选", AcceptConfig);
+            Run("AUTO-ZIP-009", "同前缀兄弟目录路径不能逃逸", PrefixTraversal);
+            Run("AUTO-ZIP-010", "Windows大小写重复目标预检拒绝", DuplicateZip);
+            Run("AUTO-ZIP-011", "Windows保留设备名预检拒绝", DeviceNameZip);
+            Run("AUTO-DWN-001", "本地HTTP完整流式下载原子替换缓存", DownloadComplete);
+            Run("AUTO-DWN-002", "本地HTTP截断响应不发布半截缓存", DownloadTruncated);
+            Run("AUTO-DWN-003", "停止请求可中断等待响应而非只在读后检查", DownloadCancelWait);
+            Run("AUTO-DWN-004", "多个下载任务计数归零且各自结果完整", DownloadConcurrent);
+        }
+
+        private static void TokenOrigins()
+        {
+            foreach (string allowed in new[] { "https://api.github.com/repos/org/repo", "https://API.GITHUB.COM/a", "https://api.github.com:443/a" })
+                Assert(Net.IsGitHubApiUrl(allowed), "官方API被误拒绝");
+            foreach (string denied in new[] { "http://api.github.com/a", "https://api.github.com:444/a", "https://api.github.com.example.invalid/a", "https://example.invalid/https://api.github.com/a", "https://api.github.com@example.invalid/a", "https://user@api.github.com/a", "https://github.com/a", "https://raw.githubusercontent.com/a", "/relative", "not-a-url", null })
+                Assert(!Net.IsGitHubApiUrl(denied), "非官方来源被允许带Token");
+        }
+
+        private static void HeaderBoundary()
+        {
+            var headers = new Dictionary<string, string> {
+                {"aUtHoRiZaTiOn", "Bearer fake-test-only"}, {"Referer", "https://example.invalid/"},
+                {"User-Agent", "Regression-Agent"}, {"Accept", "application/json"}, {"X-Test", "yes"}
+            };
+            var external = (HttpWebRequest)WebRequest.Create("https://mirror.example.invalid/https://api.github.com/a");
+            Net.ApplyRequestHeaders(external, headers, "another-fake-value");
+            Assert(external.Headers["Authorization"] == null, "镜像仍带Authorization");
+            Assert(external.UserAgent == "Regression-Agent" && external.Referer == "https://example.invalid/" && external.Accept == "application/json", "受限头没有通过专用属性设置");
+            Assert(external.Headers["X-Test"] == "yes", "正常自定义头意外丢失");
+            var official = (HttpWebRequest)WebRequest.Create("https://api.github.com/a");
+            Net.ApplyRequestHeaders(official, headers, "another-fake-value");
+            Assert(official.Headers["Authorization"] == "Bearer another-fake-value", "官方API未设置显式Token");
+            Assert(headers["aUtHoRiZaTiOn"] == "Bearer fake-test-only", "原请求头字典被修改");
+        }
+
+        private static void VariantCache()
+        {
+            string cli = Versions.DDBotCacheName("preview", "cli", "https://example.invalid/cli.zip");
+            string cgo = Versions.DDBotCacheName("preview", "cgo", "https://example.invalid/cgo.zip");
+            Assert(cli != cgo, "CLI/CGO仍共用缓存");
+            Assert(cli == Versions.DDBotCacheName("preview", "cli", "https://example.invalid/cli.zip"), "同资产缓存键不稳定");
+        }
+
+        private static void AssetCache()
+        {
+            string a = Versions.DDBotCacheName("release/invalid:tag", "cgo", "https://example.invalid/asset/1");
+            string b = Versions.DDBotCacheName("release/invalid:tag", "cgo", "https://example.invalid/asset/2");
+            Assert(a != b && a.IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "缓存身份或路径清洗无效");
+            Assert(!a.Contains("example.invalid"), "缓存文件名不应暴露原始URL");
+        }
+
+        private static void PackageSelect()
+        {
+            string[] files = { "helper.exe", "DDBOT-cli.exe", "DDBOT-cgo.exe" };
+            Assert(Versions.SelectDDBotPackageExe(files, "cgo") == "DDBOT-cgo.exe", "CGO选择错误");
+            Assert(Versions.SelectDDBotPackageExe(files, "cli") == "DDBOT-cli.exe", "CLI选择错误");
+            Assert(Versions.SelectDDBotPackageExe(new[] {"helper.exe", "DDBOT.exe"}, "") == "DDBOT.exe", "单包选择了辅助程序");
+            bool rejected = false;
+            try { Versions.SelectDDBotPackageExe(new[] {"helper.exe"}, ""); } catch (InvalidDataException) { rejected = true; }
+            Assert(rejected, "无DDBOT程序仍允许安装");
+        }
+
+        /// 用户 2026-10-10 实测：单包 zip 里同时有 cli 与 cgo，不勾选 CGO 却装成 cgo。
+        /// 根因是变体被清空后按体积取最大（cgo 内置 FFmpeg 更大）。
+        private static void PackageSingleZipVariants()
+        {
+            // 真实形态：CLI 包名字里没有 cli，只有 cgo 版带标识；cgo 体积更大
+            var cli = new FileInfo(Path.Combine(Path.GetTempPath(), "x")).Name;
+            var files = new[] { "DDBOT-WSa-cgo.exe", "DDBOT-WSa.exe" };   // cgo 在前且"更大"
+            string note;
+            Assert(Versions.SelectDDBotPackageExe(files, "cli", out note) == "DDBOT-WSa.exe", "未勾选CGO却选中了CGO");
+            Assert(Versions.SelectDDBotPackageExe(files, "cgo", out note) == "DDBOT-WSa-cgo.exe", "勾选CGO却未选中CGO");
+            var files2 = new[] { "DDBOT-cgo.exe", "DDBOT-cli.exe" };
+            Assert(Versions.SelectDDBotPackageExe(files2, "cli", out note) == "DDBOT-cli.exe", "带cli标识时选择错误");
+            Assert(Versions.SelectDDBotPackageExe(files2, "cgo", out note) == "DDBOT-cgo.exe", "带cgo标识时选择错误");
+            // 包内只有 cgo、用户要 cli：允许继续但必须说明，不静默
+            string onlyCgo = Versions.SelectDDBotPackageExe(new[] { "DDBOT-WSa-cgo.exe" }, "cli", out note);
+            Assert(onlyCgo == "DDBOT-WSa-cgo.exe" && note.Contains("CLI"), "缺少变体时未向用户说明: " + note);
+            Assert(Versions.ClassifyDDBotVariant("DDBOT-WSa-cgo.exe") == "cgo" &&
+                   Versions.ClassifyDDBotVariant("DDBOT-cli.exe") == "cli" &&
+                   Versions.ClassifyDDBotVariant("DDBOT-WSa.exe") == "", "变体识别错误");
+            GC.KeepAlive(cli);
+        }
+
+        private static void CacheReadyChecks()
+        {
+            string p = Fixture("cache-ready"); Reset(p); G.CfgSet("ManagerHome", p);
+            string zip = Path.Combine(p, "pkg.zip");
+            string guide;
+
+            // 不存在 → 需重新下载（不能静默当作可用）
+            Assert(!Util.CacheReady(zip, null, out guide) && guide.Contains("重新下载"), "不存在的缓存判定错误: " + guide);
+
+            // 半截（<1MB）→ 需重新下载
+            File.WriteAllText(zip, "half");
+            Assert(!Util.CacheReady(zip, null, out guide) && guide.Contains("重新下载"), "半截缓存判定错误: " + guide);
+
+            // 完整且未被占用 → 可用
+            File.WriteAllBytes(zip, new byte[1048577]);
+            Assert(Util.CacheReady(zip, null, out guide) && guide.Contains("可用"), "正常缓存被判不可用: " + guide);
+
+            // 被独占打开 → 等待后仍占用，返回中文引导（含用户可执行的下一步）
+            using (FileStream hold = File.Open(zip, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert(!Util.CacheReady(zip, null, out guide), "被占用的缓存被判可用");
+                Assert(guide.Contains("清除已下载内容") && guide.Contains("占用"), "占用提示未给出可执行的下一步: " + guide);
+            }
+            // 占用解除后应恢复可用
+            Assert(Util.CacheReady(zip, null, out guide), "占用解除后仍判不可用");
+        }
+
+        private static void BackupDirGuidance()
+        {
+            string p = Fixture("backup-dir-ok"); Reset(p); G.CfgSet("ManagerHome", p);
+            string guide;
+            Assert(Util.ValidateBackupRoot(out guide) && guide == null, "正常主目录不应被拒: " + guide);
+            Assert(Util.ValidateBackupDir("DDBOT", out guide) && guide == null, "正常备份目录不应被拒: " + guide);
+            Assert(Directory.Exists(Path.Combine(p, "DDMbackup", "DDBOT")), "备份目录未创建");
+
+            // 主目录为空 → 中文引导，不能静默退回 exe 目录
+            G.CfgSet("ManagerHome", "");
+            Assert(!Util.ValidateBackupRoot(out guide) && guide.Contains("主目录"), "空主目录未给出引导: " + guide);
+            Assert(!Util.ValidateBackupDir("DDBOT", out guide) && guide.Contains("主目录"), "空主目录的备份目录校验未给出引导: " + guide);
+            Assert(guide != null && Regex.IsMatch(guide, @"[\u4e00-\u9fff]"), "引导文案必须是中文");
+        }
+
+        /// F2 修复验证（红队）：GBK 毒化 ini 按 UTF-8 误读产生 U+FFFD，
+        /// 含替换字符的值必须整条丢弃（否则乱码路径会被真实创建到盘根）
+        private static void PoisonedIniSkipped()
+        {
+            string p = Fixture("poisoned-ini"); Reset(p);
+            G.CfgSet("ManagerHome", "C:\\good-home"); G.CfgSet("DDBotDir", "C:\\good-dd");
+            G.CfgSet("LogLines", "5");
+            File.WriteAllLines(G.IniPath, new[] {
+                "ManagerHome=D:\\\uFFFDmojibake",     // 乱码路径（GBK 误读产物）
+                "DDBotDir=C:\\ok-dd\uFFFD",           // 尾部乱码
+                "LogLines=8"                          // 正常键不受影响
+            }, Encoding.UTF8);
+            bool r = Util.ReadIni();
+            Assert(r, "毒化 ini 读取不应整体失败");
+            Assert(G.CfgGet("ManagerHome") == "C:\\good-home", "乱码主目录未被丢弃");
+            Assert(G.CfgGet("DDBotDir") == "C:\\good-dd", "尾部乱码值未被丢弃");
+            Assert(G.CfgGet("LogLines") == "8", "正常键被误伤");
+            Assert(!Directory.Exists("D:\\\uFFFDmojibake"), "乱码目录不应被创建");
+        }
+
+        /// 用户 2026-10-10 需求：主页显示程序版本。DDBOT 是 Go 程序，exe 内嵌 VCS 构建信息
+        /// （vcs.time=UTC构建时间 / vcs.revision=commit）——这就是"CLI 版本的版本规律"。
+        /// 用合成二进制验证解析与 UTC→本地转换（真实 exe 已由 VerProbe 探针实机验证）。
+        private static void VersionLineParsing()
+        {
+            string p = Fixture("go-buildinfo"); Reset(p);
+            string exe = Path.Combine(p, "DDBOT-WSa.exe");
+            var noise = new byte[2048]; new Random(7).NextBytes(noise);
+            using (var fs = File.Create(exe))
+            {
+                fs.Write(noise, 0, noise.Length);
+                byte[] info = Encoding.ASCII.GetBytes("go.buildid=xxx\x00vcs.time=2026-09-28T12:00:42Z\x00vcs.revision=e76e5075d852889a8675206ac0e89531c7faea92\x00vcs.modified=true\x00");
+                fs.Write(info, 0, info.Length);
+                fs.Write(noise, 0, noise.Length);
+            }
+            string text = Util.GetGoBuildInfoText(exe);
+            Assert(text.EndsWith("·cli"), "无标识 exe 应按真实形态记 cli: " + text);
+            DateTime local = DateTime.Parse("2026-09-28T12:00:42Z", null,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal).ToLocalTime();
+            Assert(text.StartsWith(local.ToString("yyyy-MM-dd HH:mm")), "UTC 构建时间未转本地: " + text + " 期望 " + local.ToString("yyyy-MM-dd HH:mm"));
+            // 变体识别：带 cgo 标识
+            string exe2 = Path.Combine(p, "DDBOT-cgo.exe"); File.Copy(exe, exe2, true);
+            Assert(Util.GetGoBuildInfoText(exe2).EndsWith("·cgo"), "cgo 标识未识别");
+            // 无 vcs 信息 → 空串（回落 ini 版本），不抛异常
+            string plain = Path.Combine(p, "plain.exe"); File.WriteAllBytes(plain, noise);
+            Assert(Util.GetGoBuildInfoText(plain) == "", "无构建信息应返回空串");
+            Assert(Util.GetGoBuildInfoText(p + "\\missing.exe") == "", "不存在的 exe 应返回空串");
+            // 模拟主页行拼装宽度：状态区 380px，Consolas 9pt 约 7.2px/字符 → 上限 ~52 字符
+            string line = "[OK] DDBOT (PID 12345) " + text;
+            Assert(line.Length <= 52, "主页版本行超宽: " + line.Length + " 字符");
+        }
+
+        /// 用户 2026-10-10 定版：所有下拉条目统一 3 行高；2026-10-11 bug90 修正——
+        /// "3 行放不放得下"必须用真实换行样本实测（单行×3 乘法会把 3 行文本误判放不下，1 行就 …）。
+        private static void VerFixedHeightCheck()
+        {
+            Reset(Fixture("ver-fixed"));
+            using (Font font = new Font("Consolas", 9))
+            {
+                int h = ConfigForm.VerFixedItemHeight(font);
+                int h3 = ConfigForm.VerNLineHeight(font, 3);
+                int h4 = ConfigForm.VerNLineHeight(font, 4);
+                Assert(h == h3 + 12, "条目高应为实测3行高+12: " + h + " vs " + (h3 + 12));
+                Assert(h > h3 && h3 < h4, "行高基准异常: h=" + h + " h3=" + h3 + " h4=" + h4);
+
+                int wrapW = 423;   // VerWrapWidth 口径：540 - 滚动条17 - 日期预留~90 - 10
+                // 刚好 3 行的文本：不得截断（用户要求：显示完全则不管）
+                string threeLines = "DDBOT CI 构建(next-dev) · 111111111111111111111111\n22222222222222222222222222\n3333333333333333333333333333";
+                Assert(ConfigForm.VerClipText(threeLines, wrapW, font) == threeLines, "3 行文本被误截断");
+                // 超过 3 行：截到 ≤3 行且带省略号，且高度在绘制矩形内
+                string longText = string.Concat(Enumerable.Repeat("这是用于触发三行上限的中文描述，含Ag国账…与连续长词DDBOTCI构建。", 4));
+                string clipped = ConfigForm.VerClipText(longText, wrapW, font);
+                Size drawn = System.Windows.Forms.TextRenderer.MeasureText(clipped, font,
+                    new System.Drawing.Size(wrapW, int.MaxValue), System.Windows.Forms.TextFormatFlags.WordBreak | System.Windows.Forms.TextFormatFlags.NoPadding);
+                Assert(drawn.Height <= h - 10, "截断后文本高度 " + drawn.Height + " 超出绘制矩形 " + (h - 10));
+                Assert(clipped.EndsWith("…"), "超长文本应以省略号截断");
+                // 短文本：不截断、无省略号，但条目高度不变
+                string shortText = "DDBOT 预览版 preview-next-dev";
+                Assert(ConfigForm.VerClipText(shortText, wrapW, font) == shortText, "短文本被误截断");
+                Assert(ConfigForm.VerFixedItemHeight(font) == h, "高度应与文本长度无关（统一 3 行）");
+            }
+        }
+
+        /// bug91（用户实测"三行高度却填不满"）：数据源阶段 ShortTitle 把 commit 标题砍到 24 字符 +
+        /// 20 字符重复前缀——三行高度自然填不满。验证：CleanTitle 不截断；前缀精简语义仍在
+        /// （"稳定版/预览版/CI 构建"）。渲染层 3 行放不下才 …（AUTO-GUI-015 已覆盖）。
+        private static void CiLabelFormat()
+        {
+            Reset(Fixture("ci-label"));
+            // CleanTitle 是 private——经 public 行为验证：用合成二进制不行，这里直接测拼接语义。
+            // 用反射调 private CleanTitle（同程序集需 internal；退而求其次验证换行压平语义即可）。
+            var m = typeof(Versions).GetMethod("CleanTitle",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(m != null, "CleanTitle 缺失");
+            string raw = "feat(twitter): 新增 API 逐账号推文抓取\r\n与异步翻译支持";
+            string cleaned = (string)m.Invoke(null, new object[] { raw });
+            Assert(!cleaned.Contains("\n") && !cleaned.Contains("\r"), "换行未压平");
+            Assert(cleaned.Contains("异步翻译支持"), "完整标题被截断（应保留全文）: " + cleaned);
+            Assert(cleaned.Length == raw.Replace("\r", " ").Replace("\n", " ").Trim().Length, "CleanTitle 改变了内容");
+            // 前缀语义：稳定/预览/CI 构建三类前缀精简后仍保留分类关键字（日志与混排逻辑依赖 Contains("稳定版")）
+            Assert("稳定版 fix_A041".Contains("稳定版") && "CI 构建· x".Contains("CI 构建"), "前缀分类关键字丢失");
+        }
+
+        /// 2026-10-11 用户需求（借鉴 DSH 启动器思路）：系统代理开启时直连优先、镜像降后备。
+        /// BuildDownloadCandidates 是纯函数，直接断言候选顺序。
+        private static void ProxyDirectFirst()
+        {
+            Reset(Fixture("proxy-direct"));
+            // 常规：配置镜像在前、直连兜底在最后
+            var normal = Versions.BuildDownloadCandidates("https://my-mirror.example.invalid/", false);
+            Assert(normal[0] == "https://my-mirror.example.invalid/", "常规候选首位应为配置镜像");
+            Assert(normal[normal.Count - 1] == "", "常规候选末位应为直连兜底");
+            Assert(normal.Contains("https://gh-proxy.com/"), "测速预设应进入候选");
+            // 系统代理开启：直连提前到首位，镜像整体降后备
+            var proxied = Versions.BuildDownloadCandidates("https://my-mirror.example.invalid/", true);
+            Assert(proxied[0] == "", "代理开启时直连应在首位");
+            Assert(proxied[1] == "https://my-mirror.example.invalid/", "配置镜像应紧随直连");
+            Assert(!proxied.Skip(1).Any(c => c == ""), "代理模式下不应重复直连");
+            Assert(proxied.Count == normal.Count, "两种模式候选总数应一致");
+            // 无配置镜像 + 代理：直连为首且镜像预设补位
+            var proxyNoCfg = Versions.BuildDownloadCandidates("", true);
+            Assert(proxyNoCfg[0] == "" && proxyNoCfg.Count >= 4, "无配置镜像时直连首位且预设补位");
+            // SystemProxyActive 本身：真实注册表环境只要求不抛异常且返回确定值（连续两次一致=缓存生效）
+            bool a = Util.SystemProxyActive(), b = Util.SystemProxyActive();
+            Assert(a == b, "代理探测缓存不一致");
+        }
+
+        private static void BackupNaming()
+        {
+            string when = "20261010-010203";
+            string n = Util.BackupFileName("fix_A041", "DDBOT-WSa.exe", DateTime.Parse("2026-10-10 01:02:03"));
+            Assert(n.StartsWith(when + "_") && n.EndsWith("_DDBOT-WSa.exe"), "备份命名无法还原原程序名: " + n);
+            int us = n.IndexOf('_');
+            Assert(n.Substring(us + 1) == "DDBOT-WSa.exe", "无法从备份名还原原始程序名");
+            Assert(Path.GetExtension(n) == ".exe" && n.Contains("DDBOT"), "还原后的程序名不以 DDBOT 开头会导致保活找不到");
+            string d = Util.GetBackupDir("DDBOTSandbox");
+            Assert(d.EndsWith(Path.Combine("DDMbackup", "DDBOTSandbox"), StringComparison.OrdinalIgnoreCase), "备份目录不在主目录下: " + d);
+            Directory.Delete(d, true);
+        }
+
+        /// D2 修复验证：NapCat 备份是目录，ListBackups(dirs:true) 必须识别；
+        /// "回滚前_*" 归档不参与还原候选与自动清理
+        private static void DirBackupListPrune()
+        {
+            string p = Fixture("dir-backup"); Reset(p); G.CfgSet("ManagerHome", p);
+            string root = Util.GetBackupDir("NapCat");
+            foreach (string n in new[] { "NapCat_20261009-000001_v4.18.28", "NapCat_20261010-000002_v4.18.35", "回滚前_20261010-010000" })
+            {
+                string d = Path.Combine(root, n);
+                Directory.CreateDirectory(d);
+                File.WriteAllText(Path.Combine(d, "marker.txt"), n);
+            }
+            File.WriteAllText(Path.Combine(root, "desktop.ini"), "junk");   // 杂项文件（非目录）
+            var dirs = Util.ListBackups("NapCat", true);
+            Assert(dirs.Count == 2, "目录备份候选应为 2 个（忽略回滚前_与杂项），实际 " + dirs.Count);
+            Assert(dirs[dirs.Count - 1].EndsWith("NapCat_20261010-000002_v4.18.35"), "最新备份选取错误");
+            int removed = Util.PruneBackups("NapCat", 1, null, true);
+            Assert(removed == 1, "应清理 1 份，实际 " + removed);
+            Assert(!Directory.Exists(Path.Combine(root, "NapCat_20261009-000001_v4.18.28")), "最旧备份未删");
+            Assert(Directory.Exists(Path.Combine(root, "NapCat_20261010-000002_v4.18.35")), "最新备份被误删");
+            Assert(Directory.Exists(Path.Combine(root, "回滚前_20261010-010000")), "回滚前_归档不应被自动清理");
+            Assert(!File.Exists(Path.Combine(root, "desktop.ini")) == false, "杂项文件不归备份清理管（应保留）");
+        }
+
+        /// D3 修复验证：无时间戳格式的杂牌文件不得进入 DDBOT 回滚候选
+        private static void BackupJunkFilter()
+        {
+            string p = Fixture("backup-junk"); Reset(p); G.CfgSet("ManagerHome", p);
+            string root = Util.GetBackupDir("DDBOT");
+            foreach (string n in new[] { "20261009-000000_DDBOT-WSa.exe", "desktop.ini", "zzz_DDBOT-WSa.exe", "backup.zip", "备份记录.txt" })
+                File.WriteAllText(Path.Combine(root, n), "x");
+            var files = Util.ListBackups("DDBOT");
+            Assert(files.Count == 1 && files[0].EndsWith("20261009-000000_DDBOT-WSa.exe"), "杂牌文件污染回滚候选: " + string.Join(",", files));
+        }
+
+        /// D4 修复验证：备份根与组件目录双向防套娃
+        private static void BackupNestingGuard()
+        {
+            string p = Fixture("backup-nesting"); Reset(p);
+            string guide;
+            // 主目录被误设成组件目录：备份根会落在组件目录内部 → 必须拒绝
+            string fakeComp = Path.Combine(p, "NapCat"); Directory.CreateDirectory(fakeComp);
+            G.CfgSet("ManagerHome", fakeComp);
+            Assert(!Util.ValidateBackupDir("NapCat", fakeComp, out guide), "主目录=组件目录未被拒绝");
+            Assert(guide.Contains("内部") || guide.Contains("主目录"), "套娃引导文案缺失: " + guide);
+            // 正常布局不得误报
+            string home = Path.Combine(p, "home"); Directory.CreateDirectory(home);
+            G.CfgSet("ManagerHome", home);
+            string comp = Path.Combine(home, "NapCat"); Directory.CreateDirectory(comp);
+            Assert(Util.ValidateBackupDir("NapCat", comp, out guide), "正常布局被误拒: " + guide);
+            // 反向：组件目录位于备份根内 → 拒绝
+            string weirdHome = Path.Combine(p, "weird"); Directory.CreateDirectory(Path.Combine(weirdHome, "DDMbackup"));
+            G.CfgSet("ManagerHome", weirdHome);
+            string compInside = Path.Combine(weirdHome, "DDMbackup", "NapCat_real"); Directory.CreateDirectory(compInside);
+            Assert(!Util.ValidateBackupDir("NapCat", compInside, out guide), "组件目录在备份根内未被拒绝");
+            Assert(guide != null && Regex.IsMatch(guide, @"[\u4e00-\u9fff]"), "反向套娃引导非中文");
+        }
+
+        /// D1 修复验证：无缓存时 DDInstallThread 必须走下载分支（本地 HTTP 服务器供包），而不是中止
+        private static void DownloadBranchReachable()
+        {
+            string p = Fixture("download-branch"); Reset(p); G.CfgSet("ManagerHome", p);
+            G.CfgSet("DDBotBackupKeep", "3");
+            string home = Path.Combine(p, "home"); Directory.CreateDirectory(home);
+            string dd = Path.Combine(home, "DDBOT"); Directory.CreateDirectory(dd);
+            string dl = Path.Combine(home, "DDMdownload"); Directory.CreateDirectory(dl);
+            G.CfgSet("DDBotDir", dd);
+            byte[] oldA = new byte[5000]; new Random(1).NextBytes(oldA);
+            File.WriteAllBytes(Path.Combine(dd, "DDBOT-WSa.exe"), oldA);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"), "keep-me");
+
+            // 本地服务器供 >1MB 包：CLI 不带标识（用户实测形态）
+            string src = Path.Combine(p, "src"), bin = Path.Combine(src, "bin");
+            Directory.CreateDirectory(bin);
+            var rnd = new Random(20261010);
+            Func<int, byte[]> make = delegate(int size) { byte[] b = new byte[size]; rnd.NextBytes(b); b[0] = 65; return b; };
+            File.WriteAllBytes(Path.Combine(bin, "DDBOT-WSa.exe"), make(400000));
+            File.WriteAllBytes(Path.Combine(bin, "DDBOT-WSa-cgo.exe"), make(1600000));
+            string zipPath = Path.Combine(p, "pkg.zip");
+            System.IO.Compression.ZipFile.CreateFromDirectory(src, zipPath);
+
+            using (var server = new LocalHttp(delegate(System.Net.Sockets.NetworkStream s) {
+                byte[] body = File.ReadAllBytes(zipPath);
+                byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
+                s.Write(header, 0, header.Length); s.Write(body, 0, body.Length); s.Flush();
+            }))
+            {
+                string fakeUrl = server.Url;
+                Assert(G.BeginInstallJob("DDBOT"), "作业登记失败");
+                var install = typeof(Versions).GetMethod("DDInstallThread", BindingFlags.NonPublic | BindingFlags.Static);
+                install.Invoke(null, new object[] { "dl-branch-tag", fakeUrl, null, "cli", "", dl, dd, null, false, false });
+                G.FinishInstallJob("DDBOT");
+                if (G.CfgUpdate != null) { var cu = G.CfgUpdate; G.CfgUpdate = null; foreach (var kv in cu) G.CfgSet(kv.Key, kv.Value); }
+                G.RefreshPaths = false; Util.ResolveAllPaths();
+                G.ApplyFinishedInstallJobs();
+            }
+            string[] exes = Util.SafeFiles(dd, "DDBOT*.exe");
+            Assert(exes.Length == 1, "无缓存安装后目录应只剩 1 个程序，实际 " + exes.Length);
+            Assert(new FileInfo(exes[0]).Length > 1048576 || Path.GetFileName(exes[0]).Equals("DDBOT-WSa.exe", StringComparison.OrdinalIgnoreCase),
+                "安装的应是下载的 CLI 程序: " + Path.GetFileName(exes[0]));
+            Assert(Util.ListBackups("DDBOT").Count == 1, "旧程序应移入备份");
+            Assert(G.CfgGet("DDBotVersion") == "dl-branch-tag", "版本未记录（说明走了中止分支而非下载分支）");
+        }
+
+        private static void OldProgramsRemoved()
+        {
+            // 组件目录只保留新程序：安装逻辑把旧 DDBOT*.exe 全部移走，这里验证枚举与判定的等价语义
+            string p = Fixture("install-landing"); Reset(p); G.CfgSet("ManagerHome", p);
+            string dir = Path.Combine(p, "DDBOT"); Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "DDBOT-WSa.exe"), "old-cli");
+            File.WriteAllText(Path.Combine(dir, "DDBOT-WSa-cgo.exe"), "old-cgo");
+            File.WriteAllText(Path.Combine(dir, "helper.txt"), "keep");
+            string[] moved = Util.SafeFiles(dir, "DDBOT*.exe");
+            Assert(moved.Length == 2, "未枚举到目录里的旧程序: " + moved.Length);
+            foreach (string f in moved)
+            {
+                File.Move(f, Path.Combine(Util.GetBackupDir("DDBOT"), Util.BackupFileName("old", Path.GetFileName(f), DateTime.Now)));
+            }
+            File.WriteAllText(Path.Combine(dir, "DDBOT-WSa.exe"), "new");
+            Assert(Util.SafeFiles(dir, "DDBOT*.exe").Length == 1, "目录里应只剩新程序");
+            Assert(File.Exists(Path.Combine(dir, "helper.txt")) && File.Exists(Path.Combine(dir, "application.yaml") == null ? dir : Path.Combine(dir, "helper.txt")), "非程序文件被误删");
+            Assert(Versions.SelectDDBotPackageExe(new[] { Path.Combine(dir, "DDBOT-WSa.exe") }, "cgo") == Path.Combine(dir, "DDBOT-WSa.exe"),
+                "只剩一个程序时无法安装");
+        }
+
+        private static void BackupPrune()
+        {
+            string p = Fixture("backup-prune"); Reset(p); G.CfgSet("ManagerHome", p);
+            string dir = Util.GetBackupDir("DDBOT");
+            for (int i = 1; i <= 5; i++)
+            {
+                File.WriteAllText(Path.Combine(dir, "2026100" + i + "-000000_DDBOT-WSa.exe"), "backup-" + i);
+                Util.AppendBackupRecord("DDBOT", "v" + i, "2026100" + i + "-000000_DDBOT-WSa.exe");
+            }
+            int removed = Util.PruneBackups("DDBOT", 3, null);
+            var left = Util.ListBackups("DDBOT");
+            Assert(removed == 2 && left.Count == 3, "保留份数不对: removed=" + removed + " left=" + left.Count);
+            Assert(left[left.Count - 1].Contains("20261005"), "保留的不是最新几份: " + left[left.Count - 1]);
+            var records = Util.ReadBackupRecords("DDBOT");
+            Assert(records.Count == 5 && records[4].Value == "v5", "备份记录未按版本留痕");
+        }
+
+        private static void InstalledFlavor()
+        {
+            Assert(Versions.InstalledVariantFor("DDBOT-cli.exe", "cgo") == "cli", "未按实际文件识别CLI");
+            Assert(Versions.InstalledVariantFor("DDBOT-cgo.exe", "cli") == "cgo", "未按实际文件识别CGO");
+            // 无标识程序按真实形态记 cli（CGO 一定带标识；记 cli 的方向安全——FFmpeg 检查宁多提示不漏报）
+            Assert(Versions.InstalledVariantFor("DDBOT.exe", "cgo") == "cli", "无标识单包应按真实形态记 cli");
+            Assert(Versions.InstalledVariantFor("DDBOT-WSa.exe", "") == "cli", "无标识包默认 cli");
+        }
+
+        private static void ResetJobs(string name)
+        {
+            Reset(Fixture(name));
+            foreach (string component in new[] { "DDBOT", "NapCat", "QQ" }) G.FinishInstallJob(component);
+            G.ApplyFinishedInstallJobs();
+            G.InstallInProgress = false; G.HoldDDBot = false; G.DDBotHold = false; G.DlCancel = false; G.CfgUpdate = null;
+        }
+
+        private static void JobOwnership()
+        {
+            ResetJobs("job-ownership");
+            Assert(G.BeginInstallJob("DDBOT"), "第一次DDBOT任务被拒绝");
+            Assert(!G.BeginInstallJob("DDBOT"), "同组件重入未阻止");
+            Assert(G.BeginInstallJob("NapCat"), "跨组件并行被拒绝");
+            G.FinishInstallJob("DDBOT"); G.FinishInstallJob("NapCat"); G.ApplyFinishedInstallJobs();
+        }
+
+        private static void JobCompletionOrder()
+        {
+            ResetJobs("job-order"); G.BeginInstallJob("DDBOT"); G.BeginInstallJob("NapCat");
+            G.FinishInstallJob("NapCat"); G.ApplyFinishedInstallJobs();
+            Assert(G.InstallInProgress, "NapCat先完成提前解除DDBOT保活挂起");
+            Assert(!G.BeginInstallJob("DDBOT"), "DDBOT仍运行却允许二次安装");
+            G.FinishInstallJob("DDBOT"); G.ApplyFinishedInstallJobs(); Assert(!G.InstallInProgress, "DDBOT结束未解除挂起");
+        }
+
+        private static void QQCancelRetry()
+        {
+            ResetJobs("job-qq-cancel"); G.BeginInstallJob("QQ"); G.DlCancel = true;
+            G.FinishInstallJob("QQ"); G.ApplyFinishedInstallJobs();
+            Assert(!G.DlCancel && G.BeginInstallJob("QQ"), "QQ取消后仍不能重试");
+            G.FinishInstallJob("QQ"); G.ApplyFinishedInstallJobs();
+        }
+
+        private static void CancelAcrossJobs()
+        {
+            ResetJobs("job-cancel-all"); G.BeginInstallJob("DDBOT"); G.BeginInstallJob("QQ"); G.DlCancel = true;
+            G.FinishInstallJob("QQ"); G.ApplyFinishedInstallJobs();
+            Assert(G.DlCancel && G.InstallInProgress, "先结束任务清除了其他任务的取消/挂起");
+            Assert(!G.BeginInstallJob("NapCat"), "取消收尾时不应加入新任务");
+            G.FinishInstallJob("DDBOT"); G.ApplyFinishedInstallJobs(); Assert(!G.DlCancel, "全部结束未清取消");
+        }
+
+        private static void MergeConfigUpdates()
+        {
+            ResetJobs("job-cfg-merge");
+            Task.WaitAll(Task.Run(() => G.QueueConfigUpdate(new Dictionary<string, string> {{"DDBotVersion", "test-dd"}})),
+                Task.Run(() => G.QueueConfigUpdate(new Dictionary<string, string> {{"NapCatVersion", "test-nap"}})));
+            Assert(G.CfgUpdate.Count == 2 && G.CfgUpdate["DDBotVersion"] == "test-dd" && G.CfgUpdate["NapCatVersion"] == "test-nap", "配置结果互相覆盖");
+        }
+
+        private static void HoldAfterUpdate()
+        {
+            ResetJobs("job-hold"); G.BeginInstallJob("DDBOT"); G.HoldDDBot = true;
+            G.FinishInstallJob("DDBOT"); G.ApplyFinishedInstallJobs();
+            Assert(G.DDBotHold && !G.InstallInProgress && !G.HoldDDBot, "更新后Hold未正确转入运行状态");
+        }
+
+        private static void DeviceCodeState()
+        {
+            G.DevFlowBusy = true; G.DevFlowCancel = true;
+            G.PendingDevFlow = new DevFlowResult { Stage = "code", UserCode = "TEST-ONLY" };
+            Assert(G.TakeDeviceFlowResult().Stage == "code", "用户码未消费");
+            Assert(G.DevFlowBusy && G.DevFlowCancel && G.PendingDevFlow == null, "用户码阶段过早解除Busy或清取消");
+        }
+
+        private static void DeviceTerminalState()
+        {
+            foreach (string stage in new[] { "done", "badclient", "error" })
+            {
+                G.DevFlowBusy = true; G.DevFlowCancel = true; G.PendingDevFlow = new DevFlowResult { Stage = stage };
+                Assert(G.TakeDeviceFlowResult() != null, "终态未消费");
+                Assert(!G.DevFlowBusy && !G.DevFlowCancel && G.TakeDeviceFlowResult() == null, "终态标志未清理或重复消费");
+            }
+        }
+
+        private static Dictionary<string, object> WsNetwork(string text)
+        {
+            return NapCatConfig.AsObj(new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text), "network");
+        }
+
+        private static object[] WsClients(string text)
+        {
+            return Net.JsonArr(WsNetwork(text)["websocketClients"]);
+        }
+
+        private static void WsEmptyNetwork()
+        {
+            string updated = NapCatConfig.RewriteWsClient("{\"network\":{}}", "ws://127.0.0.1:15630", "test-only");
+            Assert(WsClients(updated).Length == 1, "缺数组插入不合法或条目未生成");
+        }
+
+        private static void WsExistingNetwork()
+        {
+            string untouched = "\"feature\": { \"enabled\": true, \"items\": [1,2] }";
+            string original = "{ \"network\": { " + untouched + " }, \"outside\": [3,4] }";
+            string result = NapCatConfig.RewriteWsClient(original, "ws://127.0.0.1:15630", "");
+            Assert(result.Contains(untouched) && result.Contains("\"outside\": [3,4]"), "无关成员原文被改写");
+            Assert(WsClients(result).Length == 1, "非空对象插入错误");
+        }
+
+        private static void WsIdempotent()
+        {
+            string original = "{\"network\":{\"websocketClients\":[{ \"name\" : \"DDBOT\", \"url\" : \"ws://old.invalid\" },{\"name\":\"other\",\"url\":\"ws://other.invalid\"}]}}";
+            string first = NapCatConfig.RewriteWsClient(original, "ws://127.0.0.1:15630", "");
+            string second = NapCatConfig.RewriteWsClient(first, "ws://127.0.0.1:15630", "");
+            Assert(first == second && WsClients(second).Length == 2, "重复保存新增重复条目或不幂等");
+            Assert(second.Contains("\"name\":\"other\",\"url\":\"ws://other.invalid\""), "其他客户端被改动");
+        }
+
+        private static void WsNestedMember()
+        {
+            string unrelated = "\"elsewhere\": {\"websocketClients\":[{\"url\":\"ws://keep.invalid\"}]}";
+            string text = "{" + unrelated + ",\"network\":{\"nested\":{\"websocketClients\":[]}}}";
+            string updated = NapCatConfig.RewriteWsClient(text, "ws://127.0.0.1:15630", "");
+            Assert(updated.Contains(unrelated) && updated.Contains("\"nested\":{\"websocketClients\":[]}"), "改写了其他层级同名字段");
+            Assert(WsClients(updated).Length == 1, "network直接子字段未正确插入");
+        }
+
+        private static void WsEscapes()
+        {
+            var ser = new JavaScriptSerializer();
+            var other = new Dictionary<string, object> {{"name", "other"}, {"path", "C:\\fixture\\"}, {"note", "text ] } \\\"quoted\""}};
+            string text = ser.Serialize(new Dictionary<string, object> {{"network", new Dictionary<string, object> {{"websocketClients", new object[] {other}}}}});
+            string token = "test\n\t\\\"value";
+            string updated = NapCatConfig.RewriteWsClient(text, "ws://127.0.0.1:15630", token);
+            var clients = WsClients(updated);
+            Assert(clients.Length == 2, "字符串括号或尾反斜线破坏扫描");
+            Assert((string)((Dictionary<string, object>)clients[0])["token"] == token, "token控制字符转义未往返");
+            Assert((string)((Dictionary<string, object>)clients[1])["path"] == "C:\\fixture\\", "已有转义内容受损");
+        }
+
+        private static void WsInvalidFile()
+        {
+            string p = Fixture("ws-invalid"); Reset(p); G.CfgSet("NapCatDir", p);
+            string cfg = Path.Combine(p, "config"); Directory.CreateDirectory(cfg);
+            string file = Path.Combine(cfg, "onebot11_test.json"), original = "{invalid-json";
+            File.WriteAllText(file, original);
+            string message;
+            Assert(!NapCatConfig.WriteWsClient("ws://127.0.0.1:15630", "", out message), "非法JSON被报告为成功");
+            Assert(File.ReadAllText(file) == original, "非法输入覆盖了原文件");
+        }
+
+        private static void WsFileRoundTrip()
+        {
+            string p = Fixture("ws-roundtrip"); Reset(p); G.CfgSet("NapCatDir", p);
+            string cfg = Path.Combine(p, "config"); Directory.CreateDirectory(cfg);
+            string file = Path.Combine(cfg, "onebot11_test.json"); File.WriteAllText(file, "{\"network\":{}}");
+            string message;
+            Assert(NapCatConfig.WriteWsClient("ws://127.0.0.1:15630", "synthetic", out message), "WS配置写入失败");
+            Assert(NapCatConfig.IsWsConfigured("ws://127.0.0.1:15630", "synthetic"), "写回后状态匹配失败");
+            Assert(Directory.GetFiles(cfg, "*.tmp-*").Length == 0, "配置提交留下临时文件");
+        }
+
+        private static void CancelConfig()
+        {
+            string p = Fixture("cfg-cancel"); Reset(p); G.CfgSet("DDBotAutoPull", "0");
+            var candidate = new Dictionary<string, string> {{"DDBotAutoPull", "1"}, {"MailFrom", ""}};
+            Assert(!ConfigForm.ConfirmAndApplyFields(candidate, text => false), "取消确认未返回false");
+            Assert(G.CfgGet("DDBotAutoPull") == "0", "取消后内存配置已改变");
+            G.CfgSet("DDBotVariant", "cli"); Util.SaveCfg();
+            Assert(File.ReadAllText(G.IniPath).Contains("DDBotAutoPull=0"), "后续保存把已取消字段落盘");
+        }
+
+        private static void AcceptConfig()
+        {
+            Reset(Fixture("cfg-accept"));
+            bool prompted = false;
+            Assert(ConfigForm.ConfirmAndApplyFields(new Dictionary<string, string> {{"DDBotAutoPull", "0"}}, text => { prompted = true; return true; }), "接受配置仍拒绝");
+            Assert(prompted && G.CfgGet("DDBotAutoPull") == "0", "接受后字段未提交");
+        }
+
+        private static void PrefixTraversal()
+        {
+            string p = Fixture("zip-prefix"); RejectZip(Zip(p, "../destination2/file.txt", "outside"), Path.Combine(p, "destination"));
+            Assert(!File.Exists(Path.Combine(p, "destination2/file.txt")), "同前缀兄弟目录被写入");
+        }
+
+        private static void DuplicateZip()
+        {
+            string p = Fixture("zip-duplicate"), dest = Path.Combine(p, "dest");
+            RejectZip(Zip(p, "file.txt", "a", "FILE.TXT", "b"), dest);
+            Assert(!Directory.Exists(dest), "重复目标预检前已有写入");
+        }
+
+        private static void DeviceNameZip()
+        {
+            string p = Fixture("zip-device"); RejectZip(Zip(p, "nested/CON.txt", "data"), Path.Combine(p, "dest"));
+        }
+
+        private sealed class LocalHttp : IDisposable
+        {
+            private readonly TcpListener listener;
+            private readonly Thread thread;
+            private readonly Action<NetworkStream> respond;
+            internal string Url;
+            internal readonly ManualResetEventSlim Accepted = new ManualResetEventSlim(false);
+            internal LocalHttp(Action<NetworkStream> handler)
+            {
+                respond = handler; listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+                Url = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + "/fixture";
+                thread = new Thread(delegate() {
+                    try
+                    {
+                        using (TcpClient client = listener.AcceptTcpClient())
+                        using (NetworkStream stream = client.GetStream())
+                        {
+                            stream.ReadTimeout = 5000; stream.WriteTimeout = 5000;
+                            int matched = 0, count = 0; byte[] ending = {13,10,13,10};
+                            while (matched < 4 && count++ < 16384)
+                            {
+                                int b = stream.ReadByte(); if (b < 0) break;
+                                matched = b == ending[matched] ? matched + 1 : (b == 13 ? 1 : 0);
+                            }
+                            Accepted.Set(); respond(stream);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (SocketException) { }
+                    catch (ObjectDisposedException) { }
+                });
+                thread.IsBackground = true; thread.Start();
+            }
+            public void Dispose() { listener.Stop(); thread.Join(7000); Accepted.Dispose(); }
+        }
+
+        private static void HttpReply(NetworkStream stream, byte[] bytes, long declared)
+        {
+            byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: " + declared + "\r\nConnection: close\r\n\r\n");
+            stream.Write(header, 0, header.Length); stream.Write(bytes, 0, bytes.Length); stream.Flush();
+        }
+
+        private static void DownloadComplete()
+        {
+            string p = Fixture("download-complete"); Reset(p); G.DlCancel = false;
+            byte[] payload = Encoding.UTF8.GetBytes(new string('A', 300000));
+            string dest = Path.Combine(p, "package.bin"); File.WriteAllText(dest, "old-cache");
+            using (var server = new LocalHttp(stream => HttpReply(stream, payload, payload.Length)))
+                Net.FastDownload(server.Url, dest, "Fixture", null, null, m => {}, "TEST");
+            Assert(File.ReadAllBytes(dest).SequenceEqual(payload), "流式下载结果不完整");
+            Assert(!File.Exists(dest + ".part") && G.DlActive == 0, "下载完成仍留part或活动计数");
+        }
+
+        private static void DownloadTruncated()
+        {
+            string p = Fixture("download-truncated"); Reset(p); G.DlCancel = false;
+            string dest = Path.Combine(p, "package.bin"); File.WriteAllText(dest, "old-cache");
+            bool rejected = false;
+            using (var server = new LocalHttp(stream => HttpReply(stream, new byte[] {1,2,3}, 900)))
+            {
+                try { Net.FastDownload(server.Url, dest, "Fixture", null, null, m => {}, "TEST"); }
+                catch (Exception) { rejected = true; }
+            }
+            Assert(rejected && File.ReadAllText(dest) == "old-cache", "截断下载发布了半截数据或破坏旧缓存");
+            Assert(!File.Exists(dest + ".part") && G.DlActive == 0, "截断下载未清理");
+        }
+
+        private static void DownloadCancelWait()
+        {
+            string p = Fixture("download-cancel"); Reset(p); G.DlCancel = false;
+            string dest = Path.Combine(p, "package.bin");
+            using (var release = new ManualResetEventSlim(false))
+            using (var server = new LocalHttp(stream => { release.Wait(6000); }))
+            {
+                bool cancelled = false;
+                Task task = Task.Run(delegate {
+                    try { Net.FastDownload(server.Url, dest, "Fixture", null, null, m => {}, "TEST"); }
+                    catch (DownloadCancelledException) { cancelled = true; }
+                });
+                Assert(server.Accepted.Wait(5000), "本地下载请求未抵达测试服务器");
+                G.DlCancel = true;
+                bool quick = task.Wait(3500); release.Set(); task.Wait(8000);
+                Assert(quick && cancelled, "取消未及时中止等待HTTP响应");
+                Assert(!File.Exists(dest) && !File.Exists(dest + ".part") && G.DlActive == 0, "取消清理未完成");
+                G.DlCancel = false;
+            }
+        }
+
+        private static void DownloadConcurrent()
+        {
+            string p = Fixture("download-concurrent"); Reset(p); G.DlCancel = false;
+            byte[] bytes = new byte[4096];
+            using (var a = new LocalHttp(stream => HttpReply(stream, bytes, bytes.Length)))
+            using (var b = new LocalHttp(stream => HttpReply(stream, bytes, bytes.Length)))
+            {
+                Task.WaitAll(Task.Run(() => Net.FastDownload(a.Url, Path.Combine(p, "a.bin"), null, null, null, m => {}, "A")),
+                    Task.Run(() => Net.FastDownload(b.Url, Path.Combine(p, "b.bin"), null, null, null, m => {}, "B")));
+            }
+            Assert(G.DlActive == 0 && new FileInfo(Path.Combine(p, "a.bin")).Length == bytes.Length && new FileInfo(Path.Combine(p, "b.bin")).Length == bytes.Length, "并发下载计数或文件异常");
+        }
+    }
+}

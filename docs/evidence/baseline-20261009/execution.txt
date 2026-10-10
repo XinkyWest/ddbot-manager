@@ -1,0 +1,22 @@
+AUTO-LOG-001 FAIL InvalidOperationException: 重启首次写入清除了旧日志
+AUTO-LOG-002 FAIL InvalidOperationException: 期望640行，实际446行
+AUTO-LOG-003 FAIL InvalidOperationException: 达到阈值未生成历史日志
+AUTO-LOG-004 FAIL InvalidOperationException: 主目录失败后没有先尝试程序目录
+AUTO-LOG-005 FAIL InvalidOperationException: 全部目录不可写时失败状态仍为false
+AUTO-LOG-006 FAIL InvalidOperationException: 缺少同锁读取日志内容及版本的接口
+AUTO-ZIP-001 PASS 全部断言满足
+AUTO-ZIP-002 FAIL InvalidOperationException: 目录外文件被压缩包覆盖
+AUTO-ZIP-003 FAIL InvalidOperationException: 绝对路径覆盖了目录外文件
+AUTO-ZIP-004 FAIL InvalidOperationException: 发现后续非法条目前已覆盖合法条目
+AUTO-ZIP-005 FAIL InvalidOperationException: 大小写差异导致个人配置被覆盖
+AUTO-ZIP-006 FAIL InvalidOperationException: 反斜线条目绕过配置目录保留
+AUTO-ZIP-007 PASS 全部断言满足
+AUTO-ZIP-008 FAIL InvalidOperationException: 点前缀条目绕过配置保留
+AUTO-CFG-001 PASS 全部断言满足
+AUTO-CFG-002 PASS 全部断言满足
+AUTO-CFG-003 PASS 全部断言满足
+AUTO-NET-001 PASS 全部断言满足
+AUTO-TPL-001 PASS 全部断言满足
+AUTO-IO-001 PASS 全部断言满足
+AUTO-IO-002 PASS 全部断言满足
+TOTAL=21 PASS=9 FAIL=12

@@ -1,0 +1,50 @@
+{
+    "timestampUtc":  "2026-10-09T12:50:37.9861794Z",
+    "powershell":  "5.1.19041.4597",
+    "clr":  "4.0.30319.42000",
+    "os":  "Microsoft Windows NT 10.0.19045.0",
+    "compiler":  "2024-03-12T03:53:26.6772367Z",
+    "compileExit":  0,
+    "files":  [
+                  {
+                      "file":  "Util.cs",
+                      "sha256":  "a54629ccc60556a369cf35cf9cffb675e598e31253d3f69367aa24b3808f9612"
+                  },
+                  {
+                      "file":  "Net.cs",
+                      "sha256":  "75f58626c944ee5b365c5cdfbe64ce5ea3e2327cd09c9c9b91492f13aba071ee"
+                  },
+                  {
+                      "file":  "Versions.cs",
+                      "sha256":  "6e3cac6740d815c53b81eedc02700ef5b92c82088bd13af2ae5120d8cf8e9cd1"
+                  },
+                  {
+                      "file":  "Main.cs",
+                      "sha256":  "89aa387aee336061fbab4169f15fb82f4ce332a7b82c35faa955bb38f7bab093"
+                  },
+                  {
+                      "file":  "ConfigForm.cs",
+                      "sha256":  "5216838cd1f5f8994585b8e2dfbd2b38f8cf4827cdec696a1f5d41415b1317db"
+                  },
+                  {
+                      "file":  "BotConfig.cs",
+                      "sha256":  "e277466ec72411bb42d2d4df2e31c93abde1beaf03c1b9cf87abca154bcc032a"
+                  },
+                  {
+                      "file":  "SubsPage.cs",
+                      "sha256":  "0df8d3222c827c5216d2305420198872bca140ad3f9c636cf2f581f9d7b39d8f"
+                  },
+                  {
+                      "file":  "Templates.cs",
+                      "sha256":  "917f7c0d199242b193556be639e6fcac35f0a513970ce78a3e383df3ec518a81"
+                  },
+                  {
+                      "file":  "RegressionTests.cs",
+                      "sha256":  "1733e9f4b80c3cd0c8eb56b14bb26a2d847186e83fcd1bcbd67290a2299ae4ff"
+                  },
+                  {
+                      "file":  "run-tests.ps1",
+                      "sha256":  "fc30332af172e597512b360463b30b7763749942c987d12aadb48ab9ef73afa2"
+                  }
+              ]
+}

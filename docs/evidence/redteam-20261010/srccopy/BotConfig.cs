@@ -1,0 +1,615 @@
+// BotConfig.cs — DDBOT application.yaml 读写 + NapCat onebot 配置写入 + 各平台订阅启用/停用
+// 依据：D:\Desktop\DDManager\DDBOT\application.yaml 实测格式 + INSTALL.md 完整配置参考
+//       NapCat napcat.mjs WebsocketClientConfigSchema（name/enable/url/messagePostFormat/
+//       reportSelfMessage/reconnectInterval/token/debug/heartInterval）
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+namespace DDBOTManager
+{
+    // ================= 二维码弹窗（扫码监测 + 自动关闭 + X 关闭） =================
+    // 用途：NapCat QQ 登录码 / DDBOT B站登录码。扫码成功后二维码文件会被程序删除/不再更新
+    //   （实测：扫码成功后 NapCat/DDBOT 会清掉 qrcode.png），据此判定成功并自动关窗。
+    public class QrPopup : Form
+    {
+        private PictureBox pic;
+        private Label tip;
+        private Label statusLbl;
+        private Timer poll;
+        private string qrPath;
+        private int stableCount = 0;
+        private long lastSize = -1;
+        private DateTime lastChange;
+        public bool Scanned = false;
+        public event Action ClosedByScan;
+
+        public QrPopup(string title, string qrFile, string tipText, bool requireSettle)
+        {
+            qrPath = qrFile;
+            Text = title;
+            ClientSize = new Size(420, 470);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            Font = new Font("Microsoft Sans Serif", 9);
+
+            tip = new Label();
+            tip.Location = new Point(10, 8); tip.Size = new Size(400, 40);
+            tip.Text = tipText;
+            tip.ForeColor = Color.Firebrick;
+            tip.Font = new Font("Microsoft Sans Serif", 9, FontStyle.Bold);
+            Controls.Add(tip);
+
+            pic = new PictureBox();
+            pic.Location = new Point(40, 54); pic.Size = new Size(340, 340);
+            pic.SizeMode = PictureBoxSizeMode.Zoom;
+            pic.BackColor = Color.White;
+            Controls.Add(pic);
+
+            statusLbl = new Label();
+            statusLbl.Location = new Point(10, 402); statusLbl.Size = new Size(400, 22);
+            statusLbl.Text = "等待二维码…";
+            statusLbl.ForeColor = Color.DimGray;
+            Controls.Add(statusLbl);
+
+            Label hint = new Label();
+            hint.Location = new Point(10, 428); hint.Size = new Size(400, 34);
+            hint.Font = new Font("Microsoft Sans Serif", 8);
+            hint.Text = requireSettle
+                ? "扫码成功后本窗口会自动关闭；不需要扫码可直接点右上角 X 关闭。"
+                : "配置完成后本窗口会自动关闭；不需要配置可直接点右上角 X 关闭。";
+            Controls.Add(hint);
+
+            poll = new Timer();
+            poll.Interval = 1000;
+            poll.Tick += (s, e) => PollQr();
+            poll.Start();
+            FormClosed += (s, e) => { poll.Stop(); poll.Dispose(); };
+            Load += (s, e) => PollQr();
+        }
+
+        private void PollQr()
+        {
+            try
+            {
+                if (!File.Exists(qrPath))
+                {
+                    // 文件消失 = 扫码成功（程序登录后清理）或已过期
+                    if (stableCount > 0 || Scanned) Success();
+                    else statusLbl.Text = "二维码已被清理（可能已登录成功）";
+                    return;
+                }
+                FileInfo fi = new FileInfo(qrPath);
+                if (fi.Length == 0) { statusLbl.Text = "等待二维码生成…"; return; }
+                // 文件内容不变持续 3 秒 = 稳定（扫码后内容不再变化）
+                if (fi.Length != lastSize)
+                {
+                    lastSize = fi.Length;
+                    lastChange = DateTime.Now;
+                    stableCount = 0;
+                    LoadImage();
+                }
+                else
+                {
+                    stableCount++;
+                    int sec = (int)(DateTime.Now - lastChange).TotalSeconds;
+                    statusLbl.Text = "等待扫码" + new string(' ', 0) + "（二维码已就绪 " + sec + "s）";
+                }
+                if (stableCount >= 3 && !Scanned) statusLbl.Text = "二维码已就绪，请扫码";
+            }
+            catch { statusLbl.Text = "读取二维码失败：" ; }
+        }
+
+        private void LoadImage()
+        {
+            try
+            {
+                // 拷贝后再读：避免与程序写文件冲突（半截文件会抛异常）
+                string tmp = Path.Combine(Path.GetTempPath(), "dd_qr_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".png");
+                File.Copy(qrPath, tmp, true);
+                Image img = Image.FromFile(tmp);
+                Bitmap bmp = new Bitmap(img);
+                img.Dispose();
+                try { File.Delete(tmp); } catch { }
+                Image old = pic.Image;
+                pic.Image = bmp;
+                if (old != null) old.Dispose();
+            }
+            catch { }
+        }
+
+        private void Success()
+        {
+            if (Scanned) return;
+            Scanned = true;
+            statusLbl.Text = "✔ 扫码成功";
+            statusLbl.ForeColor = Color.Green;
+            try { if (ClosedByScan != null) ClosedByScan(); } catch { }
+            Timer t = new Timer();
+            t.Interval = 900;
+            t.Tick += (s, e) => { t.Stop(); t.Dispose(); try { Close(); } catch { } };
+            t.Start();
+        }
+
+        /// 外部主动关闭（如日志检测到登录成功）
+        public void NotifySuccess() { if (InvokeRequired) { try { BeginInvoke((MethodInvoker)NotifySuccess); } catch { return; } } Success(); }
+    }
+
+    // ================= DDBOT application.yaml 读写 =================
+    // ⚠ 无 YAML 库依赖（零依赖原则）：按缩进做段落的增删改，保留原文注释与顺序
+    public static class BotConfig
+    {
+        public static string YamlPath()
+        {
+            string d = G.CfgGet("DDBotDir");
+            if (string.IsNullOrEmpty(d)) return null;
+            return Path.Combine(d, "application.yaml");
+        }
+
+        public static bool Exists() { string p = YamlPath(); return p != null && File.Exists(p); }
+
+        /// 读取某段落的键值（大小写不敏感，与 viper 的行为一致）
+        public static Dictionary<string, string> GetSection(string section)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) return map;
+            try
+            {
+                bool inSec = false;
+                foreach (string raw in File.ReadAllLines(p, Encoding.UTF8))
+                {
+                    if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
+                    int indent = raw.Length - raw.TrimStart().Length;
+                    if (indent == 0)
+                    {
+                        string head = raw.Split(':')[0].Trim();
+                        inSec = head.Equals(section, StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    if (inSec)
+                    {
+                        int ci = raw.IndexOf(':');
+                        if (ci < 0) continue;
+                        string k = raw.Substring(0, ci).Trim();
+                        string v = raw.Substring(ci + 1).Trim();
+                        if (k.Length > 0) map[k] = v;
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        public static bool HasSection(string section)
+        {
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) return false;
+            foreach (string raw in File.ReadAllLines(p, Encoding.UTF8))
+            {
+                if (raw.Length == 0 || raw.StartsWith(" ") || raw.StartsWith("\t") || raw.StartsWith("#")) continue;
+                string head = raw.Split(':')[0].Trim();
+                if (head.Equals(section, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        /// 设置段落内的键（段落不存在则创建）；空值写为空
+        public static bool SetValue(string section, string key, string value)
+        {
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) return false;
+            try
+            {
+                List<string> lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
+                int secStart = -1, secEnd = lines.Count;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string raw = lines[i];
+                    if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
+                    int indent = raw.Length - raw.TrimStart().Length;
+                    if (indent != 0) continue;
+                    string head = raw.Split(':')[0].Trim();
+                    if (secStart < 0)
+                    {
+                        if (head.Equals(section, StringComparison.OrdinalIgnoreCase)) secStart = i;
+                    }
+                    else { secEnd = i; break; }
+                }
+                if (secStart < 0)
+                {
+                    // 段落不存在 → 追加
+                    if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
+                    lines.Add(section + ":");
+                    lines.Add("    " + key + ": " + value);
+                    File.WriteAllLines(p, lines, new UTF8Encoding(false));
+                    return true;
+                }
+                for (int i = secStart + 1; i < secEnd; i++)
+                {
+                    string raw = lines[i];
+                    if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
+                    int indent = raw.Length - raw.TrimStart().Length;
+                    if (indent == 0) break;
+                    int ci = raw.IndexOf(':');
+                    if (ci < 0) continue;
+                    if (raw.Substring(0, ci).Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        lines[i] = "    " + key + ": " + value;
+                        File.WriteAllLines(p, lines, new UTF8Encoding(false));
+                        return true;
+                    }
+                }
+                lines.Insert(secEnd, "    " + key + ": " + value);
+                File.WriteAllLines(p, lines, new UTF8Encoding(false));
+                return true;
+            }
+            catch (Exception ex) { G.Log("写 application.yaml 失败: " + ex.Message); return false; }
+        }
+
+        /// 追加整段（用于 twitcasting/twitter 等需要多个键的平台）
+        public static bool EnsureSection(string section, string[] kvLines)
+        {
+            if (HasSection(section))
+            {
+                foreach (string kv in kvLines)
+                {
+                    int ci = kv.IndexOf(':');
+                    if (ci > 0) SetValue(section, kv.Substring(0, ci).Trim(), kv.Substring(ci + 1).Trim());
+                }
+                return true;
+            }
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) return false;
+            try
+            {
+                List<string> lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
+                if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
+                lines.Add(section + ":");
+                foreach (string kv in kvLines) lines.Add("    " + kv);
+                File.WriteAllLines(p, lines, new UTF8Encoding(false));
+                return true;
+            }
+            catch (Exception ex) { G.Log("写 application.yaml 失败: " + ex.Message); return false; }
+        }
+
+        /// 删除段落（停用订阅：移除该平台段落即可——DDBOT 以"存在段落即启用"判定）
+        public static bool RemoveSection(string section)
+        {
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) return false;
+            try
+            {
+                List<string> lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
+                int start = -1, end = lines.Count;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string raw = lines[i];
+                    if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
+                    if (raw.Length - raw.TrimStart().Length != 0) continue;
+                    string head = raw.Split(':')[0].Trim();
+                    if (start < 0) { if (head.Equals(section, StringComparison.OrdinalIgnoreCase)) start = i; }
+                    else { end = i; break; }
+                }
+                if (start < 0) return false;
+                // 连同上方相邻注释块一起删（注释是该段的说明，留着会误导）
+                int delStart = start;
+                for (int i = start - 1; i >= 0; i--)
+                {
+                    string t = lines[i].Trim();
+                    if (t.StartsWith("#")) delStart = i; else break;
+                }
+                lines.RemoveRange(delStart, end - delStart);
+                File.WriteAllLines(p, lines, new UTF8Encoding(false));
+                return true;
+            }
+            catch (Exception ex) { G.Log("改 application.yaml 失败: " + ex.Message); return false; }
+        }
+
+        // ---- 平台状态判定 ----
+        public static bool BiliConfigured()
+        {
+            Dictionary<string, string> b = GetSection("bilibili");
+            string sess, jct;
+            bool has = b.TryGetValue("SESSDATA", out sess) && b.TryGetValue("bili_jct", out jct)
+                && sess.Trim().Trim('"').Length > 0 && jct.Trim().Trim('"').Length > 0;
+            // 账号密码方式（当前官方标注不可用，但仍兼容判断）
+            if (!has)
+            {
+                string acc, pwd;
+                if (b.TryGetValue("account", out acc) && b.TryGetValue("password", out pwd)
+                    && acc.Trim().Trim('"').Length > 0) has = true;
+            }
+            return has;
+        }
+        public static bool TwitcastingConfigured()
+        {
+            Dictionary<string, string> t = GetSection("twitcasting");
+            string cid, cs;
+            return t.TryGetValue("clientId", out cid) && t.TryGetValue("clientSecret", out cs)
+                && cid.Trim().Trim('"').Length > 0 && cs.Trim().Trim('"').Length > 0;
+        }
+        public static bool TwitterConfigured() { return HasSection("twitter"); }
+        public static bool ProxyConfigured()
+        {
+            Dictionary<string, string> p = GetSection("proxy");
+            string type;
+            if (!p.TryGetValue("type", out type)) return false;
+            type = type.Trim().Trim('"');
+            return type.Length > 0 && !type.Equals("off", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    // ================= NapCat OneBot 配置（WS 客户端） =================
+    public static class NapCatConfig
+    {
+        public static List<string> OneBotFiles()
+        {
+            List<string> res = new List<string>();
+            string dir = G.CfgGet("NapCatDir");
+            if (string.IsNullOrEmpty(dir)) return res;
+            string cfg = Path.Combine(dir, "config");
+            if (!Directory.Exists(cfg)) return res;
+            foreach (string f in Directory.GetFiles(cfg, "onebot11_*.json")) res.Add(f);
+            return res;
+        }
+
+        /// NapCat 是否已配置指向 DDBOT 的 WS 客户端
+        public static bool IsWsConfigured(string expectUrl, string expectToken)
+        {
+            foreach (string f in OneBotFiles())
+            {
+                try
+                {
+                    Dictionary<string, object> d = JsonRead(f);
+                    Dictionary<string, object> net = AsObj(d, "network");
+                    foreach (object o in AsArr(net, "websocketClients"))
+                    {
+                        Dictionary<string, object> c = AsObj(o);
+                        if (c == null) continue;
+                        bool enable = AsBool(c, "enable");
+                        string url = AsStr(c, "url").TrimEnd('/');
+                        string tok = AsStr(c, "token").Trim();
+                        if (!enable) continue;
+                        if (expectUrl != null && !url.Equals(expectUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!string.IsNullOrEmpty(expectToken) && !tok.Equals(expectToken.Trim(), StringComparison.Ordinal)) continue;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+/// 写入/更新 WS 客户端配置（幂等）。
+        /// 不整体用 JavaScriptSerializer 回写（实测它对嵌套 Dictionary 元素序列化不可靠，
+        /// 写入后 websocketClients 仍为空）；改为文本级定位替换，其余字段原样保留。
+        public static bool WriteWsClient(string url, string token, out string msg)
+        {
+            List<string> files = OneBotFiles();
+            if (files.Count == 0) { msg = "未找到 NapCat 的 onebot11_*.json 配置（NapCat 未安装或未登录过？）"; return false; }
+            int ok = 0;
+            var errs = new List<string>();
+            foreach (string f in files)
+            {
+                try
+                {
+                    string txt = File.ReadAllText(f, Encoding.UTF8);
+                    if (txt.Length > 0 && txt[0] == '﻿') txt = txt.Substring(1);
+                    txt = RewriteWsClient(txt, url, token);
+                    string temp = f + ".tmp-" + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        File.WriteAllText(temp, txt, new UTF8Encoding(false));
+                        File.Replace(temp, f, null);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                    ok++;
+                }
+                catch (Exception ex) { errs.Add(Path.GetFileName(f) + ": " + ex.Message); }
+            }
+            msg = ok > 0 ? ("已写入 " + ok + " 个 NapCat 配置文件"
+                         + (errs.Count > 0 ? "（部分失败：" + string.Join("；", errs.ToArray()) + "）" : "")
+                         + "，需重启 NapCat 生效")
+                        : ("写入失败：" + string.Join("；", errs.ToArray()));
+            return ok > 0;
+        }
+
+        internal static string RewriteWsClient(string text, string url, string token)
+        {
+            var parser = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 200 };
+            var root = parser.Deserialize<Dictionary<string, object>>(text);
+            if (AsObj(root, "network") == null) throw new InvalidDataException("network 段缺失或不是对象，未修改配置");
+            int rootStart = SkipJsonSpace(text, 0);
+            int networkStart, networkEnd;
+            if (!FindJsonMember(text, rootStart, "network", parser, out networkStart, out networkEnd))
+                throw new InvalidDataException("network 段缺失，未修改配置");
+            string entry = parser.Serialize(new Dictionary<string, object> {
+                { "name", "DDBOT" }, { "enable", true }, { "url", url ?? "" },
+                { "messagePostFormat", "array" }, { "reportSelfMessage", false },
+                { "reconnectInterval", 5000 }, { "token", token ?? "" },
+                { "debug", false }, { "heartInterval", 30000 }
+            });
+            int arrayStart, arrayEnd;
+            string updated;
+            if (FindJsonMember(text, networkStart, "websocketClients", parser, out arrayStart, out arrayEnd))
+            {
+                if (text[arrayStart] != '[') throw new InvalidDataException("websocketClients 不是数组，未修改配置");
+                var clients = new List<string>();
+                bool replaced = false;
+                int cursor = SkipJsonSpace(text, arrayStart + 1);
+                while (cursor < arrayEnd && text[cursor] != ']')
+                {
+                    int end = JsonValueEnd(text, cursor);
+                    string raw = text.Substring(cursor, end - cursor);
+                    var client = parser.DeserializeObject(raw) as Dictionary<string, object>;
+                    bool match = client != null && (AsStr(client, "name").Equals("DDBOT", StringComparison.OrdinalIgnoreCase) ||
+                        AsStr(client, "url").TrimEnd('/').Equals((url ?? "").TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
+                    if (!match) clients.Add(raw);
+                    else if (!replaced) { clients.Add(entry); replaced = true; }
+                    cursor = SkipJsonSpace(text, end);
+                    if (cursor < arrayEnd && text[cursor] == ',') cursor = SkipJsonSpace(text, cursor + 1);
+                }
+                if (!replaced) clients.Insert(0, entry);
+                updated = text.Substring(0, arrayStart) + "[" + string.Join(",", clients.ToArray()) + "]" + text.Substring(arrayEnd);
+            }
+            else
+            {
+                int insertion = networkStart + 1;
+                bool empty = text[SkipJsonSpace(text, insertion)] == '}';
+                updated = text.Substring(0, insertion) + "\"websocketClients\":[" + entry + "]" +
+                    (empty ? "" : ",") + text.Substring(insertion);
+            }
+            parser.Deserialize<Dictionary<string, object>>(updated);
+            return updated;
+        }
+
+        private static int SkipJsonSpace(string text, int start)
+        {
+            while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
+            return start;
+        }
+
+        private static int JsonValueEnd(string text, int start)
+        {
+            bool inString = false, escaped = false;
+            int depth = 0;
+            for (int i = start; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == '"') { inString = false; if (depth == 0) return i + 1; }
+                }
+                else if (c == '"') inString = true;
+                else if (c == '{' || c == '[') depth++;
+                else if (c == '}' || c == ']')
+                {
+                    if (depth == 0) return i;
+                    if (--depth == 0) return i + 1;
+                }
+                else if (depth == 0 && (c == ',' || char.IsWhiteSpace(c))) return i;
+            }
+            if (depth != 0 || inString) throw new InvalidDataException("JSON 配置未闭合，未修改文件");
+            return text.Length;
+        }
+
+        private static bool FindJsonMember(string text, int objectStart, string key,
+            System.Web.Script.Serialization.JavaScriptSerializer parser, out int valueStart, out int valueEnd)
+        {
+            valueStart = valueEnd = -1;
+            int cursor = SkipJsonSpace(text, objectStart + 1);
+            while (cursor < text.Length && text[cursor] != '}')
+            {
+                int keyEnd = JsonValueEnd(text, cursor);
+                string name = parser.Deserialize<string>(text.Substring(cursor, keyEnd - cursor));
+                int colon = SkipJsonSpace(text, keyEnd);
+                if (colon >= text.Length || text[colon] != ':') throw new InvalidDataException("JSON 成员缺少冒号，未修改配置");
+                int start = SkipJsonSpace(text, colon + 1);
+                int end = JsonValueEnd(text, start);
+                if (name == key) { valueStart = start; valueEnd = end; return true; }
+                cursor = SkipJsonSpace(text, end);
+                if (cursor < text.Length && text[cursor] == ',') cursor = SkipJsonSpace(text, cursor + 1);
+            }
+            return false;
+        }
+
+        /// 读取 NapCat WebUI 配置（token 来自 NapCat 自己的文件，绝不写死在程序里）
+        public static bool TryGetWebui(out string host, out int port, out string token, out string err)
+        {
+            host = "127.0.0.1"; port = 6099; token = ""; err = "";
+            string dir = G.CfgGet("NapCatDir");
+            if (string.IsNullOrEmpty(dir)) { err = "未配置 NapCat 目录"; return false; }
+            string f = Path.Combine(dir, "config", "webui.json");
+            if (!File.Exists(f)) { err = "未找到 " + f + "（NapCat 未安装或未首次启动）"; return false; }
+            try
+            {
+                Dictionary<string, object> d = JsonRead(f);
+                string h = AsStr(d, "host"); if (h.Length > 0) host = h;
+                string p2 = AsStr(d, "port"); int pi; if (int.TryParse(p2, out pi) && pi > 0) port = pi;
+                token = AsStr(d, "token");
+                bool off = AsBool(d, "disableWebUI");
+                if (off) { err = "NapCat 的 WebUI 已被禁用（webui.json 里 disableWebUI=true）"; return false; }
+                if (token.Length == 0) { err = "webui.json 中没有 token（NapCat 版本较旧？）"; return false; }
+                return true;
+            }
+            catch (Exception ex) { err = "读取 webui.json 失败: " + ex.Message; return false; }
+        }
+
+        /// 打开 NapCat WebUI 并携带 token（免登录）。
+        /// token 从 NapCat 自己的 webui.json 读取——绝不写死在程序里，只在本机拼进 URL，
+        /// 不落盘、不进日志，开源分发不泄露任何凭据。
+        public static bool OpenWebui(out string err)
+        {
+            err = "";
+            string host, token; int port;
+            if (!TryGetWebui(out host, out port, out token, out err)) return false;
+            string useHost = (host == "0.0.0.0" || host == "::" || host.Length == 0) ? "127.0.0.1" : host;
+            string url = "http://" + useHost + ":" + port + "/webui?token=" + token;
+            try { Process.Start(url); G.Log("已打开 NapCat WebUI（token 已自动携带，免登录）"); return true; }
+            catch (Exception ex) { err = "打开浏览器失败: " + ex.Message; return false; }
+        }
+
+        // ---- JSON 读写（Newtonsoft 不可用，用 JavaScriptSerializer + 手工拼装）----
+        private static readonly System.Web.Script.Serialization.JavaScriptSerializer J =
+            new System.Web.Script.Serialization.JavaScriptSerializer() { MaxJsonLength = int.MaxValue, RecursionLimit = 200 };
+
+        public static Dictionary<string, object> JsonRead(string file)
+        {
+            string txt = File.ReadAllText(file, Encoding.UTF8);
+            if (txt.Length > 0 && txt[0] == '﻿') txt = txt.Substring(1);
+            return J.Deserialize<Dictionary<string, object>>(txt);
+        }
+
+        public static string JsonWrite(Dictionary<string, object> obj)
+        {
+            return J.Serialize(obj);
+        }
+
+        public static Dictionary<string, object> AsObj(Dictionary<string, object> d, string k)
+        {
+            if (d == null) return null;
+            object v;
+            return d.TryGetValue(k, out v) ? v as Dictionary<string, object> : null;
+        }
+        public static Dictionary<string, object> AsObj(object o)
+        {
+            return o as Dictionary<string, object>;
+        }
+        private static List<object> AsArr(Dictionary<string, object> d, string k)
+        {
+            List<object> res = new List<object>();
+            if (d == null) return res;
+            object v;
+            if (!d.TryGetValue(k, out v) || v == null) return res;
+            object[] arr = v as object[];
+            if (arr != null) { res.AddRange(arr); return res; }
+            // 🔴 JavaScriptSerializer 把 JSON 数组反序列化为 ArrayList（不是 object[]）——
+            //    只认 object[] 会让"是否已配置"永远判 false（实测 status 灯常红）
+            var lst = v as System.Collections.IEnumerable;
+            if (lst != null) foreach (object o in lst) res.Add(o);
+            return res;
+        }
+        public static string AsStr(Dictionary<string, object> d, string k)
+        {
+            if (d == null) return "";
+            object v;
+            return d.TryGetValue(k, out v) && v != null ? v.ToString() : "";
+        }
+        public static bool AsBool(Dictionary<string, object> d, string k)
+        {
+            string s = AsStr(d, k);
+            return s.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+}

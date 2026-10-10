@@ -1,0 +1,26 @@
+{
+    "captureUtc":  "2026-10-09T14:33:35.6789338Z",
+    "processId":  9572,
+    "comboIndex":  2,
+    "itemCount":  1,
+    "itemHeights":  [
+                        0
+                    ],
+    "contentHeightSum":  0,
+    "dropDownVisible":  true,
+    "comboRect":  {
+                      "y":  385,
+                      "width":  224,
+                      "height":  26,
+                      "x":  201
+                  },
+    "popupRect":  {
+                      "y":  411,
+                      "width":  540,
+                      "height":  28,
+                      "x":  201
+                  },
+    "popupTopIndex":  0,
+    "workingSetMB":  95.2,
+    "scope":  "control metrics read via window messages; heights are what WinForms reports for each item"
+}

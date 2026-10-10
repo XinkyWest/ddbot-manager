@@ -1,0 +1,3 @@
+tests\ExtendedRegressionTests.cs(131,27): error CS0029: 无法将类型“System.DateTime”隐式转换为“string”
+tests\ExtendedRegressionTests.cs(132,24): error CS1502: 与“DDBOTManager.Util.BackupFileName(string, string, System.DateTime)”最匹配的重载方法具有一些无效参数
+tests\ExtendedRegressionTests.cs(132,73): error CS1503: 参数 3: 无法从“string”转换为“System.DateTime”

@@ -1,0 +1,27 @@
+[
+  {
+    "file": "DDbot管理器\\ddbot-manager.ini",
+    "sha256": "2638836cac37caec5bdd8a77c5f3c2af8549bb8d70e165bf8532585756eb1af1",
+    "bytes": 1047
+  },
+  {
+    "file": "DDbot管理器\\DDBOTManager.exe",
+    "sha256": "e7c7d4d3009105c027f7d505fa73befd5f615d146dbc807a9191f50acf9857b7",
+    "bytes": 212992
+  },
+  {
+    "file": "DDbot管理器\\Util.cs",
+    "sha256": "655f861014ca9008bafdad3a7a871f179f0005f624e4db584f183128bf50ad4c",
+    "bytes": 39702
+  },
+  {
+    "file": "DDbot管理器\\Main.cs",
+    "sha256": "eab5f806d44767439ef197294f3d3f302c6093480211788e057a94f57726c141",
+    "bytes": 69082
+  },
+  {
+    "file": "DDbot管理器\\build.bat",
+    "sha256": "d775affa55d65d6305c7c05c83e3df5df7f5fec67b96f9f58b5fa80a17031113",
+    "bytes": 1145
+  }
+]

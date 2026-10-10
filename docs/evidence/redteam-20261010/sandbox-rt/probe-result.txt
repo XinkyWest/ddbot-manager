@@ -1,0 +1,69 @@
+PASS R1/UTF16-BOM-存活 :: ReadIni=True 键数=47 垃圾键=0 ManagerHome='D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\homeU'（.NET StreamReader 自动检测 BOM → UTF16 ini 被正确读取，非攻击面）
+PASS R1/GBK-存活 :: ReadIni=True 垃圾键=0 ManagerHome='D:/ɳ��/��Ŀ¼'（值变合法 Unicode 乱码路径。⚠ v1 探针曾实测：ValidateBackupRoot 对其自动建目录成功——U+FFFD 是合法 NTFS 字符，乱码目录被真实创建到 D:\ 根（发现 F2，本轮不再复现以免污染））
+PASS R1/空ini :: ReadIni=True 键数=47（应=47）
+PASS R1/300KB超长值 :: ReadIni=True 值长=300000
+PASS R1/重复键-后者胜 :: ManagerHome='D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\home2'
+PASS R1/无=号行被跳过 :: ReadIni=True ManagerHome=''
+PASS R1/值内换行-不可从文件注入 :: 字面 \n 保留为文本；ReadAllLines 行分割使真实换行无法进入值
+PASS R1/LogLines=abc 回落200 :: 队列=1
+PASS R1/LogLines=0 回落200 :: 队列=200
+PASS R1/LogLines=5 生效 :: 队列=5
+PASS R1/MgrHome=C:\Windows-备份中文引导 :: ValidateBackupDir=False 引导=无法创建备份文件夹 C:\Windows\DDMbackup
+原因：对路径“C:\Windows\DDMbackup”的访问被拒绝。
+请确认管理器对主目录有写入权限，或先以管理员身份运行再试。
+OBS R1/MgrHome=C:\Windows-GetDownloadDir 返回不存在目录 :: 返回='C:\Windows\DDMdownload' 存在=False（CreateDirectory 失败被 catch{} 吞掉，错误延后到真正下载/解压时才暴露——发现 F4）
+PASS R1/MgrHome=NUL-存活 :: ValidateBackupRoot=False 引导=主目录不存在且无法创建（NUL）
+原因：未能找到路径中的某个部分。
+请确认权限或换路径。
+OBS R1/MgrHome=NUL-GetDownloadDir :: 返回='NUL\DDMdownload' 存在=False（DOS 设备名，创建失败被吞——发现 F4 同源）
+PASS R2/只读主目录-备份中文引导 :: 引导=无法创建备份文件夹 D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\ro-home\DDMbackup
+原因：对路径“D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\ro-home\DDMbackup”的访问被拒绝。
+请确认管理器对主目录有写入权限，或先以管理员身份运行再试。
+OBS R2/只读主目录-GetDownloadDir :: 返回='D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\ro-home\DDMdownload' 存在=False（下载目录创建失败被吞——发现 F4 同源）
+PASS R2/主目录指向文件-中文引导 :: 引导=主目录不存在且无法创建（D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\file-home）
+原因：无法创建“D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\file-home”，因为同名文件或目录已存在。
+请确认权限或换路径。
+OBS R2/主目录指向文件-GetDownloadDir :: 返回='D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\file-home\DDMdownload' 存在=False
+SKIP R2/UNC :: admin 共享可访问，ValidateBackupDir 会对真实 C$ 根创建目录——沙箱纪律不允许，跳过
+SKIP R2/盘符根C:\ :: 若可写会真实创建 C:\DDMbackup/DDMdownload，违反沙箱纪律；其成功/失败分支分别与『中文空格目录』（成功路径）和『只读目录』（拒绝路径）用例同构，已由后者覆盖
+PASS R2/中文空格目录-正常工作 :: 引导=无 目录存在=True
+PASS R2/含引号路径-ValidateBackupRoot中文引导 :: 引导=主目录路径含非法字符（D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\引号"目录），请换一个合法路径。
+OBS R2/含引号-GetDownloadDir 直接抛英文异常（发现 F3） :: ArgumentException: 路径中具有非法字符。 —— StartDDBotInstall 等入口先过 EnsureManagerHome（对非空值放行）再到 GetDownloadDir，毒化 ini 下点安装会Unhandled异常
+PASS R2/260字符长路径-存活 :: ValidateBackupRoot=False 引导=主目录不存在且无法创建（D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\长aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa）
+原因：指定的路径或文件名太长，或者两者都太长。完全限定文件名必须少于 260 个字符，并且目录名必须少于 248 个字符。
+请确认权限或换路径。
+PASS R3/空备份回滚-中文提示 :: 新增日志=[00:33:16  回滚 DDBOT：没有可用备份——备份文件夹 D:\Desktop\DDManager\docs\evidence\redteam-20261010\sandbox-rt\homeA\DDMbackup\DDBOT 为空
+00:33:17  DDBOT 安装/回滚流程结束]
+PASS R3/垃圾内容-准备 :: 目录内文件数=6
+PASS R3/ListBackups 过滤无时间戳垃圾（D3 防护） :: 条目=[20260101-000001_valid.exe,20260101-000002_ro.exe]（无前缀垃圾 0a-/gb-/rz- 全被 ^\d{8}-\d{6}_ 正则过滤）
+PASS R3/畸形备份记录-坏行跳过 :: 解析出=1 条 ghost.exe->v9
+PASS R3/Prune删最旧 :: removed=1 20260101-000001_valid.exe 已删=True
+PASS R3/Prune不删只读失败项 :: 20260101-000002_ro.exe 保留（删除失败进 failed 列表，日志为 L10N 中文）
+PASS R3/同名目录存在时 AppendBackupRecord 静默丢失 :: （catch{} 吞掉异常：记录未写入、无任何日志/提示——发现 F5）
+OBS R3/时间戳垃圾回滚（F1 精化） :: 组件目录=[ro.exe]（D3 正则只验时间戳前缀——带 20260101-000002_ 前缀的垃圾仍被当作最新备份还原，还原名 ro.exe 非 DDBOT 前缀时保活找不到程序）
+PASS R3/垃圾回滚-全程中文日志无崩溃 :: 新增日志=[00:33:17  回滚 DDBOT：当前版本 cur-v1 → 备份版本 未知（备份早于版本记录功能）
+00:33:17    使用备份：20260101-000002_ro.exe（原始程序名 ro.exe）
+00:33:17    （回滚先关闭 DDBOT，再把备份程序还原回组件目录；配置/数据库不动）
+00:33:20  已回滚 DDBOT，正在启动...
+00:33:20    启动失败: 指定的可执行文件不是此操作系统平台的有效应用程序。，可手动点『重启 DDBOT』
+00:33:20  DDBOT 安装/回滚流程结束]
+FAIL WaitJobDone :: 安装作业 90s 未结束（疑似死锁）
+PASS R3/正常备份回滚-还原原程序名 :: 组件目录=[DDBOT-WSa.exe]
+PASS R3/回滚版本号回退 :: DDBotVersion=v8-old
+SKIP R3/符号链接 :: 无权限创建 SymbolicLink（非提权且未开开发者模式），按预案跳过
+FAIL R4/同组件双线程只有一胜 :: win=0 lose=2
+PASS R4/DlCancel后新组件被拒且有中文提示 :: first=True second=False
+PASS R4/作业清空后DlCancel自动复位 :: after=True DlCancel=False
+PASS R4/DlActive第1轮10000次并发增减后归零 :: DlActive=0
+PASS R4/DlActive第2轮10000次并发增减后归零 :: DlActive=0
+PASS R4/DlActive第3轮10000次并发增减后归零 :: DlActive=0
+PASS R5/恰1048576字节判半截 :: 引导=缓存的 zip 尚未下载或为半截文件（大小 1,048,576 字节），需要重新下载
+PASS R5/1048575字节判半截 :: 引导=缓存的 zip 尚未下载或为半截文件（大小 1,048,575 字节），需要重新下载
+PASS R5/只读缓存zip被接受(读不受限) :: 引导=缓存的 zip 可用，跳过下载
+PASS R5/目录冒充zip-按不存在处理 :: 引导=缓存的 zip 尚未下载或为半截文件（大小 0 字节），需要重新下载
+PASS R5/被占用zip-3秒重试后中文引导 :: 耗时=3000ms 引导=缓存的 zip 被其它程序占用且 3 秒后仍无法打开；可点『清除已下载内容』删除该半成品后重装，或等待当前解压/杀毒扫描结束再试
+PASS R6/16x200并发Log存活且队列有界 :: 异常=0 队列=200 LogVersion增量=3200
+PASS R6/日志落盘完整 :: 文件=83897 字节
+PASS R6/写失败只提示一次后静默 :: LogFileFailed=True 提示条数=1
+PASS R6/恢复可写后继续落盘 :: LogFileFailed=False
+SKIP R6/TEMP写满场景 :: NTFS 目录配额需 fsutil quota modify（管理员+卷配额开启），沙箱无法可靠模拟；已用『写失败』路径等价覆盖失败分支，2MB 轮转逻辑为静态审查（File.Delete(.old)→File.Move，失败进 catch→LogFileFailed，不抛出）

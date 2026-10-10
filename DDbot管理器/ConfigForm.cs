@@ -1,0 +1,1037 @@
+// ConfigForm.cs - 设置面板（四页签：组件路径 / 邮件凭据 / 备用通道与模板 / 版本更新）
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace DDBOTManager
+{
+    public class ConfigForm : Form
+    {
+        public static ConfigForm Instance = null;
+        public static string BestMirror = null;   // 自动选择缓存；null=尚未测速（与 PS $script:BestMirror=$null 语义一致）
+        public static Dictionary<string, int> MirrorLatency = new Dictionary<string, int>();
+
+        internal TabControl tabs;
+        private Dictionary<string, TextBox> fields = new Dictionary<string, TextBox>();
+        private TextBox upHomeDir;
+        private ComboBox mirrorCombo;
+        private TextBox verLabel;
+        private ComboBox ddVerCombo, napVerCombo, qqCombo;
+        private CheckBox qqIgnoreChk;
+        private CheckBox ddVariantChk;
+        private CheckBox autoStartChk;
+        private Button tokBtn;
+
+        private class ComboState { public bool Busy; public List<VerEntry> List; public string SelVar; }
+
+        // 15 个预设（镜像时效性变化快，失效是常态——用「测速/自动选择」挑活着的；
+        // 条目过多时测速全测约 1-2 分钟，超时 6s/个，死的会快速失败）
+        public static readonly string[] MirrorPresets = {
+            "https://gh-proxy.com/", "https://ghproxy.net/", "https://gh-proxy.net/",
+            "https://ghfast.top/", "https://ghproxy.cn/", "https://ghproxy.link/",
+            "https://gitproxy.click/", "https://ghps.cc/", "https://gh.llkk.cc/",
+            "https://gh.ddlc.top/", "https://ghproxy.homeboyc.cn/", "https://github.ur1.fun/",
+            "https://gh.api.99988866.xyz/", "https://ghproxy.cc/", "https://cf.ghproxy.cc/"
+        };
+
+        public static void ShowConfig()
+        {
+            if (Instance != null && !Instance.IsDisposed) { Instance.Show(); Instance.Activate(); return; }
+            try { new ConfigForm().Show(); }
+            catch (Exception ex) { MessageBox.Show("设置面板创建失败: " + ex.Message, "错误"); }
+        }
+
+        public ConfigForm()
+        {
+            Text = "DDBOT 管理器 - 设置";
+            ClientSize = new Size(640, 600);
+            MinimumSize = new Size(656, 640);
+            StartPosition = FormStartPosition.CenterParent;
+            Font lf = new Font("Microsoft Sans Serif", 9);
+
+            tabs = new TabControl();
+            tabs.Location = new Point(8, 8);
+            // 🔴 高度以真实渲染校准：页签头 25px，内容底需在页内（bug 35）
+            tabs.Size = new Size(624, 512);
+            tabs.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            Controls.Add(tabs);
+
+            TabPage tp1 = NewPage("组件路径");
+            TabPage tp2 = NewPage("邮件凭据");
+            TabPage tp3 = NewPage("备用通道与模板");
+            TabPage tp5 = NewPage("机器人订阅");
+            TabPage tp4 = NewPage("版本更新");
+
+            // ---- 页1：组件路径（13 行字段） ----
+            int y1 = AddFields(tp1, new string[][] {
+                new string[]{"DDBotDir", "DDBOT 目录", "dir"},
+                new string[]{"NapCatDir", "NapCat 目录", "dir"},
+                new string[]{"DDScrDir", "DD_Screen 目录", "dir"},
+                new string[]{"QrPngPath", "二维码文件路径", "png"},
+                new string[]{"NapCatQQ", "NapCat QQ号", null},
+                new string[]{"NapCatAutoRestart", "NapCat自动拉起(1=开)", null},
+                new string[]{"NapCatMaxRecover", "自动重试上限", null},
+                new string[]{"DDBotAutoPull", "DDBOT自动拉起(1=开)", null},
+                new string[]{"DDScrAutoPull", "DD_Screen自动拉起(1=开)", null},
+                new string[]{"InjectOffline", "注入掉线事件(1=开)", null},
+                new string[]{"DDScrUrls", "DD_Screen URLS", null}
+            });
+            Button bDetect = PageButton(tp1, 10, y1 + 6, 150, 30, "重新检测路径");
+            bDetect.Click += delegate { Util.ResolveAllPaths(); FillFields(); };
+            Label tip1 = PageLabel(tp1, 326, y1 + 6, 274, 34, "检测顺序：进程 → 目录 → 手动填写\n找不到先启动程序再点重新检测");
+            string[] scNames = { "DDBOT", "NapCat", "DD_Screen" };
+            for (int i = 0; i < 3; i++)
+            {
+                string k = scNames[i];
+                Button sc = PageButton(tp1, 10 + i * 158, y1 + 42, 150, 30, k + " 桌面快捷方式");
+                sc.Font = new Font("Microsoft Sans Serif", 8);
+                sc.Click += delegate {
+                    // 读取输入框实时值，不要求先保存（PS 版行为）
+                    Util.NewDesktopShortcut(k, fields["DDBotDir"].Text.Trim(), fields["NapCatDir"].Text.Trim(), fields["DDScrDir"].Text.Trim());
+                };
+            }
+
+            // ---- 页2：邮件凭据 ----
+            int y2 = AddFields(tp2, new string[][] {
+                new string[]{"MailFrom", "发件邮箱", null},
+                new string[]{"MailFromName", "发件人名称", null},
+                new string[]{"SmtpHost", "SMTP 服务器", null},
+                new string[]{"SmtpUser", "SMTP 账号", null},
+                new string[]{"SmtpPass", "SMTP 授权码", null},
+                new string[]{"SmtpPorts", "SMTP 端口容错", null},
+                new string[]{"NotifyTo", "通知收件人", null}
+            });
+            Label pwdChk = PageLabel(tp2, 10, y2 + 6, 560, 34,
+                "注意：授权码是明文保存在同目录 ddbot-manager.ini，请勿分享该文件。\n端口容错示例 465,587,25 —— 云服务器出站 25 常用被封，建议保留 465 在首位。");
+            pwdChk.Font = new Font("Microsoft Sans Serif", 8);
+
+            // ---- 页3：备用通道与模板 ----
+            int y3 = AddFields(tp3, new string[][] {
+                new string[]{"ColaUid", "luckycola uid", null},
+                new string[]{"ColaAppKey", "luckycola appKey", null},
+                new string[]{"OfflineCoolMin", "掉线通知冷却", null}
+            });
+            Button bInstOff = PageButton(tp3, 10, y3 + 6, 178, 30, "安装 offline 模板");
+            bInstOff.Click += delegate { Util.InstallTemplate("notify.bot.offline.tmpl"); };
+            Button bInstOn = PageButton(tp3, 196, y3 + 6, 178, 30, "安装 online 模板");
+            bInstOn.Click += delegate { Util.InstallTemplate("notify.bot.online.tmpl"); };
+            Button bOpenOff = PageButton(tp3, 382, y3 + 6, 178, 30, "打开 offline 模板");
+            bOpenOff.Click += delegate { Util.OpenTemplateFile("notify.bot.offline.tmpl"); };
+            Button bOpenOn = PageButton(tp3, 10, y3 + 42, 178, 30, "打开 online 模板");
+            bOpenOn.Click += delegate { Util.OpenTemplateFile("notify.bot.online.tmpl"); };
+            Label tip3 = PageLabel(tp3, 196, y3 + 42, 364, 34,
+                "模板已内置于本程序，『安装』写入 DDBOT\\template（已存在会先确认是否覆盖）。\n掉线通知冷却：两次掉线邮件的最小间隔，格式如 15m / 30m / 1h，保存后写入 notify.conf。");
+            tip3.Font = new Font("Microsoft Sans Serif", 8);
+
+            // ---- 页5：机器人订阅（WS 连接 + 各平台订阅 + 部署教程）----
+            SubsPage.Build(tp5, this);
+
+            // ---- 页4：版本更新 ----
+            int y4 = AddFields(tp4, new string[][] {
+                new string[]{"DDBotRepo", "DDBOT 仓库", null},
+                new string[]{"NapCatRepo", "NapCat 仓库", null},
+                new string[]{"QQRepo", "QQ 版本镜像仓库", null},
+                new string[]{"GithubToken", "GitHub Token(可选)", null}
+            });
+            // 登录获取按钮挂 Token 行右侧（曾与镜像行自动选择重叠 56px——⑪）
+            TextBox tokTb = fields["GithubToken"];
+            tokBtn = new Button();
+            tokBtn.Location = new Point(tokTb.Right + 6, tokTb.Top - 1);
+            tokBtn.Size = new Size(68, 24);
+            tokBtn.Text = "登录获取";
+            tokBtn.Font = new Font("Microsoft Sans Serif", 8);
+            tokBtn.Click += delegate { OnTokenLoginClick(); };
+            tp4.Controls.Add(tokBtn);
+
+            // 安装主目录
+            Label ul = PageLabel(tp4, 10, y4, 145, 22, "安装主目录");
+            upHomeDir = new TextBox();
+            upHomeDir.Location = new Point(155, y4); upHomeDir.Size = new Size(376, 22);
+            upHomeDir.Font = new Font("Consolas", 9);
+            tp4.Controls.Add(upHomeDir);
+            Button ubb = new Button();
+            ubb.Location = new Point(537, y4 - 1); ubb.Size = new Size(62, 24);
+            ubb.Text = "浏览..."; ubb.Font = new Font("Microsoft Sans Serif", 8);
+            ubb.Click += delegate {
+                using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                {
+                    fbd.Description = "选择或新建主目录文件夹（组件安装到其子目录）";
+                    fbd.ShowNewFolderButton = true;
+                    if (upHomeDir.Text.Length > 0 && Directory.Exists(upHomeDir.Text)) fbd.SelectedPath = upHomeDir.Text;
+                    if (fbd.ShowDialog(this) == DialogResult.OK) upHomeDir.Text = fbd.SelectedPath;
+                }
+            };
+            tp4.Controls.Add(ubb);
+            y4 += 27;
+
+            // GitHub 镜像（OwnerDraw 右侧标延迟）+ 测速 + 自动选择
+            PageLabel(tp4, 10, y4, 145, 22, "GitHub 镜像");
+            mirrorCombo = new ComboBox();
+            mirrorCombo.Location = new Point(155, y4); mirrorCombo.Size = new Size(276, 22);
+            mirrorCombo.DropDownStyle = ComboBoxStyle.DropDown;
+            mirrorCombo.Font = new Font("Consolas", 9);
+            mirrorCombo.DrawMode = DrawMode.OwnerDrawFixed;
+            mirrorCombo.ItemHeight = 20;
+            mirrorCombo.DrawItem += MirrorDrawItem;
+            mirrorCombo.Items.Add("自动（测速延迟最低）");
+            mirrorCombo.Items.Add("直连（不使用镜像）");
+            foreach (string m in MirrorPresets) mirrorCombo.Items.Add(m);
+            tp4.Controls.Add(mirrorCombo);
+            Button msp = new Button();
+            msp.Location = new Point(437, y4 - 1); msp.Size = new Size(76, 24);
+            msp.Text = "测速"; msp.Font = new Font("Microsoft Sans Serif", 8);
+            msp.Click += delegate { RunMirrorSpeed(false); };
+            tp4.Controls.Add(msp);
+            Button mauto = new Button();
+            mauto.Location = new Point(517, y4 - 1); mauto.Size = new Size(76, 24);
+            mauto.Text = "自动选择"; mauto.Font = new Font("Microsoft Sans Serif", 8);
+            mauto.Click += delegate { RunMirrorSpeed(true); };
+            tp4.Controls.Add(mauto);
+            y4 += 27;
+
+            // 检查更新行
+            Button bChk = PageButton(tp4, 10, y4, 150, 28, "检查更新");
+            bChk.Click += delegate { Versions.StartUpdateCheck(); };
+            Label chkTip = PageLabel(tp4, 168, y4 + 4, 438, 22, "刷新最新版本提示，并填充下方三个版本下拉（可在下拉中输入模糊检索）");
+            chkTip.Font = new Font("Microsoft Sans Serif", 8);
+            y4 += 34;
+
+            // 检查更新结果（多行只读 + WordWrap + 手动宽度同步，bug 48）
+            verLabel = new TextBox();
+            verLabel.Location = new Point(10, y4); verLabel.Size = new Size(584, 88);
+            verLabel.Multiline = true; verLabel.ReadOnly = true;
+            verLabel.ScrollBars = ScrollBars.Vertical;
+            verLabel.WordWrap = true;
+            verLabel.BorderStyle = BorderStyle.FixedSingle;
+            verLabel.BackColor = Color.White;
+            verLabel.Font = new Font("Consolas", 9);
+            verLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            verLabel.Text = "（点『检查更新』查询 GitHub 最新版本，并填充下方版本下拉）";
+            tp4.Controls.Add(verLabel);
+            y4 += 92;   // 🔴 步进 ≥ 控件实际高度 88（曾写 68 盖住 DDBOT 版本行——bug 34）
+
+            // 三个版本下拉（OwnerDraw 右侧日期 + 输入模糊检索）
+            PageLabel(tp4, 10, y4, 145, 22, "DDBOT 版本");
+            ddVerCombo = NewVerCombo(tp4, y4, 224, "DDBotSel");
+            // 变体复选框：条目不再带 CLI/CGO，装哪个变体由此决定（用户定版）
+            ddVariantChk = new CheckBox();
+            ddVariantChk.Location = new Point(385, y4 + 1); ddVariantChk.Size = new Size(211, 22);
+            ddVariantChk.Font = new Font("Microsoft Sans Serif", 8);
+            ddVariantChk.Checked = !G.CfgGet("DDBotVariant").Trim().Equals("cli", StringComparison.OrdinalIgnoreCase);
+            UpdateVariantChkText();
+            ddVariantChk.CheckedChanged += delegate {
+                G.CfgSet("DDBotVariant", ddVariantChk.Checked ? "cgo" : "cli");
+                Util.SaveCfg();
+                UpdateVariantChkText();
+            };
+            tp4.Controls.Add(ddVariantChk);
+            y4 += 27;
+            PageLabel(tp4, 10, y4, 145, 22, "NapCat 版本");
+            napVerCombo = NewVerCombo(tp4, y4, 376, "NapCatSel");
+            y4 += 27;
+            PageLabel(tp4, 10, y4, 145, 22, "QQ 版本");
+            qqCombo = NewVerCombo(tp4, y4, 280, "QQSel");
+            qqIgnoreChk = new CheckBox();
+            qqIgnoreChk.Location = new Point(443, y4 + 2); qqIgnoreChk.Size = new Size(162, 22);
+            qqIgnoreChk.Text = "忽略NapCat过滤";
+            qqIgnoreChk.Font = new Font("Microsoft Sans Serif", 8);
+            qqIgnoreChk.Click += delegate {
+                string keep = Versions.QQSel != null ? Versions.QQSel.Label : "";
+                var use = Versions.FilterQQList(Versions.SelNapMinQQ, qqIgnoreChk.Checked);
+                Versions.QQList = use;
+                FillCombo(qqCombo, use, "QQSel", keep);
+            };
+            tp4.Controls.Add(qqIgnoreChk);
+            y4 += 27;
+
+            // 5 个安装按钮
+            string[] upNames = { "安装 DDBOT 更新", "回滚 DDBOT", "安装 NapCat 更新", "回滚 NapCat", "安装 QQ" };
+            EventHandler[] upActs = {
+                delegate { Versions.StartDDBotInstall(); },
+                delegate { Versions.StartDDBotRollback(); },
+                delegate { Versions.StartNapCatInstall(); },
+                delegate { Versions.StartNapCatRollback(); },
+                delegate { Versions.StartQQInstall(); }
+            };
+            for (int i = 0; i < 5; i++)
+            {
+                Button ub = PageButton(tp4, 10 + i * 118, y4 + 6, 114, 30, upNames[i]);
+                ub.Font = new Font("Microsoft Sans Serif", 8);
+                ub.Click += upActs[i];
+            }
+            // 清除下载缓存 + 打开备份文件夹（用户定版：备份统一放备份文件夹，要能一键找到）
+            Button clrBtn = PageButton(tp4, 10, y4 + 42, 150, 26, "清除已下载内容");
+            clrBtn.Font = new Font("Microsoft Sans Serif", 8);
+            clrBtn.Click += delegate { ClearDownloads(); };
+            Button bakBtn = PageButton(tp4, 168, y4 + 42, 130, 26, "打开备份文件夹");
+            bakBtn.Font = new Font("Microsoft Sans Serif", 8);
+            bakBtn.Click += delegate { OpenBackupFolder(); };
+            Label tip4 = PageLabel(tp4, 306, y4 + 42, 300, 48,
+                "安装包/压缩包在 主目录\\DDMdownload（可清理）；\n被替换的旧程序在 主目录\\DDMbackup（回滚用，自动保留最近几份）。");
+            tip4.Font = new Font("Microsoft Sans Serif", 8);
+
+            // ---- 底部：开机自启 + 保存 ----
+            autoStartChk = new CheckBox();
+            autoStartChk.Location = new Point(12, 528); autoStartChk.Size = new Size(300, 24);
+            autoStartChk.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            autoStartChk.Text = "开机自动启动管理器（计划任务）";
+            autoStartChk.Font = new Font("Microsoft Sans Serif", 9);
+            Controls.Add(autoStartChk);
+            Button saveBtn = new Button();
+            saveBtn.Location = new Point(12, 558); saveBtn.Size = new Size(150, 32);
+            saveBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            saveBtn.Text = "保存并同步";
+            saveBtn.BackColor = Color.FromArgb(120, 170, 235);
+            saveBtn.Click += delegate { Save(); };
+            Controls.Add(saveBtn);
+            Label hint = new Label();
+            hint.Location = new Point(172, 558); hint.Size = new Size(452, 34);
+            hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            hint.Font = new Font("Microsoft Sans Serif", 8);
+            hint.Text = "保存会写入同目录 ddbot-manager.ini，并同步生成\n<DDBOT目录>\\notify.conf（模板从 DDBOT 根目录按相对路径读取）";
+            Controls.Add(hint);
+
+            FormClosed += delegate { if (Instance == this) Instance = null; };
+            Shown += delegate {
+                // verLabel 宽度手动同步（不用 Right 锚——基准坑 bug 48）
+                try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
+                // 重开时回填版本快照（下拉恢复不丢，bug 36 前身）
+                if (Versions.DDList.Count > 0)
+                    ApplyVerLists(MakeSnapshot(), Versions.DDBotSel != null ? Versions.DDBotSel.Label : "", Versions.NapCatSel != null ? Versions.NapCatSel.Label : "");
+            };
+            Resize += delegate {
+                try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
+            };
+            Instance = this;
+            FillFields();
+        }
+
+        private TabPage NewPage(string title)
+        {
+            TabPage tp = new TabPage(title);
+            tp.Padding = new Padding(8);
+            tabs.TabPages.Add(tp);
+            return tp;
+        }
+
+        private Label PageLabel(TabPage tp, int x, int y, int w, int h, string text)
+        {
+            Label l = new Label();
+            l.Location = new Point(x, y); l.Size = new Size(w, h); l.Text = text;
+            l.Font = new Font("Microsoft Sans Serif", 9);
+            tp.Controls.Add(l);
+            return l;
+        }
+
+        private Button PageButton(TabPage tp, int x, int y, int w, int h, string text)
+        {
+            Button b = new Button();
+            b.Location = new Point(x, y); b.Size = new Size(w, h); b.Text = text;
+            tp.Controls.Add(b);
+            return b;
+        }
+
+        private int AddFields(TabPage page, string[][] defs)
+        {
+            int y = 10;
+            foreach (string[] def in defs)
+            {
+                Label l = PageLabel(page, 10, y, 145, 22, def[1]);
+                TextBox tb = new TextBox();
+                tb.Location = new Point(155, y);
+                tb.Size = new Size(def[1].Length > 8 ? 300 : 300, 22);
+                if (def[0] == "DDBotDir" || def[0] == "NapCatDir" || def[0] == "DDScrDir" || def[0] == "DDScrUrls" || def[0] == "QrPngPath")
+                    tb.Size = new Size(376, 22);
+                tb.Font = new Font("Consolas", 9);
+                page.Controls.Add(tb);
+                fields[def[0]] = tb;
+                if (def[2] != null)
+                {
+                    string kind = def[2];
+                    TextBox tbRef = tb;
+                    Button bb = new Button();
+                    bb.Location = new Point(tbRef.Right + 6, y - 1); bb.Size = new Size(62, 24);
+                    bb.Text = "浏览..."; bb.Font = new Font("Microsoft Sans Serif", 8);
+                    bb.Click += delegate {
+                        if (kind == "dir")
+                        {
+                            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+                            {
+                                fbd.Description = "选择目录";
+                                if (tbRef.Text.Length > 0 && Directory.Exists(tbRef.Text)) fbd.SelectedPath = tbRef.Text;
+                                if (fbd.ShowDialog(this) == DialogResult.OK) tbRef.Text = fbd.SelectedPath;
+                            }
+                        }
+                        else
+                        {
+                            using (OpenFileDialog ofd = new OpenFileDialog())
+                            {
+                                if (kind == "png") ofd.Filter = "PNG 图片|*.png|所有文件|*.*";
+                                else ofd.Filter = "所有文件|*.*";
+                                if (ofd.ShowDialog(this) == DialogResult.OK) tbRef.Text = ofd.FileName;
+                            }
+                        }
+                    };
+                    page.Controls.Add(bb);
+                }
+                y += 27;
+            }
+            return y;
+        }
+
+        private void FillFields()
+        {
+            foreach (var kv in fields) kv.Value.Text = G.CfgGet(kv.Key);
+            upHomeDir.Text = G.CfgGet("ManagerHome");
+            autoStartChk.Checked = G.CfgGet("AutoStart") == "1";
+            string m = G.CfgGet("GithubMirror");
+            if (m == "auto") mirrorCombo.Text = "自动（测速延迟最低）";
+            else if (m == "") mirrorCombo.Text = "直连（不使用镜像）";
+            else mirrorCombo.Text = m;
+            int mi = mirrorCombo.Items.IndexOf(mirrorCombo.Text);   // 匹配到预设项时同步选中态
+            if (mi >= 0) mirrorCombo.SelectedIndex = mi;
+        }
+
+        internal static bool ConfirmAndApplyFields(Dictionary<string, string> candidate, Func<string, bool> confirm)
+        {
+            var required = new Dictionary<string, string> {
+                { "MailFrom", "发件邮箱" }, { "SmtpUser", "SMTP 账号" },
+                { "SmtpPass", "SMTP 授权码" }, { "NotifyTo", "通知收件人" }
+            };
+            var missing = new List<string>();
+            foreach (var kv in required)
+            {
+                string value;
+                if (!candidate.TryGetValue(kv.Key, out value) || string.IsNullOrWhiteSpace(value)) missing.Add(kv.Value);
+            }
+            if (missing.Count > 0 && !confirm("以下项未填写，邮件将无法发送：\n" + string.Join("、", missing.ToArray()) + "\n\n仍要保存吗？")) return false;
+            foreach (var kv in candidate) G.CfgSet(kv.Key, kv.Value);
+            return true;
+        }
+
+        private void Save()
+        {
+            var candidate = fields.ToDictionary(kv => kv.Key, kv => kv.Value.Text.Trim());
+            if (!ConfirmAndApplyFields(candidate, delegate(string prompt)
+            {
+                return MessageBox.Show(prompt, "配置不完整", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+            })) return;
+            G.CfgSet("AutoStart", autoStartChk.Checked ? "1" : "0");
+            // 镜像下拉保存：🔴 必须按文本匹配而非 SelectedItem——FillFields 用 .Text 回填时
+            // SelectedItem=null，「直连」会被误判成 auto（轮1-A 白盒抓到）
+            string mt = mirrorCombo.Text.Trim();
+            if (mt == "自动（测速延迟最低）" || mt.Length == 0) G.CfgSet("GithubMirror", "auto");
+            else if (mt == "直连（不使用镜像）") G.CfgSet("GithubMirror", "");
+            else if (mt.StartsWith("http://") || mt.StartsWith("https://")) G.CfgSet("GithubMirror", mt.TrimEnd('/') + "/");
+            else if (mt.Contains(".") && !mt.Contains(" ")) G.CfgSet("GithubMirror", "https://" + mt.TrimEnd('/') + "/");   // 域名形态补全 https 前缀
+            else G.Log("镜像配置未识别（" + mt + "），保留原值 " + G.CfgGet("GithubMirror"));   // 🔴 不再静默改 auto 丢掉用户输入
+            G.CfgSet("ManagerHome", upHomeDir.Text.Trim());
+            if (!Util.SaveCfg()) return;
+            G.Log("配置已保存到 " + G.IniPath);
+            if (Util.WriteNotifyConf())
+            {
+                string cp = Util.GetNotifyConfPath();
+                G.Log("已同步配置到 " + cp);
+            }
+            else G.Log("notify.conf 同步失败（请确认 DDBOT 目录已配置）");
+            Util.ResolveAllPaths();
+            Util.SetAutoStart(autoStartChk.Checked);
+            // 中继原本运行中才重建，保持用户手动关闭状态
+            if (Net.RelayRunning && Net.RelayListener != null && Net.RelayListener.IsListening)
+            {
+                Net.RelayStart(false);
+            }
+            G.Log("保存并同步完成");
+        }
+
+        // ================= 镜像测速（语义定版：测速=无条件全测，bug 43） =================
+        private void RunMirrorSpeed(bool pick)
+        {
+            // 测速 = 直连 + 全部预设，与当前下拉选择无关；只有「自动选择」才帮忙挑最低
+            List<string> targets = new List<string> { "" };
+            targets.AddRange(MirrorPresets);
+            G.Log(string.Format("镜像测速中（后台执行 {0} 个目标，结果标注在下拉条目右侧）...", targets.Count));
+            Net.MirrorSpeedTest(targets, pick);
+        }
+
+        private void MirrorDrawItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+            string text = mirrorCombo.Items[e.Index].ToString();
+            bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            Brush back = sel ? SystemBrushes.Highlight : SystemBrushes.Window;
+            Brush fore = sel ? SystemBrushes.HighlightText : SystemBrushes.ControlText;
+            e.Graphics.FillRectangle(back, e.Bounds);
+            e.Graphics.DrawString(text, mirrorCombo.Font, fore, e.Bounds.X, e.Bounds.Y);
+            int lat;
+            string key = text.TrimEnd('/');
+            if (text.StartsWith("直连")) { MirrorLatency.TryGetValue("", out lat); bool has = MirrorLatency.ContainsKey(""); if (has) DrawLatency(e, lat); }
+            else
+            {
+                foreach (var kv in MirrorLatency)
+                {
+                    if (kv.Key.Length > 0 && key.EndsWith(kv.Key.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                    { DrawLatency(e, kv.Value); break; }
+                }
+            }
+            if (sel) e.DrawFocusRectangle();
+        }
+
+        private void DrawLatency(DrawItemEventArgs e, int lat)
+        {
+            string label = lat < 0 ? "失败" : lat + "ms";
+            Color col = lat >= 0 && lat < 800 ? Color.Green : lat >= 0 && lat < 2500 ? Color.Goldenrod : Color.Red;
+            using (SolidBrush b2 = new SolidBrush(col))
+            using (Font f2 = new Font("Consolas", 8))
+            {
+                SizeF sz = e.Graphics.MeasureString(label, f2);
+                e.Graphics.DrawString(label, f2, b2, e.Bounds.Right - sz.Width - 6, e.Bounds.Y);
+            }
+        }
+
+        // ================= 版本下拉（模糊检索 + OwnerDraw 日期） =================
+        private ComboBox NewVerCombo(TabPage tp, int y, int w, string selVar)
+        {
+            ComboBox c = new ComboBox();
+            c.Location = new Point(155, y); c.Size = new Size(w, 22);
+            c.DropDownStyle = ComboBoxStyle.DropDown;
+            c.Font = new Font("Consolas", 9);
+            // 🔴 OwnerDrawVariable + MeasureItem：描述过长时折行；并为右侧日期预留宽度（用户要求不遮挡日期）
+            c.DrawMode = DrawMode.OwnerDrawVariable;
+            c.ItemHeight = 20;
+            c.DropDownWidth = 540;   // 下拉面板比控件宽，给长版本描述留出空间
+            // 🔴 变高条目必须关掉 IntegralHeight：否则下拉总高按固定行高取整，底部条目被裁
+            c.IntegralHeight = false;
+            c.DropDownHeight = 300;   // 🔴 不能写死：条目越多内容越高，写死会裁掉最后几条（见 FillVerDropDown 自适应）
+            ComboState st = new ComboState { Busy = false, List = null, SelVar = selVar };
+            c.Tag = st;
+            c.TextChanged += delegate
+            {
+                if (st.Busy) return;
+                st.Busy = true;
+                try
+                {
+                    string q = c.Text;
+                    // 🔴 过滤基准必须是主列表（PS 版 $sync[listVar] 语义）——用 st.List 自身会在
+                    //    第一次收窄后永久丢失全量，且清空输入框无法恢复
+                    List<VerEntry> list;
+                    if (st.SelVar == "DDBotSel") list = Versions.DDList;
+                    else if (st.SelVar == "NapCatSel") list = Versions.NapList;
+                    else list = Versions.QQList;
+                    VerEntry hit = null;
+                    if (list != null && list.Count > 0)
+                    {
+                        // 文本与某个条目**完全一致** = 用户在下拉里选中了它，而不是在检索。
+                        // 此时必须恢复完整列表：否则整条 label 会被当成检索词，列表收窄成只剩
+                        // 这一条，用户再次展开下拉就看不到其他版本（实测弹窗只剩 1 行）。
+                        VerEntry exact = list.FirstOrDefault(e => e.Label == q);
+                        if (exact != null)
+                        {
+                            int keep = list.IndexOf(exact);
+                            c.Items.Clear();
+                            foreach (var e in list) c.Items.Add(e.Label);
+                            st.List = list;
+                            c.Text = q;
+                            if (keep >= 0) { try { c.SelectedIndex = keep; } catch { } }
+                            SetGlobalSel(st.SelVar, exact);
+                            if (st.SelVar == "NapCatSel") Versions.StartNapQQProbe(exact.Tag);
+                            return;
+                        }
+                        List<VerEntry> matched = q.Length == 0 ? list :
+                            list.Where(e => e.Label.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                        hit = list.FirstOrDefault(e => e.Label == q);
+                        int pos = c.SelectionStart;
+                        c.Items.Clear();
+                        foreach (var m in matched) c.Items.Add(m.Label);
+                        // DrawItem 按 index 从 Tag.list 取日期——重建 Items 后必须同步，否则日期错位
+                        st.List = matched;
+                        c.Text = q;
+                        try { c.SelectionStart = pos; c.SelectionLength = 0; } catch { }
+                        if (q.Length > 0 && matched.Count > 0) { try { c.DroppedDown = true; } catch { } }
+                    }
+                    SetGlobalSel(st.SelVar, hit);
+                    if (st.SelVar == "NapCatSel" && hit != null)
+                        Versions.StartNapQQProbe(hit.Tag);
+                }
+                finally { st.Busy = false; }
+            };
+            c.DrawItem += VerDrawItem;
+            c.MeasureItem += VerMeasureItem;
+            // 🔴 每次展开前按**当前内容真实高度**重设面板高度（OwnerDrawVariable 的高度是惰性填充的，
+            //    列表变化后不重算就会按旧高度裁掉最后几条——用户三次反馈"没解决"的根因）
+            c.DropDown += delegate { FitVerDropDown(c); };
+            tp.Controls.Add(c);
+            return c;
+        }
+
+        // 右侧日期列宽——🔴 用固定样本测量，**绝不读 st.List**：
+        //    Windows 在 Items.Add 过程中就会发 WM_MEASUREITEM，而 FillCombo 是"先填 Items 后赋 st.List"，
+        //    此刻 st.List 仍为 null → 预留算成 0 → 按全宽测出「1 行」，实际绘制「2 行」→
+        //    多出的那行溢出到下一行条目被盖住（用户实测：换行文字被下一行遮挡大半）。bug 71
+        private static int _verReserveW = 0;
+        private static int VerReserveWidth()
+        {
+            if (_verReserveW == 0)
+            {
+                using (Font f2 = new Font("Consolas", 8))
+                    _verReserveW = TextRenderer.MeasureText("0000-00-00", f2, new Size(int.MaxValue, int.MaxValue),
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + 16;
+            }
+            return _verReserveW;
+        }
+
+        /// 文本可用的换行宽度——🔴 测量与绘制共用这一个宽度（且与 st.List 无关、与条目下标无关），
+        /// 保证「测出的行数」==「实际画出的行数」，高度足够包住全部文字
+        private static int VerWrapWidth(ComboBox c)
+        {
+            // 扣掉垂直滚动条宽度：条目多时下拉出现滚动条会占宽度，按全宽测量会少算一行
+            int w = c.DropDownWidth - SystemInformation.VerticalScrollBarWidth - VerReserveWidth() - 10;
+            return w < 60 ? 60 : w;
+        }
+
+        /// 每条描述最多展示的行数（用户定版）——超出部分折成第 3 行并以 … 结尾，绝不无限向下生长
+        private const int VerMaxLines = 3;
+
+        /// 🔴 bug90（2026-10-11 用户实测"给了三行高度却 1 行就省略号"）：
+        ///   "3 行放不放得下"的判定**绝不能用 单行高×N 乘法推算**——GDI WordBreak 多行实测高度
+        ///   每行带行距，比 SingleLine×N 高 1~2px/行，3 行文本永远被误判"放不下"，一路截成 1~2 行。
+        ///   正确做法（项目教训 bug75 的延伸）：**用真实换行符构造 N 行样本，实测 N 行高度 H3 作基准**；
+        ///   全文与截短候选都跟 H3 比，完全消除乘法/除法推算。测量与绘制仍共用本函数 + 同一 Font。
+        internal static string VerClipText(string text, int wrapW, Font font)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            int maxH = VerNLineHeight(font, VerMaxLines);
+            Size full = TextRenderer.MeasureText(text, font, new Size(wrapW, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+            if (full.Height <= maxH) return text;      // 3 行内放得下——原样显示（用户要求：显示完全则不管）
+            for (int cut = 1; cut < text.Length; cut++)
+            {
+                string cand = text.Substring(0, text.Length - cut).TrimEnd() + "…";
+                Size sz = TextRenderer.MeasureText(cand, font, new Size(wrapW, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+                if (sz.Height <= maxH) return cand;    // 三行都放不下才截到 ≤3 行
+            }
+            return "…";
+        }
+
+        /// 实测 N 行文本的真实高度（含行距）：用真实换行符强制 N 行的窄样本，宽度约束同下拉。
+        internal static int VerNLineHeight(Font font, int lines)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < lines; i++) { if (i > 0) sb.Append('\n'); sb.Append("国"); }
+            Size sz = TextRenderer.MeasureText(sb.ToString(), font, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+            return sz.Height > 0 ? sz.Height : lines * 15;
+        }
+
+        /// 裁剪后文本的**实测**高度（含上下余量）——高度一律用实测值，不用「行数 × 字高」推算，
+        /// 裁剪后文本的实测高度（保留给可能的按行高度需求；当前条目统一 3 行高，见 VerFixedItemHeight）
+        internal static int VerTextHeight(string text, int wrapW, Font font)
+        {
+            Size sz = TextRenderer.MeasureText(text, font, new Size(wrapW, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+            int h = sz.Height + 12;    // 上下各留 6px，末行绝不会贴边
+            return h < 22 ? 22 : h;
+        }
+
+        /// 🔴 用户定版 2026-10-10：所有条目**统一 3 行高**（此前按文本实际行数 1~3 行浮动，
+        ///   观感不齐且 2 行条目文字贴边）。高度 = **实测 3 行真实高度**（VerNLineHeight，含行距）
+        ///   + 12px 上下余量——同样不做乘法推算（bug90 同源）；短文本 VerticalCenter 居中。
+        internal static int VerFixedItemHeight(Font font)
+        {
+            int h = VerNLineHeight(font, VerMaxLines) + 12;
+            return h < 22 ? 22 : h;
+        }
+
+        private void VerMeasureItem(object sender, MeasureItemEventArgs e)
+        {
+            ComboBox c = sender as ComboBox;
+            if (c == null || e.Index < 0 || e.Index >= c.Items.Count) { e.ItemHeight = 22; return; }
+            e.ItemHeight = VerFixedItemHeight(c.Font);   // 所有条目同高（3 行）
+        }
+
+        private void VerDrawItem(object sender, DrawItemEventArgs e)
+        {
+            ComboBox c = sender as ComboBox;
+            if (c == null || e.Index < 0) return;
+            bool sel = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            using (SolidBrush back = new SolidBrush(sel ? SystemColors.Highlight : SystemColors.Window))
+                e.Graphics.FillRectangle(back, e.Bounds);
+            Color fore = sel ? SystemColors.HighlightText : SystemColors.ControlText;
+            int reserve = VerReserveWidth();
+            int w = VerWrapWidth(c);
+            // 描述：与 MeasureItem **同一个裁剪函数 + 同一个 Font**（最多 3 行，超出以 … 结尾）
+            string text = VerClipText(c.Items[e.Index].ToString(), w, c.Font);
+            TextRenderer.DrawText(e.Graphics, text, c.Font,
+                new Rectangle(e.Bounds.X + 2, e.Bounds.Y + 5, w, e.Bounds.Height - 10), fore,
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top
+                | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            // 日期：右对齐、垂直居中（独立区域）；🔴 选中时用浅色（深蓝底上 Gray 看不清）
+            ComboState st = c.Tag as ComboState;
+            if (st != null && st.List != null && e.Index < st.List.Count && !string.IsNullOrEmpty(st.List[e.Index].Date))
+            {
+                Color dc = sel ? Color.FromArgb(215, 235, 255) : Color.FromArgb(0, 90, 158);
+                using (Font f2 = new Font("Consolas", 8.5f))
+                    TextRenderer.DrawText(e.Graphics, st.List[e.Index].Date, f2,
+                        new Rectangle(e.Bounds.Right - reserve, e.Bounds.Y, reserve - 4, e.Bounds.Height),
+                        dc,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            if (sel) e.DrawFocusRectangle();
+        }
+
+        private static void SetGlobalSel(string selVar, VerEntry hit)
+        {
+            if (selVar == "DDBotSel") Versions.DDBotSel = hit;
+            else if (selVar == "NapCatSel") Versions.NapCatSel = hit;
+            else if (selVar == "QQSel") Versions.QQSel = hit;
+        }
+
+        private void FillCombo(ComboBox c, List<VerEntry> list, string selVar, string keepLabel)
+        {
+            ComboState st = c.Tag as ComboState;
+            if (st != null) st.Busy = true;   // 🔴 填充期间挂起过滤器（bug 40）
+            try
+            {
+                c.Items.Clear();
+                if (list != null && list.Count > 0)
+                {
+                    // 🔴 先赋 st.List 再填 Items：Windows 会在 Items.Add 期间就发 WM_MEASUREITEM，
+                    //    此时清单还没对上号会让日期列/测量拿不到数据（bug 71 的成因之一）
+                    if (st != null) st.List = list;
+                    foreach (var e in list) c.Items.Add(e.Label);
+                    FitVerDropDown(c);
+                    VerEntry pick = list[0]; string pickLabel = list[0].Label;
+                    if (!string.IsNullOrEmpty(keepLabel))
+                    {
+                        var hit = list.FirstOrDefault(e => e.Label == keepLabel);
+                        if (hit != null) { pick = hit; pickLabel = keepLabel; }
+                    }
+                    c.Text = pickLabel;
+                    try { c.SelectionStart = c.Text.Length; c.SelectionLength = 0; } catch { }
+                    SetGlobalSel(selVar, pick);
+                    if (selVar == "NapCatSel" && pick != null) Versions.StartNapQQProbe(pick.Tag);
+                }
+                else
+                {
+                    c.Text = "";
+                    SetGlobalSel(selVar, null);
+                }
+            }
+            finally { if (st != null) st.Busy = false; }
+        }
+
+        /// 按**实际内容总高**设置下拉面板高度。
+        /// 🔴 实测（bug 76）：`DrawMode=OwnerDrawVariable` 时 WinForms **会忽略 DropDownHeight 上限**，
+        ///    弹出高度由内部固定行高逻辑决定（设 128 实测只有 80；IntegralHeight true/false 都一样）。
+        ///    所以**不要指望 DropDownHeight 能装下全部条目**——正确做法是：
+        ///    ① 把请求高度设成内容总高（能放下时尽量全放）；② 放不下的由**滚动条**承接，
+        ///    保证最后一条可滚到、且每条内部不裁切（这才是用户真正要的"看得全"）。
+        private static void FitVerDropDown(ComboBox c)
+        {
+            try
+            {
+                int total = 0;
+                for (int i = 0; i < c.Items.Count; i++)
+                {
+                    int h = c.GetItemHeight(i);
+                    if (h <= 0) h = 22;
+                    total += h;
+                }
+                if (total <= 0) return;
+                Screen sc = Screen.FromControl(c);
+                int maxH = sc.WorkingArea.Height - 120;
+                if (maxH < 160) maxH = 160;
+                c.DropDownHeight = Math.Min(total + 8, maxH);
+            }
+            catch { }
+        }
+
+        // ================= 静态入口（供主窗定时器/版本模块调用） =================
+        private static VerLists MakeSnapshot()
+        {
+            return new VerLists { Dd = Versions.DDList, Nap = Versions.NapList, Qq = Versions.QQList, QqAll = Versions.QQListAll, NapMinQQ = Versions.SelNapMinQQ };
+        }
+
+        public static void ApplyVerLists(VerLists vl, string oldDD, string oldNap)
+        {
+            if (Instance == null || Instance.IsDisposed) return;
+            Instance.FillCombo(Instance.ddVerCombo, vl.Dd, "DDBotSel", oldDD);
+            Instance.FillCombo(Instance.napVerCombo, vl.Nap, "NapCatSel", oldNap);
+            bool ignore = Instance.qqIgnoreChk.Checked;
+            var qqUse = Versions.FilterQQList(vl.NapMinQQ, ignore);
+            Versions.QQList = qqUse;
+            Instance.FillCombo(Instance.qqCombo, qqUse, "QQSel", "");
+        }
+
+        public static void FillQQCombo(List<VerEntry> list, string keep)
+        {
+            if (Instance == null || Instance.IsDisposed) return;
+            Instance.FillCombo(Instance.qqCombo, list, "QQSel", keep);
+        }
+
+        public static void SetVerLabelText(string t)
+        {
+            if (Instance == null || Instance.IsDisposed) return;
+            Instance.verLabel.Text = t;
+        }
+
+        public static void ApplyMirrorSpeed(Dictionary<string, int> ms)
+        {
+            MirrorLatency = ms;
+            if (Instance != null && !Instance.IsDisposed) Instance.mirrorCombo.Invalidate();
+        }
+
+        public static void ApplyMirrorPick(string p)
+        {
+            BestMirror = (p == "直连（不使用镜像）") ? "" : p;   // 非空串=已测出结果
+            if (Instance != null && !Instance.IsDisposed) Instance.mirrorCombo.Text = p;
+        }
+
+        /// 切到「机器人订阅」页（教程对话框的『去订阅页』按钮用）
+        public static void SelectSubPage()
+        {
+            if (Instance == null || Instance.IsDisposed) return;
+            foreach (TabPage c in Instance.tabs.TabPages)
+                if (c.Text == "机器人订阅") { Instance.tabs.SelectedTab = c; break; }
+        }
+
+        public static bool QQIgnoreChecked()
+        {
+            return Instance != null && !Instance.IsDisposed && Instance.qqIgnoreChk.Checked;
+        }
+
+        private void UpdateVariantChkText()
+        {
+            ddVariantChk.Text = ddVariantChk.Checked ? "使用 CGO 版(内置FFmpeg)" : "使用 CLI 版(不内置FFmpeg)";
+        }
+
+        /// 当前选择的安装变体是否为 CGO（复选框偏好；默认 cgo）
+        public static bool DDBotUseCgo()
+        {
+            return !G.CfgGet("DDBotVariant").Trim().Equals("cli", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// 由程序设置变体复选框（ffmpeg 检查要切到 CGO 重装时用）
+        public static void SetDDBotVariant(bool cgo)
+        {
+            G.CfgSet("DDBotVariant", cgo ? "cgo" : "cli");
+            Util.SaveCfg();
+            if (Instance != null && !Instance.IsDisposed && Instance.ddVariantChk != null)
+            {
+                Instance.ddVariantChk.Checked = cgo;
+                Instance.UpdateVariantChkText();
+            }
+        }
+
+        /// 切到「版本更新」页
+        public static void SelectVerPage()
+        {
+            if (Instance == null || Instance.IsDisposed) return;
+            foreach (TabPage c in Instance.tabs.TabPages)
+                if (c.Text == "版本更新") { Instance.tabs.SelectedTab = c; break; }
+        }
+
+        public string DDVerComboText() { return ddVerCombo.Text; }
+        public string NapVerComboText() { return napVerCombo.Text; }
+        public string QQVerComboText() { return qqCombo.Text; }
+
+        // 🔴 同步的是 tp1 的组件目录字段（PS 版语义）——写成主目录框会让 ManagerHome 被组件子目录腐蚀
+        public static void SyncInstallTargetBox(string key, string dir)
+        {
+            if (Instance == null || Instance.IsDisposed) return;
+            TextBox tb;
+            if (Instance.fields.TryGetValue(key, out tb)) tb.Text = dir;
+        }
+
+        // 主目录强引导（用户原则：未设置时必须引导指定，取消=中止安装）
+        public static bool EnsureManagerHome()
+        {
+            string home = G.CfgGet("ManagerHome");
+            bool homeOk = !string.IsNullOrEmpty(home) && Directory.Exists(home);
+            if (!homeOk && Instance != null && !Instance.IsDisposed)
+            {
+                string t = Instance.upHomeDir.Text.Trim();
+                if (t.Length > 0 && Directory.Exists(t))
+                {
+                    G.CfgSet("ManagerHome", t);
+                    Util.SaveCfg();
+                    G.Log("已从设置页输入框读取主目录: " + t);
+                    homeOk = true;
+                }
+            }
+            if (homeOk) return true;
+            MessageBox.Show("尚未设置安装主目录，此项必填（下载的安装包/压缩包统一存放在 主目录\\DDMdownload）。\n\n请在接下来弹出的对话框中选择一个文件夹作为主目录；\n也可以在对话框中【新建文件夹】（例如新建 DDBOTManager）。",
+                "需要选择主目录", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "选择或新建主目录文件夹（组件与配置将统一放在这里）";
+                fbd.ShowNewFolderButton = true;
+                Form owner = (Instance != null && !Instance.IsDisposed) ? Instance : Application.OpenForms.Count > 0 ? Application.OpenForms[0] : null;
+                if (fbd.ShowDialog(owner) != DialogResult.OK) return false;
+                string h = fbd.SelectedPath;
+                if (string.IsNullOrEmpty(h)) return false;
+                G.CfgSet("ManagerHome", h);
+                Util.SaveCfg();
+                if (Instance != null && !Instance.IsDisposed) Instance.upHomeDir.Text = h;
+                G.Log("已设置安装主目录: " + h);
+                return true;
+            }
+        }
+
+        // 镜像解析：自动→缓存最优（无缓存=直连并提示）；直连→""；URL→原样
+        public static string ResolveMirror()
+        {
+            string m = G.CfgGet("GithubMirror");
+            if (m == "auto")
+            {
+                if (BestMirror != null && BestMirror.Length > 0) return BestMirror;
+                G.Log("镜像为「自动」但尚未测速，本次直连下载（可点『测速/自动选择』后重试）");
+                return "";
+            }
+            if (m == "") return "";
+            return m;
+        }
+
+        // ================= GitHub 登录获取（Device Flow） =================
+        private void OnTokenLoginClick()
+        {
+            if (G.DevFlowBusy)
+            {
+                if (MessageBox.Show("正在等待浏览器授权中。取消当前流程并重新开始？", "GitHub 登录",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    G.DevFlowCancel = true;
+                    G.Log("GitHub 登录：已请求取消，稍后可重新点击「登录获取」");
+                }
+                return;
+            }
+            string cid = G.CfgGet("GithubClientId");
+            if (cid.Length == 0)
+            {
+                cid = ShowClientIdDialog("");
+                if (cid == null) return;
+            }
+            Net.StartDeviceFlow(cid);
+        }
+
+        // GitHub 授权向导（措辞按真实流程：先登录 GitHub 再创建应用）
+        public static string ShowClientIdDialog(string errMsg)
+        {
+            Form owner = (Instance != null && !Instance.IsDisposed) ? Instance : Application.OpenForms.Count > 0 ? Application.OpenForms[0] : null;
+            string result = null;
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "GitHub 授权（首次使用需登录并创建应用）";
+                dlg.ClientSize = new Size(470, 300);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false; dlg.MinimizeBox = false; dlg.ShowInTaskbar = false;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                Label tip = new Label();
+                tip.Location = new Point(10, 10); tip.Size = new Size(450, 150);
+                tip.Font = new Font("Microsoft Sans Serif", 8);
+                tip.Text = "「登录获取」需要浏览器登录 GitHub 做一次性授权（免费、无需审核，之后不再重复）：\n1. 点【打开 GitHub】——未登录会先跳到 GitHub 登录页，先登录 GitHub 账号（没有账号需先免费注册一个）\n2. 已创建过应用的：点 GitHub 右上角头像 → Settings → 左侧最下 Developer settings → OAuth Apps → 点你的应用名，在 Edit/General 页复制 Client ID\n3. 还没创建过的：在打开的创建页填 Application name（随意，如 DDBOTManager）、Homepage URL 填 https://github.com、Callback URL 填 https://github.com/login/device，点创建\n4. 进应用设置页勾选 Enable Device Flow 并保存，把页面显示的 Client ID 粘贴到下方";
+                dlg.Controls.Add(tip);
+                int yv = 166;
+                if (errMsg != null && errMsg.Length > 0)
+                {
+                    Label err = new Label();
+                    err.Location = new Point(10, yv); err.Size = new Size(450, 34);
+                    err.ForeColor = Color.Firebrick;
+                    err.Font = new Font("Microsoft Sans Serif", 8);
+                    err.Text = errMsg;
+                    dlg.Controls.Add(err);
+                    yv += 40;
+                }
+                TextBox tb = new TextBox();
+                tb.Location = new Point(10, yv); tb.Size = new Size(300, 22);
+                tb.Font = new Font("Consolas", 9);
+                tb.Text = G.CfgGet("GithubClientId");
+                dlg.Controls.Add(tb);
+                Button reg = new Button();
+                reg.Location = new Point(316, yv - 1); reg.Size = new Size(114, 24);
+                reg.Text = "打开 GitHub";
+                reg.Font = new Font("Microsoft Sans Serif", 8);
+                reg.Click += delegate { try { Process.Start("https://github.com/settings/applications/new"); } catch { } };
+                dlg.Controls.Add(reg);
+                Button ok = new Button();
+                ok.Location = new Point(10, yv + 34); ok.Size = new Size(150, 30);
+                ok.Text = "确定";
+                ok.Click += delegate
+                {
+                    if (tb.Text.Trim().Length == 0) { MessageBox.Show("请先粘贴 Client ID（创建应用后在页面顶部显示）。", "提示"); return; }
+                    dlg.Tag = tb.Text.Trim();
+                    dlg.Close();
+                };
+                dlg.Controls.Add(ok);
+                Button cancel = new Button();
+                cancel.Location = new Point(166, yv + 34); cancel.Size = new Size(80, 30);
+                cancel.Text = "取消";
+                cancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(cancel);
+                dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+                if (owner != null) dlg.ShowDialog(owner); else dlg.ShowDialog();
+                if (dlg.Tag is string) result = (string)dlg.Tag;
+            }
+            if (result != null)
+            {
+                G.CfgSet("GithubClientId", result);
+                Util.SaveCfg();
+                G.Log("GitHub Client ID 已保存到 ini（后续「登录获取」直接可用）");
+            }
+            return result;
+        }
+
+        public static void SetTokenAndSave(string token)
+        {
+            G.CfgSet("GithubToken", token);
+            Util.SaveCfg();
+            if (Instance != null && !Instance.IsDisposed) Instance.fields["GithubToken"].Text = token;
+        }
+
+        // ================= 清除下载缓存 =================
+        private void ClearDownloads()
+        {
+            if (!EnsureManagerHome()) return;
+            string dd = Versions.GetDownloadDir();
+            var items = Directory.GetFileSystemEntries(dd);
+            if (items.Length == 0) { MessageBox.Show("下载缓存目录为空：\n" + dd, "提示"); return; }
+            long size = 0;
+            foreach (string f in items) { try { size += new FileInfo(f).Length; } catch { } }
+            if (MessageBox.Show("删除下载缓存目录中的 " + items.Length + " 项（共 " + Math.Round(size / 1048576.0, 1) + " MB）？\n\n" + dd + "\n\n这些是已使用过的安装包/压缩包，删除不影响已安装的组件。",
+                "清除已下载内容", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            int n = 0;
+            foreach (string f in items)
+            {
+                try { if (Directory.Exists(f)) Directory.Delete(f, true); else File.Delete(f); n++; } catch { }
+            }
+            G.Log("已清除下载缓存 " + n + " 项（" + dd + "）");
+            MessageBox.Show("已删除 " + n + " 项。", "完成");
+        }
+
+        /// 打开备份文件夹（回滚用的旧程序都在这里，避免小白不知道去哪找）
+        private void OpenBackupFolder()
+        {
+            string root = Util.GetBackupRoot();
+            string shown = root;
+            try
+            {
+                if (!Directory.Exists(root)) Directory.CreateDirectory(root);
+                // 优先打开组件子目录（有备份时更有用），没有则打开根
+                string sub = Path.Combine(root, "DDBOT");
+                shown = Directory.Exists(sub) && Directory.GetFileSystemEntries(sub).Length > 0 ? sub : root;
+                Process.Start("explorer.exe", "\"" + shown + "\"");
+                int ddCount = Util.CountBackups("DDBOT");
+                int napCount = Util.CountBackups("NapCat");
+                G.Log("已打开备份文件夹 " + shown + "（DDBOT " + ddCount + " 份 / NapCat " + napCount + " 份）");
+            }
+            catch (Exception ex) { MessageBox.Show("打开失败: " + ex.Message + "\n\n路径：" + shown, "错误"); }
+        }
+    }
+}

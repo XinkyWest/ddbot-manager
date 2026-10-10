@@ -1,0 +1,19 @@
+﻿PASS 预置缓存命中（>1MB）
+PASS 安装作业可登记
+PASS 组件目录只剩 1 个程序
+PASS 装的是 CLI 版（未勾选 CGO）
+PASS CLI 与 CGO 大小可区分
+PASS 备份文件夹有 2 份旧程序
+PASS 组件目录不再有 .bak 残渣
+PASS 两份旧程序内容都在备份中
+PASS 备份名可还原原程序名
+PASS application.yaml 未被改动
+PASS 版本与已装程序名已记录
+PASS 更新后保持关闭（Hold 生效）
+PASS 保活挂起已解除
+PASS 回滚后组件目录仍只有 1 个程序
+PASS 回滚还原了备份的旧程序
+PASS 还原后程序名仍是 DDBOT 开头（保活能找到）
+PASS 已装程序名记录已同步
+PASS 回滚后不再有其它版本程序残留在组件目录
+FAIL=0

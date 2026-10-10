@@ -1,0 +1,23 @@
+# ===== 凭据与用户配置（绝不入库）=====
+ddbot-manager.ini
+config-backup-*/
+*.log
+crash.log
+
+# ===== 用户组件与数据（不入库）=====
+DDBOT/
+NapCat/
+DDMdownload/
+DDMbackup/
+tests-runner/backup-config.py
+
+# ===== 构建产物 =====
+*.exe
+*.pdb
+
+# ===== 工具缓存 =====
+.mimosa/
+*.bak
+*.zip
+sandbox/
+docs/evidence/**/sandbox/

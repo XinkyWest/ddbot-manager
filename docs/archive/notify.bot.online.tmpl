@@ -1,0 +1,8 @@
+{{- /* notify.bot.online.tmpl  v1 上线处理（2026-10-02）                            */ -}}
+{{- /* 触发：DDBOT 派发 bot_online 事件时执行（启动首次上线 + WS 重连都会触发）        */ -}}
+{{- /* 作用：清除 offline 模板的冷却锁，让下次掉线能立即发邮件                          */ -}}
+{{- /* 冷却键构造（对照 DDBOT 源码 lsp/buntdb/key.go NamedKey + funcs_ext.go cooldown）： */ -}}
+{{- /*   cooldown "15m" "bot_offline_notify"  ->  实际键 "TemplateCooldown:bot_offline_notify" */ -}}
+{{- /* 所以这里用同名 key + 极短 TTL 覆盖，等效于解锁。                                */ -}}
+{{- /* 注意：本模板 stdout 不进 DDBOT 日志，需要可观测就配合 notify.conf 里的日志开关    */ -}}
+{{- setCooldown "1s" "bot_offline_notify" -}}

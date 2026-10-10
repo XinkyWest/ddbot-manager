@@ -1,0 +1,3 @@
+tests\ExtendedRegressionTests.cs(239,20): error CS0246: 未能找到类型或命名空间名称“Font”(是否缺少 using 指令或程序集引用?)
+tests\ExtendedRegressionTests.cs(239,36): error CS0246: 未能找到类型或命名空间名称“Font”(是否缺少 using 指令或程序集引用?)
+tests\ExtendedRegressionTests.cs(252,17): error CS0246: 未能找到类型或命名空间名称“Size”(是否缺少 using 指令或程序集引用?)

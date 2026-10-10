@@ -1,0 +1,62 @@
+{
+    "timestampUtc":  "2026-10-10T15:54:02.9235635Z",
+    "powershell":  "5.1.19041.4597",
+    "clr":  "4.0.30319.42000",
+    "os":  "Microsoft Windows NT 10.0.19045.0",
+    "compiler":  "2024-03-12T03:53:26.6772367Z",
+    "compileExit":  0,
+    "files":  [
+                  {
+                      "file":  "Util.cs",
+                      "sha256":  "d9871e6320c8f762fef7f536de09224100de94e3d18607e0f34347f1b8ce6c56"
+                  },
+                  {
+                      "file":  "Net.cs",
+                      "sha256":  "2c10d3de61784bb9ba5c3b3b1046a5fed788b1741196c51014fcca51cffdd15d"
+                  },
+                  {
+                      "file":  "Versions.cs",
+                      "sha256":  "3b172bed2084d36496448ab71a7b06de0b917e9c123e7e3da67937c20773cb97"
+                  },
+                  {
+                      "file":  "Main.cs",
+                      "sha256":  "0b5fe452ed8348b12f1558a3e08f98d2122c56b055d48c8784cdaabc78377284"
+                  },
+                  {
+                      "file":  "ConfigForm.cs",
+                      "sha256":  "3c9375a375a5704d052f717828cda4691687ed218b1d63d3382045a09081c6af"
+                  },
+                  {
+                      "file":  "BotConfig.cs",
+                      "sha256":  "8b2ae6bdf57e2355d17ca3ba233c9e547c86ce8251f3855b02c33abbef6b2ce0"
+                  },
+                  {
+                      "file":  "SubsPage.cs",
+                      "sha256":  "0df8d3222c827c5216d2305420198872bca140ad3f9c636cf2f581f9d7b39d8f"
+                  },
+                  {
+                      "file":  "Templates.cs",
+                      "sha256":  "917f7c0d199242b193556be639e6fcac35f0a513970ce78a3e383df3ec518a81"
+                  },
+                  {
+                      "file":  "ExtendedRegressionTests.cs",
+                      "sha256":  "a8fa1bb85b397cca9f198983a7a45b72b1620d0cda9c2134625c43e94ba43d88"
+                  },
+                  {
+                      "file":  "InstallLandingProbe.cs",
+                      "sha256":  "3b522fa5e8ab5d9023772d0fd0a314187e0223c72d2022b119e19c5d3e0132da"
+                  },
+                  {
+                      "file":  "RegressionTests.cs",
+                      "sha256":  "c7e90ff7f06f49ce17c97959e2d03bf1f68eb048ad1b1a974e176e98cba6638d"
+                  },
+                  {
+                      "file":  "UiSmokeFixture.cs",
+                      "sha256":  "ab77985fd1e7ebd4d82c6f678abf1c5675e45c33c3416df6846da1e798eca881"
+                  },
+                  {
+                      "file":  "run-tests.ps1",
+                      "sha256":  "e5fa887af4e451cb50be8b24f47108a548ef813ff627f4559bc56284c7f55580"
+                  }
+              ]
+}

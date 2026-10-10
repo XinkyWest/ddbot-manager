@@ -1,0 +1,54 @@
+{
+    "timestampUtc":  "2026-10-09T13:09:09.8515676Z",
+    "powershell":  "5.1.19041.4597",
+    "clr":  "4.0.30319.42000",
+    "os":  "Microsoft Windows NT 10.0.19045.0",
+    "compiler":  "2024-03-12T03:53:26.6772367Z",
+    "compileExit":  0,
+    "files":  [
+                  {
+                      "file":  "Util.cs",
+                      "sha256":  "d45d9076085c96582c05dd39dba89bd8043388af84a03ce51e8f4ab8933f45f4"
+                  },
+                  {
+                      "file":  "Net.cs",
+                      "sha256":  "2c10d3de61784bb9ba5c3b3b1046a5fed788b1741196c51014fcca51cffdd15d"
+                  },
+                  {
+                      "file":  "Versions.cs",
+                      "sha256":  "537e2038468bd32d25d82ea3f14b8ba25388647df551a1dbfeab3162c5981c67"
+                  },
+                  {
+                      "file":  "Main.cs",
+                      "sha256":  "0b5fe452ed8348b12f1558a3e08f98d2122c56b055d48c8784cdaabc78377284"
+                  },
+                  {
+                      "file":  "ConfigForm.cs",
+                      "sha256":  "787fc952c244cc32d25e407ee67a5d4ee844194d9185d20dceadae0d3b928ac1"
+                  },
+                  {
+                      "file":  "BotConfig.cs",
+                      "sha256":  "8b2ae6bdf57e2355d17ca3ba233c9e547c86ce8251f3855b02c33abbef6b2ce0"
+                  },
+                  {
+                      "file":  "SubsPage.cs",
+                      "sha256":  "0df8d3222c827c5216d2305420198872bca140ad3f9c636cf2f581f9d7b39d8f"
+                  },
+                  {
+                      "file":  "Templates.cs",
+                      "sha256":  "917f7c0d199242b193556be639e6fcac35f0a513970ce78a3e383df3ec518a81"
+                  },
+                  {
+                      "file":  "ExtendedRegressionTests.cs",
+                      "sha256":  "a4eb3c2b3ebee026e23aa40a2b19951a99f007291e1aee380d90bc22b51092fa"
+                  },
+                  {
+                      "file":  "RegressionTests.cs",
+                      "sha256":  "c7e90ff7f06f49ce17c97959e2d03bf1f68eb048ad1b1a974e176e98cba6638d"
+                  },
+                  {
+                      "file":  "run-tests.ps1",
+                      "sha256":  "e5fa887af4e451cb50be8b24f47108a548ef813ff627f4559bc56284c7f55580"
+                  }
+              ]
+}
