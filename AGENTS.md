@@ -1471,10 +1471,14 @@ N=5 时 per_page=3，GitHub 只返回 3 个 CI runs，去掉非 Windows 构建/�
 Device Flow **不需要 Secret**。分享后别人经它授权拿到的是**他们自己账号**的 Token
 （与分发者零关联），授权页显示应用名+未验证警告（正常），Token 限流按用户各自独立，
 撤销权在应用创建者。GitHub Desktop/VS Code 等均此模式。
-- **实现**：`Util.Distribution.DefaultGithubClientId` 常量（当前空串）→ `Util.GetGithubClientId()`
+- **实现（已落地）**：`Util.Distribution.DefaultGithubClientId` 已内嵌用户 Client ID（20 位字母数字，
+  非 20hex/Iv1 旧格式——GitHub 新版 App 的 `Ov23li…` 系格式，校验按字母数字宽松过）→ `Util.GetGithubClientId()`
   统一读取（ini 显式值优先，空回落内嵌默认）；三处调用点（AutoClearInvalidToken/
   OnTokenLoginClick/ShowClientIdDialog 回填）统一。**用户操作：打开 Util.cs 第 23 行把
   Client ID 粘进引号 → build.bat → 分发 exe 即开箱登录**（红线：agent 不读用户 ini，id 由用户自填）。
 - 回归新增 AUTO-AUT-004（ini 优先/空回落），**70/70** → `docs/evidence/clientid-20261012b/`。
 - scope 注意：当前 StartDeviceFlow 请求 scope=repo（读写授权者全部仓库，授权页明示）。
   分发给他人前可考虑降为 public_repo（小白场景够用）——**待用户定版**，未改。
+- 🔴 教训：校验外部格式别按记忆里的旧文档猜（client_id 现有 `Ov23li…` 新格式）——先看实际值再定正则。
+- **CI 日志口径更正（bug96 后续）**："CI 共 46 个成功构建" ≠ 可安装数——Windows artifacts 过期/缺失后
+  实际可用条目更少，文案改为「其中 N 个含可用 Windows 安装包」（诚实口径，呼应 bug73）。

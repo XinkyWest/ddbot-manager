@@ -219,7 +219,7 @@ namespace DDBOTManager
             if (ddCiErr.Length > 0)
                 ddCiNote = "；🔴 CI 构建未加载：" + ddCiErr + (string.IsNullOrEmpty(cfgToken) ? "（配置 GitHub Token 可提高限额）" : "");
             else if (ddCiTotal > ddCiShown)
-                ddCiNote = "（CI 共 " + ddCiTotal + " 个成功构建，列出最近 " + ddCiShown + " 个）";
+                ddCiNote = "（CI 共 " + ddCiTotal + " 个成功构建，其中 " + ddCiShown + " 个含可用 Windows 安装包）";
             if (ddLatest.Length > 0)
                 lines.Add(string.Format("DDBOT  当前: {0}  最新: {1}（已列出 {2} 个可选条目{3}）",
                     string.IsNullOrEmpty(ddbotVer) ? "未知" : ddbotVer, ddLatest, ddList.Count, ddCiNote));

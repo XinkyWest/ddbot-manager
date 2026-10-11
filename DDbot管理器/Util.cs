@@ -20,7 +20,7 @@ namespace DDBOTManager
     // 留空 = 用户需自行到 github.com/settings/applications/new 创建（向导会引导）。
     public static class Distribution
     {
-        public const string DefaultGithubClientId = "";
+        public const string DefaultGithubClientId = "Ov23liQdvHOUiiJSOJS2";
     }
 
     // 全局状态（对应 PS 的 $Cfg/$global:/$sync）
