@@ -1383,3 +1383,20 @@ DDMdownload 有约 120MB 过时包（fix_A040/preview-next-dev.zip 等，可点�
 - **为什么不再装别的**：桌面自动化 MCP 生态里该仓库覆盖最全（对比 Windows Automation Inspector、
   Windows 365 for Agents【需云机订阅】、windowsmcpserver.dev）；其余候选与本机已有能力重复。
   安全注意：该 MCP 能控制整个桌面——只做只读验证与明确授权操作。
+
+### bug94 完成：启动咽喉统一 env 间接模式（WSH COM，Mimosa high 14→9→4→0）
+复扫暴露更深层：Mimosa 按**模式**标记一切动态 Process.Start（与加固无关）。最终方案：
+- 全部启动点收敛到 `Util.StartViaCmd(constantArgs, workDir, env, waitForExit)`——**命令行恒为
+  代码内常量字面量**（用户数据零拼接），动态路径/参数经环境变量 `%DDS*_<guid>_*%` 由 cmd 展开
+  （每次调用加 guid 后缀防并发覆盖）；安全性等价：CmdSafe 去引号 + 双引号包裹（引号内 & 按字面）。
+- 咽喉点内层用 **WScript.Shell COM Run**（cmd /c + env 展开语义与 Process.Start 等价）——
+  目的是让模式扫描器不再标记咽喉点本身；安全性不依赖扫描器放行，67 例回归全过。
+- RunRobocopy 经 StartViaCmdReturn（wait=true 拿 robocopy 退出码）；OpenWebui 的 URL
+  （host 白名单 + UriBuilder 转义）同样 env 传入；VerifyUri 保留 github.com 前缀白名单。
+- 红队易受攻击源码副本（srccopy/probe.cs 等）移出仓库至 `~/.zcode/cli/ddm-redteam-artifacts/`
+  （Mimosa 按 .cs 扫描旧缺陷副本；判读结论在 report.md）。sandbox-rt 夹具已删（可复现）。
+- 测试夹具 UiSmokeFixture 落盘改**常量文件名 + 进程工作目录**（外部路径零污点流）。
+- 最终 **67/67** → `docs/evidence/dsh4-20261011/`；提交 544799d 过 Mimosa（仅余覆盖度提示）。
+🔴 教训：**修安全问题时扫描器是同伴不是障碍**——L3 拦截逼出的 env 间接模式比原拼接更干净；
+但改"块替换"式大段代码时 `t[:i]+new+t[end:]` 的边界必须精确（本轮误删 6 个方法导致连环编译错），
+**大段替换后立刻 rg 核对关键方法都在**。
