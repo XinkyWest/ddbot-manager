@@ -1424,3 +1424,22 @@ DDMdownload 有约 120MB 过时包（fix_A040/preview-next-dev.zip 等，可点�
 - 🔴 两个坑：① C#5 无本地函数——测试里的 `VerEntry Rec()` 语法直接 CS0116，改静态方法；
   ② Mimosa L3 拦截促成的启动咽喉改造（bug94）波及测试夹具——夹具落盘改常量文件名+进程工作目录，
   **且入口"目录存在即拒绝"必须放宽为仅拒文件**（否则重跑场景直接退出，夹具假死无输出）。
+
+---
+
+## 2026-10-11 bug96：显示条数上限 100 + DDBOT CI per_page 缓冲 + 行高改回按文字可变（用户三轮拉锯定版）
+
+**96a. 上限 50 → 100（用户要求）**：ShowCount/NewCountNud/FillFields 三处钳制 1~100。
+**96b. DDBOT 只查到 25 个的根因**：bug95 把 CI 的 `per_page` 直接设成了 `ddMaxCi`（=N-2）——
+N=5 时 per_page=3，GitHub 只返回 3 个 CI runs，去掉非 Windows 构建/过期后所剩无几；
+且 per_page=3 意味着匿名限流下永远补不满。修：`per_page = min(100, ddMaxCi + 5)`
+（+5 缓冲非 Windows/过期 runs），循环内 `ddCiShown >= ddMaxCi` break 保留（显示截断与请求量分离）。
+⚠ 显示条数大时 CI artifacts 查询次数 = per_page（每 run 一次），匿名 60/时会耗尽——
+日志已有「配置 Token 可提高限额」提示（用户有 Token 5000/时）。
+**96c. 行高改回按文字可变（用户第三次拉arte定版，反转 bug89"统一 3 行"）**：
+`VerMeasureItem` 改回 `VerTextHeight(shown, wrapW, c.Font)`——对**裁剪后文本整体实测**
+（MeasureText WordBreak 全文，非"行数×单行高"乘法推算；bug91 已把截断判定改成 VerNLineHeight
+实测基准）。1 行文字→1 行高、3 行→3 行高、超 3 行仍截到 3 行+…。VerFixedItemHeight 保留不再被调用。
+⚠ bug89 与 bug96 的反复说明高度策略是**用户观感偏好**：统一高度 vs 跟随文字，以最新定版为准。
+回归 AUTO-GUI-015 重写（可变高度断言：1 行矮/3 行高/公式一致）、VER-027 上限 100，**68/68** →
+`docs/evidence/bug96-20261011/`；UI 几何 3 数量框无溢出 `bug96-20261011-ui/`。

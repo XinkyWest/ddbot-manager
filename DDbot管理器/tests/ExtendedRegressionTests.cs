@@ -370,7 +370,7 @@ namespace DDBOTManagerTests
             // ShowCount 解析：空/非法→5；范围钳制
             G.CfgSet("QQShowCount", ""); Assert(Versions.ShowCount("QQShowCount") == 5, "空值应回落 5");
             G.CfgSet("QQShowCount", "abc"); Assert(Versions.ShowCount("QQShowCount") == 5, "非法值应回落 5");
-            G.CfgSet("QQShowCount", "999"); Assert(Versions.ShowCount("QQShowCount") == 50, "上限钳 50");
+            G.CfgSet("QQShowCount", "999"); Assert(Versions.ShowCount("QQShowCount") == 100, "上限钳 100");
             G.CfgSet("QQShowCount", "0"); Assert(Versions.ShowCount("QQShowCount") == 1, "下限钳 1");
             G.CfgSet("QQShowCount", "7"); Assert(Versions.ShowCount("QQShowCount") == 7, "自定义值未生效");
             G.CfgSet("QQShowCount", "5");

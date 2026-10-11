@@ -53,7 +53,7 @@ namespace DDBOTManager
         {
             int v;
             if (!int.TryParse(G.CfgGet(key).Trim(), out v)) v = 5;
-            return Math.Max(1, Math.Min(50, v));
+            return Math.Max(1, Math.Min(100, v));
         }
 
         /// 显示截断：保留推荐直链条目置顶（不占名额），其余按现有顺序取前 n 条。
@@ -109,7 +109,8 @@ namespace DDBOTManager
             //      两变体地址；Label 不再出现 CLI/CGO，改由『使用 CGO 版』复选框决定装哪个）+ CI 构建补足剩余名额（bug95：显示条数可调，默认 5=稳定1+预览1+CI3）
             //      （CI 与 release 混排，按日期新→旧——日期越接近今天越靠上） ----
             const int DdMaxReleases = 2;
-            int ddMaxCi = Math.Max(0, ShowCount("DDBotShowCount") - 2);   // 稳定+预览各 1 占 2 名额（bug95 用户定版）
+            int ddCount = ShowCount("DDBotShowCount");
+            int ddMaxCi = Math.Max(0, ddCount - 2);   // 稳定+预览各 1 占 2 名额（bug95）；上限 100（bug96）
             List<VerEntry> ddList = new List<VerEntry>();
             string relBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/releases?per_page=10", cfgToken, mirror, 25000);
             object[] ddRel = Net.JsonArr(relBody == null ? null : Net.JsonArray(relBody));
@@ -157,7 +158,7 @@ namespace DDBOTManager
             string ddCiErr = "";
             try
             {
-                string runsBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/actions/runs?branch=next-dev&status=success&per_page=" + ddMaxCi, cfgToken, mirror, 25000);
+                string runsBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/actions/runs?branch=next-dev&status=success&per_page=" + Math.Min(100, ddMaxCi + 5), cfgToken, mirror, 25000);
                 if (runsBody == null)
                 {
                     ddCiErr = G.LastApiErr;

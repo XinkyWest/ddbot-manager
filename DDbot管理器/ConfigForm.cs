@@ -407,7 +407,7 @@ namespace DDBOTManager
             // 显示条数回填（bug95）
             Action<NumericUpDown, string, int> fillNud = delegate(NumericUpDown nud, string key, int min) {
                 int cur;
-                if (!int.TryParse(G.CfgGet(key).Trim(), out cur) || cur < min || cur > 50) cur = 5;
+                if (!int.TryParse(G.CfgGet(key).Trim(), out cur) || cur < min || cur > 100) cur = 5;
                 if (cur < nud.Minimum) cur = (int)nud.Minimum;
                 if (cur > nud.Maximum) cur = (int)nud.Maximum;
                 nud.Value = cur;
@@ -520,11 +520,11 @@ namespace DDBOTManager
         {
             var nud = new NumericUpDown();
             nud.Location = new Point(x, y + 1); nud.Size = new Size(56, 22);
-            nud.Minimum = min; nud.Maximum = 50; nud.Increment = 1;
+            nud.Minimum = min; nud.Maximum = 100; nud.Increment = 1;
             nud.TextAlign = HorizontalAlignment.Center;
             nud.Font = new Font("Consolas", 9);
             int cur;
-            if (!int.TryParse((iniVal ?? "").Trim(), out cur) || cur < min || cur > 50) cur = 5;
+            if (!int.TryParse((iniVal ?? "").Trim(), out cur) || cur < min || cur > 100) cur = 5;
             nud.Value = cur;
             if (uiTip == null) uiTip = new ToolTip();
             uiTip.SetToolTip(nud, tip);
@@ -697,7 +697,8 @@ namespace DDBOTManager
         {
             ComboBox c = sender as ComboBox;
             if (c == null || e.Index < 0 || e.Index >= c.Items.Count) { e.ItemHeight = 22; return; }
-            e.ItemHeight = VerFixedItemHeight(c.Font);   // 所有条目同高（3 行）
+            string shown = VerClipText(c.Items[e.Index].ToString(), VerWrapWidth(c), c.Font);
+            e.ItemHeight = VerTextHeight(shown, VerWrapWidth(c), c.Font);   // 🔴 bug96：按文字实际行数可变（1~3 行）
         }
 
         private void VerDrawItem(object sender, DrawItemEventArgs e)

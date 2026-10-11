@@ -260,3 +260,16 @@
 **实现**：三个 ini 键（`DDBotShowCount/NapCatShowCount/QQShowCount`，默认 5，1~50）；版本更新页三个下拉行尾数字框（即时落盘）；`Versions.LimitForDisplay`（rec 置顶不占额 + 其余 Take(N)）+ `ShowCount` 解析（默认 5、钳 1~50）；DDBOT CI 上限 `max(0, N-2)` 并给循环加 break（原实现无上限、靠 per_page）；勾选「忽略过滤」= 用户主动看全部，不受 N 限；QqAll 全量池不截断（忽略翻板数据源）。
 
 **验证**：回归 **68/68**（AUTO-VER-027：≤N 原样 / >N 截断 / rec 中间或末位均提首且不占额 / ShowCount 五种解析）；UI 几何三框 540×56 无溢出；真实网络端到端因匿名限流暂阻（QQ 官方源正常 1 条已见），待用户点「检查更新」确认三下拉实际条数。证据 `evidence/count-20261011b/`、`count-20261011c/`、`count-20261011-net/`。
+
+---
+
+## 17. 2026-10-11 增补：显示条数上限 100 + CI per_page 缓冲 + 行高改回可变（bug96）
+
+用户反馈两问题：① 上限 50 太低要 100，且 DDBOT 只查到 25 个；② 下拉条目高度要跟随文字（1 行文字 1 行高，能占 3 行才 3 行）。
+
+**根因与修复**：
+- DDBOT 只查到 25：bug95 把 CI 的 per_page 设为 `N-2`（=3），GitHub 只回 3 个 runs。修 = `min(100, N-2+5)` 缓冲位（非 Windows/过期 runs 过滤损耗），显示截断 break 保留（请求量与显示量分离）。
+- 上限 50→100（ShowCount/NewCountNud/FillFields 三处钳制同步）。
+- 行高：`VerMeasureItem` 改回 `VerTextHeight`（裁剪后文本整体实测高+12px）——1 行文字 1 行高、3 行 3 行高。此实现不同于 bug75 时代被否的"行数×单行高"乘法推算，是全文实测；bug91 已把 VerClipText 判定基准改为 VerNLineHeight 实测，两者配合不再有"高度与文字不匹配"。
+
+**验证**：回归 **68/68**（AUTO-GUI-015 重写为可变高度断言；VER-027 上限 100）；UI 几何 3 数量框无溢出。证据 `evidence/bug96-20261011{,-ui}/`。部署换名 `DDBOTManager_prev-20261011-*`，重启管理器生效。

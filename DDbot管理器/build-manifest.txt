@@ -1,15 +1,14 @@
-DDBOTManager 构建清单（2026-10-11 bug95 显示条数轮）
+DDBOTManager 构建清单（2026-10-11 bug96 可变行高+上限100轮）
 
 f92a893c6943563a6b3bb0404c178c60d2afb3d22b1a6be040bf2ede4ad3cd47  Util.cs
 b9e9b17eafff4eb389afaa12af2888a1cbde73ee046703f85ec1a3ec48b01088  Net.cs
-3b9732d458b671c96928e531557a776186fde3f6edf8720b9aa13b0bb900691d  Versions.cs
+430d0bb7118035d482fabfe0a65ddeb3b23f67a5d6a488307788cecadbd5bf1e  Versions.cs
 9f637eacab3184a4f6238c391ea05c656196484cd7de2a6ad92540c932a49339  Main.cs
-4562d41d9d4f21b823736b6e35be57313c2cb613ee7ac437eb892309b722f643  ConfigForm.cs
+ed6fbdc1ca87c8746cc3e22efcc295bbf7208bc04ccb5f3326910c7af5102ed0  ConfigForm.cs
 cd0a71bcab66e50c48f1d0c718d457e872585125375638af18cd5bb315d314c5  BotConfig.cs
 0df8d3222c827c5216d2305420198872bca140ad3f9c636cf2f581f9d7b39d8f  SubsPage.cs
 917f7c0d199242b193556be639e6fcac35f0a513970ce78a3e383df3ec518a81  Templates.cs
 d775affa55d65d6305c7c05c83e3df5df7f5fec67b96f9f58b5fa80a17031113  build.bat
-5d17bf185cc28b293d334aade44f7ef17121eba8510f78b17c096bd7a2a04814  DDBOTManager.exe (size 236544 bytes)
+a5f0a3bd4b4ea74f27fa30eb8f79a89b08cbb19ccf11c6ea002f286e27fc59b8  DDBOTManager.exe (size 236544 bytes)
 
-tests: 68/68 回归（含 AUTO-VER-027 显示条数截断）
-ui: 三个数量框 540px 落位无溢出（count-20261011c 几何）
+tests: 68/68 回归（AUTO-GUI-015 改为可变高度断言、VER-027 上限 100）
