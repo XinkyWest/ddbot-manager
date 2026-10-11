@@ -283,3 +283,13 @@
 **实现**：GitHubApi 401 首次分支调用 `Net.AutoClearInvalidToken()`——SetTokenAndSave("") 清 ini+输入框 → G.Ui 投递 UI 线程发起 Device Flow（有 Client ID 且空闲才发起；无则日志引导一次性配置）→ 本次查询的匿名/镜像项照常执行。无循环风险：Token 清除后匿名超限是 403 不是 401。
 
 **验证**：回归 **69/69**（AUTO-AUT-003：Cfg/ini 双清、无窗体投递静默、Client ID 保留）；真实 401→弹用户码链路需失效 Token + 浏览器授权，属用户配合项。证据 `evidence/bug97-20261012/`。
+
+---
+
+## 19. 2026-10-12 增补：Client ID 内嵌分发机制（bug98）
+
+用户问 Client ID 能否分享给软件使用者（免各自创建 OAuth App）。结论：**可以**——Client ID 非机密（公开出现在授权 URL），Device Flow 不需要 Client Secret；别人经它授权拿到的是他们自己账号的 Token，与分发者零关联。
+
+**实现**：`Util.Distribution.DefaultGithubClientId` 常量（Util.cs:23）+ `Util.GetGithubClientId()`（ini 显式值优先、空回落内嵌默认），三处调用点统一。**用户粘贴自己的 Client ID 到 Util.cs:23 后 build，分发 exe 即开箱登录**（agent 不读用户 ini，id 由用户自填——隐私红线保持）。
+
+**验证**：回归 **70/70**（AUTO-AUT-004：ini 优先/空回落）。遗留决策：Device Flow 的 scope=repo 权限较大，分发前可考虑降为 public_repo（待用户定版）。

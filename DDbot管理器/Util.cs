@@ -14,6 +14,15 @@ using System.Windows.Forms;
 
 namespace DDBOTManager
 {
+    // 🔴 开源分发（2026-10-12）：把你 OAuth App 的 Client ID 粘贴到下面引号内并重新 build.bat，
+    // 所有拿到 exe 的用户点『登录获取』即可直接用（Device Flow 授权的是他们自己的账号）。
+    // Client ID 不是机密（本就公开出现在授权 URL 中），机密是 Client Secret 而 Device Flow 不需要它。
+    // 留空 = 用户需自行到 github.com/settings/applications/new 创建（向导会引导）。
+    public static class Distribution
+    {
+        public const string DefaultGithubClientId = "";
+    }
+
     // 全局状态（对应 PS 的 $Cfg/$global:/$sync）
     public static class G
     {
@@ -1329,6 +1338,13 @@ public static int CountBackups(string component)
 
         /// 清洗会被 cmd 解释的引号字符（Windows 路径本就非法含 `"`，出现即配置异常）。
         public static string CmdSafe(string path) { return (path ?? "").Replace("\"", ""); }
+
+        /// GitHub Client ID 读取：ini 显式值优先，否则用内嵌默认（开源分发开箱即用）。
+        public static string GetGithubClientId()
+        {
+            string v = G.CfgGet("GithubClientId");
+            return v.Length > 0 ? v : Distribution.DefaultGithubClientId;
+        }
 
         /// 启动脚本扩展名白名单。
         public static bool IsScriptExtension(string path)

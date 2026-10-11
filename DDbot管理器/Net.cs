@@ -273,7 +273,7 @@ namespace DDBOTManager
             G.Log("失效 Token 已自动清除（ini + 输入框）");
             G.Ui(delegate
             {
-                string cid = G.CfgGet("GithubClientId");
+                string cid = Util.GetGithubClientId();
                 if (cid.Length == 0)
                 {
                     G.Log("未配置 GitHub Client ID，无法自动重新登录——请在版本更新页点『登录获取』按向导配置一次（之后即可全自动）");

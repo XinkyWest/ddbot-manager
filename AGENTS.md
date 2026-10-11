@@ -1462,3 +1462,19 @@ N=5 时 per_page=3，GitHub 只返回 3 个 CI runs，去掉非 Windows 构建/�
 回归新增 AUTO-AUT-003（清除链路：Cfg+ini 落盘+无窗体 G.Ui 静默跳过不误触网络+Client ID 保留），
 **69/69** → `docs/evidence/bug97-20261012/`。真实 401→自动弹用户码链路需失效 Token + 浏览器授权，
 属用户配合项（日志锚点：「已自动清除并触发重新登录」）。
+
+---
+
+## 2026-10-12 bug98：Client ID 内嵌分发机制（用户问"能给别人用吗"）
+
+**98. 答案=可以**：Client ID 本就公开（出现在每个授权 URL），机密是 Client Secret 而
+Device Flow **不需要 Secret**。分享后别人经它授权拿到的是**他们自己账号**的 Token
+（与分发者零关联），授权页显示应用名+未验证警告（正常），Token 限流按用户各自独立，
+撤销权在应用创建者。GitHub Desktop/VS Code 等均此模式。
+- **实现**：`Util.Distribution.DefaultGithubClientId` 常量（当前空串）→ `Util.GetGithubClientId()`
+  统一读取（ini 显式值优先，空回落内嵌默认）；三处调用点（AutoClearInvalidToken/
+  OnTokenLoginClick/ShowClientIdDialog 回填）统一。**用户操作：打开 Util.cs 第 23 行把
+  Client ID 粘进引号 → build.bat → 分发 exe 即开箱登录**（红线：agent 不读用户 ini，id 由用户自填）。
+- 回归新增 AUTO-AUT-004（ini 优先/空回落），**70/70** → `docs/evidence/clientid-20261012b/`。
+- scope 注意：当前 StartDeviceFlow 请求 scope=repo（读写授权者全部仓库，授权页明示）。
+  分发给他人前可考虑降为 public_repo（小白场景够用）——**待用户定版**，未改。

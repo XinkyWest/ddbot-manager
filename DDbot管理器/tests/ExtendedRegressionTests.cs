@@ -43,6 +43,7 @@ namespace DDBOTManagerTests
             Run("AUTO-NET-006", "API尝试顺序：直连短超时+镜像完整超时", ApiAttemptOrder);
             Run("AUTO-VER-027", "版本显示条数截断（推荐置顶不占额）", ShowCountTrim);
             Run("AUTO-AUT-003", "Token失效自动清除（ini+UI同步）且不误触登录", AutoClearToken);
+            Run("AUTO-AUT-004", "ClientID内嵌默认回落与ini优先", ClientIdFallback);
             Run("AUTO-JOB-001", "同组件作业拒绝重入但跨组件可并行", JobOwnership);
             Run("AUTO-JOB-002", "NapCat先完成不解除DDBOT保活挂起", JobCompletionOrder);
             Run("AUTO-JOB-003", "QQ取消完成后新任务可重试", QQCancelRetry);
@@ -393,6 +394,18 @@ namespace DDBOTManagerTests
             Assert(!G.DevFlowBusy && G.PendingDevFlow == null, "无窗体环境不应误触登录流程");
             // Client ID 保留（重新登录要用），且未被清掉
             Assert(G.CfgGet("GithubClientId") == "test_client_id", "Client ID 被误清");
+        }
+
+        /// Client ID 分发机制：ini 显式值优先，空值回落内嵌默认（开源分发开箱即用）。
+        /// 内嵌常量本身为空串（真实 id 由用户粘贴后 build），回落语义即验证点。
+        private static void ClientIdFallback()
+        {
+            Reset(Fixture("client-id"));
+            G.CfgSet("GithubClientId", "");   // 无 ini 显式值 → 回落内嵌默认（当前为空串=未配置分发）
+            Assert(Util.GetGithubClientId() == Distribution.DefaultGithubClientId, "空 ini 未回落内嵌默认");
+            G.CfgSet("GithubClientId", "ini_explicit_id");
+            Assert(Util.GetGithubClientId() == "ini_explicit_id", "ini 显式值应优先于内嵌默认");
+            G.CfgSet("GithubClientId", "");
         }
 
         private static void BackupNaming()

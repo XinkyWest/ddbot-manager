@@ -957,7 +957,7 @@ namespace DDBOTManager
                 }
                 return;
             }
-            string cid = G.CfgGet("GithubClientId");
+            string cid = Util.GetGithubClientId();
             if (cid.Length == 0)
             {
                 cid = ShowClientIdDialog("");
@@ -997,7 +997,7 @@ namespace DDBOTManager
                 TextBox tb = new TextBox();
                 tb.Location = new Point(10, yv); tb.Size = new Size(300, 22);
                 tb.Font = new Font("Consolas", 9);
-                tb.Text = G.CfgGet("GithubClientId");
+                tb.Text = G.CfgGet("GithubClientId").Length > 0 ? G.CfgGet("GithubClientId") : Util.GetGithubClientId();
                 dlg.Controls.Add(tb);
                 Button reg = new Button();
                 reg.Location = new Point(316, yv - 1); reg.Size = new Size(114, 24);
