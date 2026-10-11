@@ -309,7 +309,8 @@ namespace DDBOTManager
             new string[]{"DDBotInstalledVariant", ""},   // 实际已装的变体（安装时按包/exe 名记录），供 ffmpeg 检查
             new string[]{"DDBotBackupVersion", ""}, new string[]{"NapCatBackupVersion", ""},
             new string[]{"DDBotInstalledExe", ""},
-            new string[]{"DDBotBackupKeep", "3"}, new string[]{"NapCatBackupKeep", "1"}
+            new string[]{"DDBotBackupKeep", "3"}, new string[]{"NapCatBackupKeep", "1"},
+            new string[]{"DDBotShowCount", "5"}, new string[]{"NapCatShowCount", "5"}, new string[]{"QQShowCount", "5"}
         };
     }
 

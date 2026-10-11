@@ -250,3 +250,13 @@
 ## 13. 2026-10-11 增补：系统代理探测——直连优先（借鉴 DSH 启动器，REQ-DWN-013）
 
 镜像源调查（DSH-Melody-Launcher-Overture / ALAS）结论：DSH 仅 3 个镜像且全在咱们 15 个预设内（无可新增源）；ALAS 是 Gitee 整仓库镜像模式，对第三方 release 下载不适用。可借鉴的是 DSH 的**系统代理探测**思想——用户开梯子时直连 GitHub 更快，镜像应降级。回归 **66/66**（新增 AUTO-DWN-005 候选顺序断言）。
+
+---
+
+## 16. 2026-10-11 增补：版本下拉显示条数可调（bug95，REQ-VER-027）
+
+用户需求：三个程序版本旁边加数量设置，默认 5 条可自定义；QQ 推荐置顶不占名额、其余按日期取；NapCat 按数量+日期；DDBOT 稳定 1 + 预览 1 + CI 补余，全部混排按日期。
+
+**实现**：三个 ini 键（`DDBotShowCount/NapCatShowCount/QQShowCount`，默认 5，1~50）；版本更新页三个下拉行尾数字框（即时落盘）；`Versions.LimitForDisplay`（rec 置顶不占额 + 其余 Take(N)）+ `ShowCount` 解析（默认 5、钳 1~50）；DDBOT CI 上限 `max(0, N-2)` 并给循环加 break（原实现无上限、靠 per_page）；勾选「忽略过滤」= 用户主动看全部，不受 N 限；QqAll 全量池不截断（忽略翻板数据源）。
+
+**验证**：回归 **68/68**（AUTO-VER-027：≤N 原样 / >N 截断 / rec 中间或末位均提首且不占额 / ShowCount 五种解析）；UI 几何三框 540×56 无溢出；真实网络端到端因匿名限流暂阻（QQ 官方源正常 1 条已见），待用户点「检查更新」确认三下拉实际条数。证据 `evidence/count-20261011b/`、`count-20261011c/`、`count-20261011-net/`。

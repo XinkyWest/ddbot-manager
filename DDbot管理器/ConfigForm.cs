@@ -25,6 +25,8 @@ namespace DDBOTManager
         private ComboBox ddVerCombo, napVerCombo, qqCombo;
         private CheckBox qqIgnoreChk;
         private CheckBox ddVariantChk;
+        private NumericUpDown ddCountNud, napCountNud, qqCountNud;
+        private ToolTip uiTip;
         private CheckBox autoStartChk;
         private Button tokBtn;
 
@@ -221,7 +223,7 @@ namespace DDBOTManager
             ddVerCombo = NewVerCombo(tp4, y4, 224, "DDBotSel");
             // 变体复选框：条目不再带 CLI/CGO，装哪个变体由此决定（用户定版）
             ddVariantChk = new CheckBox();
-            ddVariantChk.Location = new Point(385, y4 + 1); ddVariantChk.Size = new Size(211, 22);
+            ddVariantChk.Location = new Point(385, y4 + 1); ddVariantChk.Size = new Size(150, 22);
             ddVariantChk.Font = new Font("Microsoft Sans Serif", 8);
             ddVariantChk.Checked = !G.CfgGet("DDBotVariant").Trim().Equals("cli", StringComparison.OrdinalIgnoreCase);
             UpdateVariantChkText();
@@ -231,16 +233,22 @@ namespace DDBOTManager
                 UpdateVariantChkText();
             };
             tp4.Controls.Add(ddVariantChk);
+            ddCountNud = NewCountNud(tp4, 540, y4, "DDBOT 版本下拉显示条数（默认 5 = 稳定1 + 预览1 + CI 补余；最小 2）",
+                Math.Max(2, 1), G.CfgGet("DDBotShowCount"));
             y4 += 27;
             PageLabel(tp4, 10, y4, 145, 22, "NapCat 版本");
             napVerCombo = NewVerCombo(tp4, y4, 376, "NapCatSel");
+            napCountNud = NewCountNud(tp4, 540, y4, "NapCat 版本下拉显示条数（默认 5，按日期取最近）",
+                1, G.CfgGet("NapCatShowCount"));
             y4 += 27;
             PageLabel(tp4, 10, y4, 145, 22, "QQ 版本");
             qqCombo = NewVerCombo(tp4, y4, 280, "QQSel");
             qqIgnoreChk = new CheckBox();
-            qqIgnoreChk.Location = new Point(443, y4 + 2); qqIgnoreChk.Size = new Size(162, 22);
-            qqIgnoreChk.Text = "忽略NapCat过滤";
+            qqIgnoreChk.Location = new Point(443, y4 + 2); qqIgnoreChk.Size = new Size(92, 22);
+            qqIgnoreChk.Text = "忽略过滤";
             qqIgnoreChk.Font = new Font("Microsoft Sans Serif", 8);
+            qqCountNud = NewCountNud(tp4, 540, y4, "QQ 版本下拉显示条数（默认 5；推荐直链置顶不占名额；勾选忽略过滤=看全部）",
+                1, G.CfgGet("QQShowCount"));
             qqIgnoreChk.Click += delegate {
                 string keep = Versions.QQSel != null ? Versions.QQSel.Label : "";
                 var use = Versions.FilterQQList(Versions.SelNapMinQQ, qqIgnoreChk.Checked);
@@ -396,6 +404,17 @@ namespace DDBOTManager
             else mirrorCombo.Text = m;
             int mi = mirrorCombo.Items.IndexOf(mirrorCombo.Text);   // 匹配到预设项时同步选中态
             if (mi >= 0) mirrorCombo.SelectedIndex = mi;
+            // 显示条数回填（bug95）
+            Action<NumericUpDown, string, int> fillNud = delegate(NumericUpDown nud, string key, int min) {
+                int cur;
+                if (!int.TryParse(G.CfgGet(key).Trim(), out cur) || cur < min || cur > 50) cur = 5;
+                if (cur < nud.Minimum) cur = (int)nud.Minimum;
+                if (cur > nud.Maximum) cur = (int)nud.Maximum;
+                nud.Value = cur;
+            };
+            if (ddCountNud != null) fillNud(ddCountNud, "DDBotShowCount", 2);
+            if (napCountNud != null) fillNud(napCountNud, "NapCatShowCount", 1);
+            if (qqCountNud != null) fillNud(qqCountNud, "QQShowCount", 1);
         }
 
         internal static bool ConfirmAndApplyFields(Dictionary<string, string> candidate, Func<string, bool> confirm)
@@ -493,6 +512,31 @@ namespace DDBOTManager
                 SizeF sz = e.Graphics.MeasureString(label, f2);
                 e.Graphics.DrawString(label, f2, b2, e.Bounds.Right - sz.Width - 6, e.Bounds.Y);
             }
+        }
+
+        /// 版本下拉显示条数输入框（bug95 用户定版：默认 5，可自定义 1~50）。
+        /// 值变更即时落盘（与 ddVariantChk 同语义），下次「检查更新」生效。
+        private NumericUpDown NewCountNud(TabPage tp, int x, int y, string tip, int min, string iniVal)
+        {
+            var nud = new NumericUpDown();
+            nud.Location = new Point(x, y + 1); nud.Size = new Size(56, 22);
+            nud.Minimum = min; nud.Maximum = 50; nud.Increment = 1;
+            nud.TextAlign = HorizontalAlignment.Center;
+            nud.Font = new Font("Consolas", 9);
+            int cur;
+            if (!int.TryParse((iniVal ?? "").Trim(), out cur) || cur < min || cur > 50) cur = 5;
+            nud.Value = cur;
+            if (uiTip == null) uiTip = new ToolTip();
+            uiTip.SetToolTip(nud, tip);
+            nud.ValueChanged += delegate {
+                string key = null;
+                if (nud == ddCountNud) key = "DDBotShowCount";
+                else if (nud == napCountNud) key = "NapCatShowCount";
+                else if (nud == qqCountNud) key = "QQShowCount";
+                if (key != null) { G.CfgSet(key, nud.Value.ToString()); Util.SaveCfg(); }
+            };
+            tp.Controls.Add(nud);
+            return nud;
         }
 
         // ================= 版本下拉（模糊检索 + OwnerDraw 日期） =================

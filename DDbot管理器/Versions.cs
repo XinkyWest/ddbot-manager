@@ -48,6 +48,24 @@ namespace DDBOTManager
         ///   那是旧单行排版时代的遗留；现在条目统一 3 行高，**数据源必须给完整标题**，
         ///   3 行放不下时由渲染层 VerClipText 统一以 … 截断（测量与绘制同函数，不会裁字）。
         ///   只压平换行/回车（Label 是单行文本），不做长度截断。
+        /// 版本下拉显示条数（bug95 用户定版：默认 5，可自定义；范围 1~50，DDBOT 逻辑最少 2）。
+        public static int ShowCount(string key)
+        {
+            int v;
+            if (!int.TryParse(G.CfgGet(key).Trim(), out v)) v = 5;
+            return Math.Max(1, Math.Min(50, v));
+        }
+
+        /// 显示截断：保留推荐直链条目置顶（不占名额），其余按现有顺序取前 n 条。
+        /// 顺序语义由调用方保证（官方/推荐置顶 + 日期降序）。
+        internal static List<VerEntry> LimitForDisplay(List<VerEntry> list, int n)
+        {
+            if (list == null || list.Count <= n) return list;
+            VerEntry rec = list.FirstOrDefault(e => e.Urls != null && e.Urls.Count > 0 && e.Urls[0].Src == "rec");
+            var rest = list.Where(e => e != rec).Take(n).ToList();
+            return rec == null ? rest : new List<VerEntry> { rec }.Concat(rest).ToList();
+        }
+
         private static string CleanTitle(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
@@ -88,9 +106,10 @@ namespace DDBOTManager
             VerLists vl = new VerLists();
 
             // ---- DDBOT（用户定版 2026-10-09）：release 只取最新 2 个（每版**一条**，条内同时带 cli/cgo
-            //      两变体地址；Label 不再出现 CLI/CGO，改由『使用 CGO 版』复选框决定装哪个）+ CI 构建最新 6 个
+            //      两变体地址；Label 不再出现 CLI/CGO，改由『使用 CGO 版』复选框决定装哪个）+ CI 构建补足剩余名额（bug95：显示条数可调，默认 5=稳定1+预览1+CI3）
             //      （CI 与 release 混排，按日期新→旧——日期越接近今天越靠上） ----
-            const int DdMaxReleases = 2, DdMaxCi = 6;
+            const int DdMaxReleases = 2;
+            int ddMaxCi = Math.Max(0, ShowCount("DDBotShowCount") - 2);   // 稳定+预览各 1 占 2 名额（bug95 用户定版）
             List<VerEntry> ddList = new List<VerEntry>();
             string relBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/releases?per_page=10", cfgToken, mirror, 25000);
             object[] ddRel = Net.JsonArr(relBody == null ? null : Net.JsonArray(relBody));
@@ -138,7 +157,7 @@ namespace DDBOTManager
             string ddCiErr = "";
             try
             {
-                string runsBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/actions/runs?branch=next-dev&status=success&per_page=" + DdMaxCi, cfgToken, mirror, 25000);
+                string runsBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/actions/runs?branch=next-dev&status=success&per_page=" + ddMaxCi, cfgToken, mirror, 25000);
                 if (runsBody == null)
                 {
                     ddCiErr = G.LastApiErr;
@@ -150,6 +169,7 @@ namespace DDBOTManager
                     if (tc != null) { int tv; if (int.TryParse(tc.ToString(), out tv)) ddCiTotal = tv; }
                     foreach (object ro in Net.JsonArr(Net.JsonGet(runs, "workflow_runs")))
                     {
+                        if (ddCiShown >= ddMaxCi) break;
                         Dictionary<string, object> r = Net.JsonObj(ro);
                         if (r == null) continue;
                         string rid = Net.JsonStr(Net.JsonGet(r, "id"));
@@ -272,6 +292,8 @@ namespace DDBOTManager
                     });
                 }
             }
+            // bug95：显示条数限制（默认 5）——API 返回本身按时间降序，保险再排一次后取前 N
+            napList = napList.OrderByDescending(e => e.Date).Take(ShowCount("NapCatShowCount")).ToList();
             string napLatest = napList.Count > 0 ? napList[0].Tag : "";
             if (napLatest.Length > 0)
             {
@@ -458,6 +480,7 @@ namespace DDBOTManager
             {
                 lines.Add("QQ      版本列表获取失败（可稍后重试或直接去 im.qq.com 下载）");
             }
+            qqList = LimitForDisplay(qqList.OrderByDescending(e => e.Date).ToList(), ShowCount("QQShowCount"));
             vl.Qq = qqList; vl.QqAll = qqAll; vl.NapMinQQ = napMinQQ;
 
             foreach (string l in lines) G.Log("  " + l);
@@ -486,8 +509,8 @@ namespace DDBOTManager
         {
             List<VerEntry> all = QQListAll;
             if (all == null || all.Count == 0) return QQList;
-            if (ignore || string.IsNullOrEmpty(minQQ)) return all;
-            return all.Where(e => VerGE(e.Ver, minQQ)).ToList();
+            if (ignore || string.IsNullOrEmpty(minQQ)) return all;   // 用户勾选忽略=主动看全部，不受显示条数限
+            return LimitForDisplay(all.Where(e => VerGE(e.Ver, minQQ)).ToList(), ShowCount("QQShowCount"));
         }
 
         // ================= NapCat 版本 -> QQ 兼容探针（后台） =================

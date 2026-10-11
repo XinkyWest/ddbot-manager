@@ -41,6 +41,7 @@ namespace DDBOTManagerTests
             Run("AUTO-GUI-016", "CI条目Label完整标题+精简前缀", CiLabelFormat);
             Run("AUTO-DWN-005", "系统代理开启时直连提前到候选首位", ProxyDirectFirst);
             Run("AUTO-NET-006", "API尝试顺序：直连短超时+镜像完整超时", ApiAttemptOrder);
+            Run("AUTO-VER-027", "版本显示条数截断（推荐置顶不占额）", ShowCountTrim);
             Run("AUTO-JOB-001", "同组件作业拒绝重入但跨组件可并行", JobOwnership);
             Run("AUTO-JOB-002", "NapCat先完成不解除DDBOT保活挂起", JobCompletionOrder);
             Run("AUTO-JOB-003", "QQ取消完成后新任务可重试", QQCancelRetry);
@@ -332,6 +333,47 @@ namespace DDBOTManagerTests
             // timeoutMs 小于 8s 时直连不放大
             var tiny = Net.BuildApiAttempts("https://api.github.com/a", "", "", 5000);
             Assert(tiny[0].TimeoutMs == 5000, "直连短超时不应超过调用方超时");
+        }
+
+        private static VerEntry RecEntry()
+        {
+            return new VerEntry { Label = "QQ 9.9.9（NapCat 推荐直链）", Ver = "9.9.9", Urls = new List<QQChannel> { new QQChannel { Src = "rec", Url = "https://download.example.invalid/r" } } };
+        }
+
+        private static VerEntry DatedEntry(string v, string d)
+        {
+            return new VerEntry { Label = v, Ver = v, Date = d };
+        }
+
+        /// bug95（用户定版）：三个版本下拉显示条数默认 5 可自定义。
+        /// 验证 LimitForDisplay：≤N 原样；>N 截前 N；推荐直链（Src=="rec"）置顶不占名额；
+        /// ShowCount 解析：默认 5、范围 1~50。
+        private static void ShowCountTrim()
+        {
+            Reset(Fixture("show-count"));
+
+            // ≤N：原样（保持官方置顶等既有排序语义）
+            var small = new List<VerEntry> { DatedEntry("9.9.36", "2026-10-01"), DatedEntry("9.9.35", "2026-09-01") };
+            Assert(Versions.LimitForDisplay(small, 5) == small && small.Count == 2, "≤N 列表被误动");
+            // >N：取前 N（顺序不变）
+            var big = new List<VerEntry> { DatedEntry("9.9.36", "2026-10-01"), DatedEntry("9.9.35", "2026-09-01"), DatedEntry("9.9.34", "2026-08-01"), DatedEntry("9.9.33", "2026-07-01") };
+            var got = Versions.LimitForDisplay(big, 3);
+            Assert(got.Count == 3 && got[0].Ver == "9.9.36" && got[2].Ver == "9.9.34", "截断结果错误");
+            // 推荐置顶：rec 在中间也被提首，且不占名额（rec + N 条）
+            var withRec = new List<VerEntry> { DatedEntry("9.9.36", "2026-10-01"), RecEntry(), DatedEntry("9.9.35", "2026-09-01"), DatedEntry("9.9.34", "2026-08-01"), DatedEntry("9.9.33", "2026-07-01") };
+            var got2 = Versions.LimitForDisplay(withRec, 2);
+            Assert(got2.Count == 3 && got2[0].Ver == "9.9.9", "推荐置顶语义错误");
+            // rec 即便排序在最后也被提首
+            var recLast = new List<VerEntry> { DatedEntry("9.9.36", "2026-10-01"), DatedEntry("9.9.35", "2026-09-01"), RecEntry() };
+            var got3 = Versions.LimitForDisplay(recLast, 1);
+            Assert(got3.Count == 2 && got3[0].Ver == "9.9.9", "末位 rec 提首失败");
+            // ShowCount 解析：空/非法→5；范围钳制
+            G.CfgSet("QQShowCount", ""); Assert(Versions.ShowCount("QQShowCount") == 5, "空值应回落 5");
+            G.CfgSet("QQShowCount", "abc"); Assert(Versions.ShowCount("QQShowCount") == 5, "非法值应回落 5");
+            G.CfgSet("QQShowCount", "999"); Assert(Versions.ShowCount("QQShowCount") == 50, "上限钳 50");
+            G.CfgSet("QQShowCount", "0"); Assert(Versions.ShowCount("QQShowCount") == 1, "下限钳 1");
+            G.CfgSet("QQShowCount", "7"); Assert(Versions.ShowCount("QQShowCount") == 7, "自定义值未生效");
+            G.CfgSet("QQShowCount", "5");
         }
 
         private static void BackupNaming()

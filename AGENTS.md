@@ -1404,3 +1404,23 @@ DDMdownload 有约 120MB 过时包（fix_A040/preview-next-dev.zip 等，可点�
 🔴 教训：**修安全问题时扫描器是同伴不是障碍**——L3 拦截逼出的 env 间接模式比原拼接更干净；
 但改"块替换"式大段代码时 `t[:i]+new+t[end:]` 的边界必须精确（本轮误删 6 个方法导致连环编译错），
 **大段替换后立刻 rg 核对关键方法都在**。
+
+---
+
+## 2026-10-11 bug95：三个版本下拉显示条数可调（用户定版，默认 5）
+
+**95. 版本下拉显示条数（REQ-VER-027）**：`DDBotShowCount`/`NapCatShowCount`/`QQShowCount`（默认 5，范围 1~50），
+版本更新页三个下拉行尾数字框（x=540 w=56）即时落盘（与 ddVariantChk 同语义），「检查更新」生效。
+- **DDBOT**：稳定 1 + 预览 1 + CI 补余（`ddMaxCi = max(0, N-2)`，per_page 同步），混排日期降序不变。
+- **QQ**：NapCat 兼容过滤先行；探针推荐直链（Src=="rec"）**置顶不占名额**，其余取前 N
+  （`Versions.LimitForDisplay`：rec 从任意位置提首 + 其余 Take(N)）；勾选「忽略过滤」= 用户主动看全部，
+  **不受 N 限**。QqAll 全量池不截断（过滤翻板的数据源）。
+- **NapCat**：API 降序 + Take(N)；napNote 的"仓库实有约 X 个"口径不变（napRealTotal 来自 Link 头）。
+- UI：NapCat 行右侧 65px 空白放框；DDBOT 行 ddVariantChk 缩至 150、QQ 行 qqIgnoreChk 文字改"忽略过滤"
+  缩至 92 腾位；ToolTip 说明各框语义；几何验证 540×56 ×3 无溢出。
+- 回归新增 AUTO-VER-027（LimitForDisplay 五场景 + ShowCount 解析钳制），**68/68** →
+  `docs/evidence/count-20261011b/`；UI 几何 `count-20261011c/`；真实网络端到端因匿名限流
+  （DDBOT/NapCat 0 条=403）**待用户点检查更新确认**，QQ 官方源正常返回 1 条已见。
+- 🔴 两个坑：① C#5 无本地函数——测试里的 `VerEntry Rec()` 语法直接 CS0116，改静态方法；
+  ② Mimosa L3 拦截促成的启动咽喉改造（bug94）波及测试夹具——夹具落盘改常量文件名+进程工作目录，
+  **且入口"目录存在即拒绝"必须放宽为仅拒文件**（否则重跑场景直接退出，夹具假死无输出）。

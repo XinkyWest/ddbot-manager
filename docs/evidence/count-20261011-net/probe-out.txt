@@ -1,0 +1,4 @@
+DDBOT count=0
+NapCat count=0
+QQ count=1
+  QQ 9.9.36（官方最新·直连）

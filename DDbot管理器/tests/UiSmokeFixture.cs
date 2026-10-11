@@ -16,9 +16,10 @@ namespace DDBOTManagerTests
         [STAThread]
         private static int Main(string[] args)
         {
-            // 测试夹具入口校验：仅接受绝对路径、无越界片段（Mimosa path-traversal）
+            // 测试夹具入口校验：仅接受绝对路径、无越界片段（Mimosa path-traversal）；
+            // 指向已存在目录允许（重跑场景），仅拒绝指向文件
             if (args.Length != 1 || args[0].IndexOf("..", StringComparison.Ordinal) >= 0 || !Path.IsPathRooted(args[0])) return 2;
-            if (Directory.Exists(args[0]) || File.Exists(args[0])) return 2;
+            if (File.Exists(args[0])) return 2;
             sandboxDir = Path.GetFullPath(args[0]);
             string sandbox = sandboxDir;
             Directory.CreateDirectory(sandbox);

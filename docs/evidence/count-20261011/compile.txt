@@ -1,0 +1,48 @@
+tests\ExtendedRegressionTests.cs(343,42): error CS1513: 应输入 }
+tests\ExtendedRegressionTests.cs(349,13): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(349,44): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(349,50): error CS1519: 类、结构或接口成员声明中的标记“,”无效
+tests\ExtendedRegressionTests.cs(349,64): error CS1519: 类、结构或接口成员声明中的标记“&&”无效
+tests\ExtendedRegressionTests.cs(349,79): error CS1519: 类、结构或接口成员声明中的标记“==”无效
+tests\ExtendedRegressionTests.cs(353,13): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(353,30): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(353,42): error CS0270: 不能在变量声明中指定数组大小(请尝试使用“new”表达式初始化)
+tests\ExtendedRegressionTests.cs(353,44): error CS1519: 类、结构或接口成员声明中的标记“.”无效
+tests\ExtendedRegressionTests.cs(353,49): error CS1519: 类、结构或接口成员声明中的标记“==”无效
+tests\ExtendedRegressionTests.cs(353,68): error CS0270: 不能在变量声明中指定数组大小(请尝试使用“new”表达式初始化)
+tests\ExtendedRegressionTests.cs(353,70): error CS1519: 类、结构或接口成员声明中的标记“.”无效
+tests\ExtendedRegressionTests.cs(353,75): error CS1519: 类、结构或接口成员声明中的标记“==”无效
+tests\ExtendedRegressionTests.cs(357,13): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(357,31): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(357,44): error CS0270: 不能在变量声明中指定数组大小(请尝试使用“new”表达式初始化)
+tests\ExtendedRegressionTests.cs(357,46): error CS1519: 类、结构或接口成员声明中的标记“.”无效
+tests\ExtendedRegressionTests.cs(357,51): error CS1519: 类、结构或接口成员声明中的标记“==”无效
+tests\ExtendedRegressionTests.cs(361,13): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(361,31): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(361,44): error CS0270: 不能在变量声明中指定数组大小(请尝试使用“new”表达式初始化)
+tests\ExtendedRegressionTests.cs(361,46): error CS1519: 类、结构或接口成员声明中的标记“.”无效
+tests\ExtendedRegressionTests.cs(361,51): error CS1519: 类、结构或接口成员声明中的标记“==”无效
+tests\ExtendedRegressionTests.cs(363,21): error CS1519: 类、结构或接口成员声明中的标记“(”无效
+tests\ExtendedRegressionTests.cs(363,42): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(363,67): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(364,21): error CS1519: 类、结构或接口成员声明中的标记“(”无效
+tests\ExtendedRegressionTests.cs(364,45): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(364,70): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(365,21): error CS1519: 类、结构或接口成员声明中的标记“(”无效
+tests\ExtendedRegressionTests.cs(365,45): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(365,70): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(366,21): error CS1519: 类、结构或接口成员声明中的标记“(”无效
+tests\ExtendedRegressionTests.cs(366,43): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(366,68): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(367,21): error CS1519: 类、结构或接口成员声明中的标记“(”无效
+tests\ExtendedRegressionTests.cs(367,43): error CS1520: 方法必须具有返回类型
+tests\ExtendedRegressionTests.cs(367,68): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(368,21): error CS1519: 类、结构或接口成员声明中的标记“(”无效
+tests\ExtendedRegressionTests.cs(371,24): error CS1518: 应输入 class、delegate、enum、interface 或 struct
+tests\ExtendedRegressionTests.cs(386,24): error CS1518: 应输入 class、delegate、enum、interface 或 struct
+tests\ExtendedRegressionTests.cs(390,37): error CS1518: 应输入 class、delegate、enum、interface 或 struct
+tests\ExtendedRegressionTests.cs(390,38): error CS1001: 应输入标识符
+tests\ExtendedRegressionTests.cs(390,40): error CS1518: 应输入 class、delegate、enum、interface 或 struct
+tests\ExtendedRegressionTests.cs(390,135): error CS0116: 命名空间不能直接包含字段或方法之类的成员
+tests\ExtendedRegressionTests.cs(399,36): error CS1003: 语法错误，应输入“]”
+tests\ExtendedRegressionTests.cs(406,9): error CS1022: 应输入类型、命名空间定义或文件尾
