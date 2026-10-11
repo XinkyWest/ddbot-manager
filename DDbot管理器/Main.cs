@@ -574,7 +574,7 @@ namespace DDBOTManager
                         {
                             G.Ui(delegate {
                                 try { Clipboard.SetText(df.UserCode); } catch { }
-                                try { Process.Start(df.VerifyUri); } catch { }
+                                try { if (df.VerifyUri.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)) Process.Start(df.VerifyUri); else G.Log("授权页地址异常（非 github.com），已拒绝打开: " + df.VerifyUri); } catch { }
                                 G.Log("GitHub 登录：等待浏览器授权（用户码 " + df.UserCode + "）");
                                 MessageBox.Show("浏览器已打开 GitHub 授权页（github.com/login/device）。\n\n在页面输入用户码并点 Authorize：\n\n    " + df.UserCode + "\n\n（用户码已复制到剪贴板；授权成功后 Token 会自动填入并保存）", "浏览器登录 GitHub", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             });
@@ -807,11 +807,14 @@ namespace DDBOTManager
                 if (ls.Length > 0) bat = ls[0];
             }
             if (bat == null) { G.Log("NapCat 重启失败：目录下找不到启动脚本"); return; }
-            string args = "/c \"" + bat + "\"";
-            // launcher 系脚本支持 -q 快速登录（PS 版行为）
+            // launcher 系脚本支持 -q 快速登录（PS 版行为）；QQ 号只留数字（命令注入防护）
+            string qqArgs = "";
             if (Path.GetFileName(bat).StartsWith("launcher", StringComparison.OrdinalIgnoreCase) && G.CfgGet("NapCatQQ").Length > 0)
-                args += " -q " + G.CfgGet("NapCatQQ");
-            Process.Start(new ProcessStartInfo { FileName = "cmd", Arguments = args, WorkingDirectory = dir, UseShellExecute = true });
+            {
+                string qq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+                if (qq.Length > 0) qqArgs = "-q " + qq;
+            }
+            Util.StartBat(bat, qqArgs, dir);
             G.Log("NapCat 已重启（" + Path.GetFileName(bat) + "）");
             RefreshTrayArea();
         }
@@ -845,20 +848,7 @@ namespace DDBOTManager
                 }
                 try
                 {
-                    if (bat != null)
-                    {
-                        var pi = new ProcessStartInfo { FileName = "cmd", Arguments = "/c \"" + bat + "\"", WorkingDirectory = dir, UseShellExecute = false };
-                        pi.EnvironmentVariables["URLS"] = G.CfgGet("DDScrUrls");
-                        if (!string.IsNullOrEmpty(G.CfgGet("DDScrChrome"))) pi.EnvironmentVariables["ChromePath"] = G.CfgGet("DDScrChrome");
-                        Process.Start(pi);
-                    }
-                    else
-                    {
-                        var pi = new ProcessStartInfo { FileName = Path.Combine(dir, "DD_Screen.exe"), WorkingDirectory = dir, UseShellExecute = false };
-                        pi.EnvironmentVariables["URLS"] = G.CfgGet("DDScrUrls");
-                        if (!string.IsNullOrEmpty(G.CfgGet("DDScrChrome"))) pi.EnvironmentVariables["ChromePath"] = G.CfgGet("DDScrChrome");
-                        Process.Start(pi);
-                    }
+                    Util.StartDdsProcess(dir, bat);
                     Thread.Sleep(3000);
                     var r = Process.GetProcessesByName("DD_Screen");
                     if (r.Length > 0) G.Log("DD_Screen 已拉起 (PID " + r[0].Id + ")");
@@ -896,20 +886,7 @@ namespace DDBOTManager
             }
             try
             {
-                if (bat != null)
-                {
-                    var pi = new ProcessStartInfo { FileName = "cmd", Arguments = "/c \"" + bat + "\"", WorkingDirectory = dir, UseShellExecute = false };
-                    pi.EnvironmentVariables["URLS"] = G.CfgGet("DDScrUrls");
-                    if (!string.IsNullOrEmpty(G.CfgGet("DDScrChrome"))) pi.EnvironmentVariables["ChromePath"] = G.CfgGet("DDScrChrome");
-                    Process.Start(pi);
-                }
-                else
-                {
-                    var pi = new ProcessStartInfo { FileName = Path.Combine(dir, "DD_Screen.exe"), WorkingDirectory = dir, UseShellExecute = false };
-                    pi.EnvironmentVariables["URLS"] = G.CfgGet("DDScrUrls");
-                    if (!string.IsNullOrEmpty(G.CfgGet("DDScrChrome"))) pi.EnvironmentVariables["ChromePath"] = G.CfgGet("DDScrChrome");
-                    Process.Start(pi);
-                }
+                Util.StartDdsProcess(dir, bat);
                 Thread.Sleep(3000);
                 var r = Process.GetProcessesByName("DD_Screen");
                 if (r.Length > 0) G.Log("DD_Screen 已拉起 (PID " + r[0].Id + ")");
@@ -970,7 +947,7 @@ namespace DDBOTManager
                     }
                     if (bat == null) { G.Log("  自动恢复失败：找不到启动脚本"); G.NapCatRecoverFail++; return; }
                     G.Log("  自动恢复：重新启动 " + Path.GetFileName(bat));
-                    Process.Start(new ProcessStartInfo { FileName = "cmd", Arguments = "/c \"" + bat + "\"", WorkingDirectory = d, UseShellExecute = true });
+                    Util.StartBat(bat, "", d);
                     G.Log("  自动恢复已触发");
                 }
                 catch (Exception ex) { G.Log("  自动恢复异常: " + ex.Message); G.NapCatRecoverFail++; }
@@ -1013,7 +990,7 @@ namespace DDBOTManager
                     }
                     if (bat == null) { G.Log("  自动重启失败：目录下找不到启动脚本"); return; }
                     G.Log("  重新启动 " + Path.GetFileName(bat) + "，请在弹出的 QQ 窗口扫码");
-                    Process.Start(new ProcessStartInfo { FileName = "cmd", Arguments = "/c \"" + bat + "\"", WorkingDirectory = dir, UseShellExecute = true });
+                    Util.StartBat(bat, "", dir);
                 }
                 catch (Exception ex) { G.Log("  自动重启异常: " + ex.Message); }
             });

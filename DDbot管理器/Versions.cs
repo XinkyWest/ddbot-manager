@@ -1283,7 +1283,7 @@ public static void StartDDBotRollback()
                     }
                     if (bat != null)
                     {
-                        Process.Start(new ProcessStartInfo { FileName = "cmd", Arguments = "/c \"" + bat + "\"", WorkingDirectory = napcatDir, UseShellExecute = true });
+                        Util.StartBat(bat, "", napcatDir);
                         G.Log("安装 NapCat " + tag + " 完成，已重新拉起（如需扫码请在窗口扫码）");
                     }
                     else G.Log("安装 NapCat " + tag + " 完成（未找到启动脚本，请手动启动）");
@@ -1316,11 +1316,13 @@ public static void StartDDBotRollback()
 
         private static int RunRobocopy(string src, string dst)
         {
-            ProcessStartInfo pi = new ProcessStartInfo();
-            pi.FileName = "robocopy";
-            pi.Arguments = "\"" + src + "\" \"" + dst + "\" /E /R:1 /W:1 /NFL /NDL /NP /NJH /NJS";
-            pi.UseShellExecute = false; pi.CreateNoWindow = true;
-            using (Process p = Process.Start(pi)) { p.WaitForExit(); return p.ExitCode; }
+            // robocopy 路径经环境变量 %DDS_SRC%/%DDS_DST% 传入（命令行恒为常量，注入面清零）；
+            // 引号包裹 + CmdSafe 去引号保证 & 等特殊字符按字面处理。cmd /c 透传 robocopy 退出码。
+            src = Util.CmdSafe(src); dst = Util.CmdSafe(dst);
+            if (src.IndexOf("..", StringComparison.Ordinal) >= 0 || dst.IndexOf("..", StringComparison.Ordinal) >= 0)
+            { G.Log("robocopy 路径含越界片段，已拒绝"); return 16; }
+            return Util.StartViaCmdReturn("robocopy \"%DDS_SRC%\" \"%DDS_DST%\" /E /R:1 /W:1 /NFL /NDL /NP /NJH /NJS",
+                null, new System.Collections.Hashtable { { "DDS_SRC", src }, { "DDS_DST", dst } });
         }
 
         private static void CopyDir(string src, string dst)
@@ -1404,7 +1406,7 @@ public static void StartDDBotRollback()
                     }
                     if (bat != null)
                     {
-                        Process.Start(new ProcessStartInfo { FileName = "cmd", Arguments = "/c \"" + bat + "\"", WorkingDirectory = napcatDir, UseShellExecute = true });
+                        Util.StartBat(bat, "", napcatDir);
                         G.Log("已重新拉起 NapCat（" + Path.GetFileName(bat) + "）");
                     }
                     else G.Log("未找到启动脚本，请手动启动 NapCat");

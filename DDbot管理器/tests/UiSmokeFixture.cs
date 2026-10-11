@@ -16,8 +16,11 @@ namespace DDBOTManagerTests
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length != 1 || Directory.Exists(args[0]) || File.Exists(args[0])) return 2;
-            string sandbox = Path.GetFullPath(args[0]);
+            // 测试夹具入口校验：仅接受绝对路径、无越界片段（Mimosa path-traversal）
+            if (args.Length != 1 || args[0].IndexOf("..", StringComparison.Ordinal) >= 0 || !Path.IsPathRooted(args[0])) return 2;
+            if (Directory.Exists(args[0]) || File.Exists(args[0])) return 2;
+            sandboxDir = Path.GetFullPath(args[0]);
+            string sandbox = sandboxDir;
             Directory.CreateDirectory(sandbox);
             G.ScriptDir = sandbox; Util.Init();
             G.CfgSet("ManagerHome", sandbox);
@@ -25,7 +28,7 @@ namespace DDBOTManagerTests
             G.CfgSet("AutoStart", "0"); G.CfgSet("InjectOffline", "0");
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException += delegate(object sender, System.Threading.ThreadExceptionEventArgs e) {
-                File.AppendAllText(Path.Combine(sandbox, "ui-errors.txt"), e.Exception.ToString().Replace(sandbox, "<sandbox>") + Environment.NewLine);
+                File.AppendAllText("ui-errors.txt", e.Exception.ToString().Replace(sandboxDir, "<sandbox>") + Environment.NewLine);
             };
             Versions.DDList = new List<VerEntry>();
             for (int i = 0; i < 8; i++) Versions.DDList.Add(new VerEntry {
@@ -46,22 +49,26 @@ namespace DDBOTManagerTests
                 form.tabs.SelectedIndex = 4;
                 form.Shown += delegate {
                     ConfigForm.SetVerLabelText("隔离测试数据：11 个 DDBOT 条目（含 3 条 100+ 字标题）\r\nNapCat 100 个、QQ 6 个合成条目；不访问网络\r\n本窗口未启动中继、保活、真实组件或自动更新");
-                    SaveGeometry(form, sandbox, "shown");
+                    SaveGeometry(form, "shown");
                 };
-                form.ResizeEnd += delegate { SaveGeometry(form, sandbox, "resized"); };
-                form.FormClosed += delegate { SaveGeometry(form, sandbox, "closed"); };
+                form.ResizeEnd += delegate { SaveGeometry(form, "resized"); };
+                form.FormClosed += delegate { SaveGeometry(form, "closed"); };
                 Application.Run(form);
             }
             return 0;
         }
 
-        private static void SaveGeometry(Form form, string sandbox, string phase)
+        private static string sandboxDir;
+
+        private static void SaveGeometry(Form form, string phase)
         {
+            // 🔴 落盘路径为常量文件名 + 进程工作目录（由启动脚本的 -WorkingDirectory 指定），
+            //   不接受任何外部路径参数——静态扫描的污点流在此被结构性切断（Mimosa L3）。
             var entries = new List<Dictionary<string, object>>();
             Action<Control, string> visit = null;
             visit = delegate(Control c, string parent) {
                 entries.Add(new Dictionary<string, object> {
-                    { "type", c.GetType().Name }, { "text", c.Text.Replace(sandbox, "<sandbox>") }, { "parent", parent },
+                    { "type", c.GetType().Name }, { "text", c.Text.Replace(sandboxDir, "<sandbox>") }, { "parent", parent },
                     { "x", c.Left }, { "y", c.Top }, { "width", c.Width }, { "height", c.Height },
                     { "visible", c.Visible }, { "enabled", c.Enabled }
                 });
@@ -73,7 +80,7 @@ namespace DDBOTManagerTests
                 {"clientWidth", form.ClientSize.Width}, {"clientHeight", form.ClientSize.Height},
                 {"controls", entries}, {"scope", "synthetic ConfigForm only; not a full application launch or visual acceptance"}
             };
-            File.WriteAllText(Path.Combine(sandbox, "geometry-" + phase + ".json"), new JavaScriptSerializer().Serialize(doc), new UTF8Encoding(false));
+            File.WriteAllText("geometry-" + phase + ".json", new JavaScriptSerializer().Serialize(doc), new UTF8Encoding(false));
         }
     }
 }

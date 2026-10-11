@@ -239,41 +239,62 @@ namespace DDBOTManager
         };
 
         // Token 仅用于官方 API 直连；第三方镜像只允许匿名请求。
-        public static string GitHubApi(string url, string token, string mirror, int timeoutMs)
+        // 🔴 bug93（2026-10-11，套用 DSH 启动器 proxy.ts 的元数据超时思想）：
+        //   api.github.com 在大陆是「挂住不回」而非快速报错——直连尝试必须用**短超时**快速切换到镜像
+        //   （DSH 对 npm 元数据同样设 10s 上限），否则用户在每次检查更新里白等 25s×2。
+        //   镜像（gh-proxy 系）是实时转发无同步延迟，保持调用方超时不变。
+        internal class ApiAttempt { public string Url; public string Token; public int TimeoutMs; }
+
+        internal static List<ApiAttempt> BuildApiAttempts(string url, string token, string mirror, int timeoutMs)
         {
-            G.LastApiErr = "";
+            var list = new List<ApiAttempt>();
             List<string> mirrors = new List<string>();
             if (!string.IsNullOrEmpty(mirror) && mirror.StartsWith("http"))
                 mirrors.Add(mirror.TrimEnd('/') + "/");
             else
                 mirrors.AddRange(ApiCapableMirrors);
-            List<KeyValuePair<string, string>> attempts = new List<KeyValuePair<string, string>>();
-            attempts.Add(new KeyValuePair<string, string>(token ?? "", url));
-            if (!string.IsNullOrEmpty(token)) attempts.Add(new KeyValuePair<string, string>("", url));
+            int directTimeout = Math.Min(8000, timeoutMs);
+            list.Add(new ApiAttempt { Url = url, Token = token ?? "", TimeoutMs = directTimeout });
+            if (!string.IsNullOrEmpty(token))
+                list.Add(new ApiAttempt { Url = url, Token = "", TimeoutMs = directTimeout });
             foreach (string m in mirrors.Distinct(StringComparer.OrdinalIgnoreCase))
-                attempts.Add(new KeyValuePair<string, string>("", m + url));
+                list.Add(new ApiAttempt { Url = m + url, Token = "", TimeoutMs = timeoutMs });
+            return list;
+        }
+
+        public static string GitHubApi(string url, string token, string mirror, int timeoutMs)
+        {
+            G.LastApiErr = "";
+            List<ApiAttempt> attempts = BuildApiAttempts(url, token, mirror, timeoutMs);
             bool saw401 = false;
             string lastErr = "";
-            foreach (KeyValuePair<string, string> a in attempts)
+            foreach (ApiAttempt a in attempts)
             {
                 Dictionary<string, string> hdr = new Dictionary<string, string>();
                 hdr["User-Agent"] = "DDBOT-Manager";
-                if (a.Key.Length > 0) hdr["Authorization"] = "Bearer " + a.Key;
+                if (a.Token.Length > 0) hdr["Authorization"] = "Bearer " + a.Token;
                 int code;
-                string body = HttpGet(a.Value, hdr, timeoutMs, out code);
+                string body = HttpGet(a.Url, hdr, a.TimeoutMs, out code);
                 if (body != null && code >= 200 && code < 300) { G.LastApiErr = ""; return body; }
                 if (code == 401)
                 {
                     saw401 = true;
                     lastErr = "认证失败(HTTP 401)：Token 无效或已过期——请重新『登录获取』或清空 Token";
-                    if (a.Key.Length > 0 && IsGitHubApiUrl(a.Value) && !TokenInvalidWarned)
+                    if (a.Token.Length > 0 && IsGitHubApiUrl(a.Url) && !TokenInvalidWarned)
                     {
                         TokenInvalidWarned = true;
                         G.Log("GitHub Token 已失效(401)：正在匿名重试；请重新『登录获取』或清空 Token 后保存。");
                     }
                 }
                 else if (code == 403) lastErr = "API 拒绝(403)：匿名限流 60 次/时——稍后再试；部分镜像不支持 API";
-                else if (code == 404) lastErr = "仓库不存在(404)：检查设置里的仓库名";
+                else if (code == 404)
+                {
+                    // 🔴 DSH「404 是确定答案」思想：镜像代理的是同一个 API，404 = 资源确实不存在，
+                    //   换镜像重试不会有不同结果，只会浪费限流和时间——立即短路。
+                    lastErr = "仓库不存在(404)：检查设置里的仓库名";
+                    G.LastApiErr = lastErr;
+                    return null;
+                }
                 else if (body != null) lastErr = "API 响应异常(HTTP " + code + ")";
                 else lastErr = "网络不通（连接失败或超时）";
                 G.LastApiErr = lastErr;

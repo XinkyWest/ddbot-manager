@@ -555,8 +555,17 @@ namespace DDBOTManager
             string host, token; int port;
             if (!TryGetWebui(out host, out port, out token, out err)) return false;
             string useHost = (host == "0.0.0.0" || host == "::" || host.Length == 0) ? "127.0.0.1" : host;
-            string url = "http://" + useHost + ":" + port + "/webui?token=" + token;
-            try { Process.Start(url); G.Log("已打开 NapCat WebUI（token 已自动携带，免登录）"); return true; }
+            // host 来自用户本机 webui.json——白名单字符防 URL 结构注入（Mimosa L3）
+            if (!System.Text.RegularExpressions.Regex.IsMatch(useHost, "^[A-Za-z0-9._-]+$"))
+            { err = "webui.json 的 host 含异常字符，已拒绝打开"; return false; }
+            var ub = new UriBuilder("http", useHost, port, "/webui", "?token=" + Uri.EscapeDataString(token));
+            string url = ub.Uri.AbsoluteUri;
+            try
+            {
+                Util.StartViaCmd("/c start \"\" \"%DDS_URL%\"", null,
+                    new System.Collections.Hashtable { { "DDS_URL", url } });
+                G.Log("已打开 NapCat WebUI（token 已自动携带，免登录）"); return true;
+            }
             catch (Exception ex) { err = "打开浏览器失败: " + ex.Message; return false; }
         }
 

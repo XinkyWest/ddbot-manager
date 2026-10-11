@@ -40,6 +40,7 @@ namespace DDBOTManagerTests
             Run("AUTO-GUI-015", "下拉条目统一3行高且不裁字", VerFixedHeightCheck);
             Run("AUTO-GUI-016", "CI条目Label完整标题+精简前缀", CiLabelFormat);
             Run("AUTO-DWN-005", "系统代理开启时直连提前到候选首位", ProxyDirectFirst);
+            Run("AUTO-NET-006", "API尝试顺序：直连短超时+镜像完整超时", ApiAttemptOrder);
             Run("AUTO-JOB-001", "同组件作业拒绝重入但跨组件可并行", JobOwnership);
             Run("AUTO-JOB-002", "NapCat先完成不解除DDBOT保活挂起", JobCompletionOrder);
             Run("AUTO-JOB-003", "QQ取消完成后新任务可重试", QQCancelRetry);
@@ -307,6 +308,30 @@ namespace DDBOTManagerTests
             // SystemProxyActive 本身：真实注册表环境只要求不抛异常且返回确定值（连续两次一致=缓存生效）
             bool a = Util.SystemProxyActive(), b = Util.SystemProxyActive();
             Assert(a == b, "代理探测缓存不一致");
+        }
+
+        /// bug93（套用 DSH proxy.ts 元数据超时思想）：api.github.com 大陆「挂住不回」，
+        /// 直连尝试必须短超时快速切镜像；镜像保持完整超时。另验证 404 短路在循环内生效
+        /// （通过 BuildApiAttempts 纯函数断言顺序/超时/匿名降级）。
+        private static void ApiAttemptOrder()
+        {
+            Reset(Fixture("api-attempts"));
+            var attempts = Net.BuildApiAttempts("https://api.github.com/repos/o/r/releases", "TEST_TOKEN_A", "", 25000);
+            Assert(attempts.Count == 1 + 1 + 3, "匿名时应有 1 直连 + 3 镜像，实际 " + attempts.Count);
+            Assert(attempts[0].Token == "TEST_TOKEN_A" && attempts[0].TimeoutMs == 8000, "带Token直连应 8s 短超时");
+            Assert(attempts[1].Token == "" && attempts[1].TimeoutMs == 8000, "匿名直连应 8s 短超时");
+            Assert(attempts[2].Url.StartsWith("https://gh-proxy.com/"), "镜像应紧随直连");
+            Assert(attempts[2].TimeoutMs == 25000, "镜像应保持完整超时");
+            // 无 Token：无匿名降级项
+            var noTok = Net.BuildApiAttempts("https://api.github.com/a", "", "", 25000);
+            Assert(noTok.Count == 4 && noTok[0].Token == "" && noTok[0].TimeoutMs == 8000, "无 Token 时应 1 直连 + 3 镜像");
+            // 用户配置镜像替换默认镜像列表（原语义：有配置镜像就不再用 3 个默认 API 镜像）
+            var custom = Net.BuildApiAttempts("https://api.github.com/a", "T", "https://my.example.invalid", 15000);
+            Assert(custom[2].Url.StartsWith("https://my.example.invalid/") && custom[2].TimeoutMs == 15000, "配置镜像未生效");
+            Assert(custom.Count == 3, "配置镜像时应为 1 直连+1 匿名直连+1 配置镜像，实际 " + custom.Count);
+            // timeoutMs 小于 8s 时直连不放大
+            var tiny = Net.BuildApiAttempts("https://api.github.com/a", "", "", 5000);
+            Assert(tiny[0].TimeoutMs == 5000, "直连短超时不应超过调用方超时");
         }
 
         private static void BackupNaming()
