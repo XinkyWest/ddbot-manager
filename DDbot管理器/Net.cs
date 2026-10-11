@@ -262,6 +262,29 @@ namespace DDBOTManager
             return list;
         }
 
+        /// 🔴 bug97（2026-10-12 用户定版）：Token 失效(401)时**自动清除并触发重新登录**——
+        /// 不再让用户手动清空/点登录。匿名查询照常同步进行（attempts 队列后续项）。
+        /// 清除走 ConfigForm.SetTokenAndSave（ini + UI 输入框同步，幂等）；
+        /// 登录触发投递 UI 线程（Device Flow 的弹窗/开浏览器必须在 UI 线程），
+        /// 已有 Client ID 才自动发起（没有则日志引导），DevFlow 进行中不重复发起。
+        public static void AutoClearInvalidToken()
+        {
+            ConfigForm.SetTokenAndSave("");
+            G.Log("失效 Token 已自动清除（ini + 输入框）");
+            G.Ui(delegate
+            {
+                string cid = G.CfgGet("GithubClientId");
+                if (cid.Length == 0)
+                {
+                    G.Log("未配置 GitHub Client ID，无法自动重新登录——请在版本更新页点『登录获取』按向导配置一次（之后即可全自动）");
+                    return;
+                }
+                if (G.DevFlowBusy) { G.Log("重新登录流程已在进行中，跳过自动触发"); return; }
+                G.Log("自动发起重新登录：浏览器将打开 GitHub 授权页（用户码见弹窗）");
+                StartDeviceFlow(cid);
+            });
+        }
+
         public static string GitHubApi(string url, string token, string mirror, int timeoutMs)
         {
             G.LastApiErr = "";
@@ -283,7 +306,8 @@ namespace DDBOTManager
                     if (a.Token.Length > 0 && IsGitHubApiUrl(a.Url) && !TokenInvalidWarned)
                     {
                         TokenInvalidWarned = true;
-                        G.Log("GitHub Token 已失效(401)：正在匿名重试；请重新『登录获取』或清空 Token 后保存。");
+                        G.Log("GitHub Token 已失效(401)：已自动清除并触发重新登录；本次查询继续用匿名/镜像完成。");
+                        AutoClearInvalidToken();
                     }
                 }
                 else if (code == 403) lastErr = "API 拒绝(403)：匿名限流 60 次/时——稍后再试；部分镜像不支持 API";

@@ -42,6 +42,7 @@ namespace DDBOTManagerTests
             Run("AUTO-DWN-005", "系统代理开启时直连提前到候选首位", ProxyDirectFirst);
             Run("AUTO-NET-006", "API尝试顺序：直连短超时+镜像完整超时", ApiAttemptOrder);
             Run("AUTO-VER-027", "版本显示条数截断（推荐置顶不占额）", ShowCountTrim);
+            Run("AUTO-AUT-003", "Token失效自动清除（ini+UI同步）且不误触登录", AutoClearToken);
             Run("AUTO-JOB-001", "同组件作业拒绝重入但跨组件可并行", JobOwnership);
             Run("AUTO-JOB-002", "NapCat先完成不解除DDBOT保活挂起", JobCompletionOrder);
             Run("AUTO-JOB-003", "QQ取消完成后新任务可重试", QQCancelRetry);
@@ -374,6 +375,24 @@ namespace DDBOTManagerTests
             G.CfgSet("QQShowCount", "0"); Assert(Versions.ShowCount("QQShowCount") == 1, "下限钳 1");
             G.CfgSet("QQShowCount", "7"); Assert(Versions.ShowCount("QQShowCount") == 7, "自定义值未生效");
             G.CfgSet("QQShowCount", "5");
+        }
+
+        /// bug97（用户定版）：Token 失效(401)自动清除并触发重新登录。
+        /// 离线验证清除链路：Cfg 清空 + ini 落盘 + 无窗体时 G.Ui 投递静默跳过（不误触网络）。
+        /// StartDeviceFlow 的真实登录链路需浏览器授权，属用户配合项。
+        private static void AutoClearToken()
+        {
+            Reset(Fixture("auto-clear-token"));
+            G.CfgSet("GithubToken", "gho_test_invalid_token_value");
+            G.CfgSet("GithubClientId", "test_client_id");
+            Util.SaveCfg();
+            Assert(G.CfgGet("GithubToken").Length > 0, "前置 Token 未设置");
+            Net.AutoClearInvalidToken();
+            Assert(G.CfgGet("GithubToken") == "", "失效 Token 未清除");
+            Assert(!File.ReadAllText(G.IniPath).Contains("gho_test_invalid_token_value"), "ini 未落盘清除");
+            Assert(!G.DevFlowBusy && G.PendingDevFlow == null, "无窗体环境不应误触登录流程");
+            // Client ID 保留（重新登录要用），且未被清掉
+            Assert(G.CfgGet("GithubClientId") == "test_client_id", "Client ID 被误清");
         }
 
         private static void BackupNaming()

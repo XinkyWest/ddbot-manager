@@ -273,3 +273,13 @@
 - 行高：`VerMeasureItem` 改回 `VerTextHeight`（裁剪后文本整体实测高+12px）——1 行文字 1 行高、3 行 3 行高。此实现不同于 bug75 时代被否的"行数×单行高"乘法推算，是全文实测；bug91 已把 VerClipText 判定基准改为 VerNLineHeight 实测，两者配合不再有"高度与文字不匹配"。
 
 **验证**：回归 **68/68**（AUTO-GUI-015 重写为可变高度断言；VER-027 上限 100）；UI 几何 3 数量框无溢出。证据 `evidence/bug96-20261011{,-ui}/`。部署换名 `DDBOTManager_prev-20261011-*`，重启管理器生效。
+
+---
+
+## 18. 2026-10-12 增补：Token 失效自动清除 + 自动重新登录（bug97，REQ-AUT-013）
+
+用户截图反馈：日志提示"请重新『登录获取』或清空 Token"不应让用户手动做——应自动清除并触发登录，匿名查询同步进行。
+
+**实现**：GitHubApi 401 首次分支调用 `Net.AutoClearInvalidToken()`——SetTokenAndSave("") 清 ini+输入框 → G.Ui 投递 UI 线程发起 Device Flow（有 Client ID 且空闲才发起；无则日志引导一次性配置）→ 本次查询的匿名/镜像项照常执行。无循环风险：Token 清除后匿名超限是 403 不是 401。
+
+**验证**：回归 **69/69**（AUTO-AUT-003：Cfg/ini 双清、无窗体投递静默、Client ID 保留）；真实 401→弹用户码链路需失效 Token + 浏览器授权，属用户配合项。证据 `evidence/bug97-20261012/`。

@@ -1444,3 +1444,21 @@ N=5 时 per_page=3，GitHub 只返回 3 个 CI runs，去掉非 Windows 构建/�
 ⚠ bug89 与 bug96 的反复说明高度策略是**用户观感偏好**：统一高度 vs 跟随文字，以最新定版为准。
 回归 AUTO-GUI-015 重写（可变高度断言：1 行矮/3 行高/公式一致）、VER-027 上限 100，**68/68** →
 `docs/evidence/bug96-20261011/`；UI 几何 3 数量框无溢出 `bug96-20261011-ui/`。
+
+---
+
+## 2026-10-12 bug97：Token 失效自动清除 + 自动重新登录（用户定版，REQ-AUT-013）
+
+**97. 用户截图反馈"应该做到自动清除并触发登录，匿名查询也要同步进行"**——401 时不再让用户
+手动清空/点登录。实现 `Net.AutoClearInvalidToken()`：
+- **清除**：`ConfigForm.SetTokenAndSave("")`（ini + UI 输入框同步，幂等）；
+- **触发登录**：G.Ui 投递 UI 线程（Device Flow 弹窗/开浏览器必须 UI 线程）→ 有 Client ID 且
+  DevFlow 空闲才 `StartDeviceFlow`；无 Client ID 日志引导一次配置（之后全自动）；
+- **匿名同步**：本次查询 attempts 队列的匿名/镜像项照常执行（现有语义），失效 Token 清除不影响
+  本次已建请求队列；同一轮后续调用（NapCat/QQ/artifacts）仍带已捕获的旧 Token → 再 401 但
+  `TokenInvalidWarned` 单次触发不重复（匿名兜底）；
+- **无循环**：Token 清空后匿名请求超限是 403 不是 401，不会再次触发。
+- 触发点 = GitHubApi 401 首次分支（`IsGitHubApiUrl` 限官方 API，与凭据白名单同口径）。
+回归新增 AUTO-AUT-003（清除链路：Cfg+ini 落盘+无窗体 G.Ui 静默跳过不误触网络+Client ID 保留），
+**69/69** → `docs/evidence/bug97-20261012/`。真实 401→自动弹用户码链路需失效 Token + 浏览器授权，
+属用户配合项（日志锚点：「已自动清除并触发重新登录」）。
