@@ -799,10 +799,11 @@ go build ./lsp/template/     # 确认包能编译（模块缓存已预热，可�
     G.Ui 投递 UI 线程：Clipboard 复制全部腾讯直链 + MessageBox 明示「链接已复制到剪贴板，
     可粘贴到浏览器或迅雷等下载器下载尝试（迅雷等多源下载器可绕过部分 CDN 防盗链）」
     （后台线程不能直接调 Clipboard——STA 限制，必须 G.Ui 投递）
-- **部署方式（exe 被占用时）**：用户实例运行中无法覆盖 exe——运行中的 exe **可以改名**：
-  `mv DDBOTManager.exe DDBOTManager_old.exe`（进程不中断，内存里还是旧代码）→ 新编译的放原名 →
-  用户下次重启管理器自动用新版。⚠ 自启计划任务指向旧路径的情况由 Main.cs 启动期
-  SetAutoStart(true,quiet) 幂等重建修复（COM create_or_update 带新路径）
+- **部署方式（2026-10-11 用户定版更新：不再换名留副本）**：用户明确要求——**看到正在运行的
+  管理器实例先直接关掉**，再构建/部署，**不再生成换名副本**（DDBOTManager_prev-* 全部清理，
+  源码可随时重建无需留旧 exe）。流程 = 关实例 → build → 启动新 exe → 日志/状态行验证。
+  （历史做法：运行中 exe 改名留 prev 回退文件——已废弃；自启任务指向问题仍由 Main.cs 启动期
+  SetAutoStart(true,quiet) 幂等重建覆盖）
 65. **掉线通知冷却（cd_offline）UI 字段缺失（用户实测「冷却失踪」）**：C# 版 WriteNotifyConf 一直在读
     `OfflineCoolMin`（Defaults 默认 15m、Go duration 格式守卫坏值回落 15m），但设置面板没有任何字段
     →用户找不到在哪改。修复=tp3 备用通道页加「掉线通知冷却」字段（标签列 145px 内），tip3 同步更新
