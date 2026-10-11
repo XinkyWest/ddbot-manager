@@ -1355,7 +1355,11 @@ DDMdownload 有约 120MB 过时包（fix_A040/preview-next-dev.zip 等，可点�
   **windows-computer-use**（本轮新增，v0.8.0，clone 于 ~/.zcode/mcp/，gh-proxy 镜像 clone，
   uv sync + stdio 冒烟通过——OCR 依赖 available；uv 用 Windows 绝对路径）。
   无视觉模型 UI 验收走 skill `ddbot-eyes`（三层法：UIA 文本/控件探针/截图+OCR+像素判定）。
-- 项目 skills：ddbot-verify（一键全套验证）、ddbot-release（换名部署+发布检查单）、ddbot-eyes。
+- 项目 skills（.zcode/skills/，随仓库）：ddbot-verify（一键全套验证）、ddbot-release（换名部署+发布检查单）、ddbot-eyes。
+- **用户级 skills（~/.zcode/skills/，2026-10-11 用户要求全局）**：pondering/architect（技术选型）+
+  pondering/grill（追问拷打）——来自 nagi-studio/skills（MIT）；项目级副本已移除避免同名重复。
+  🔴 ZCode 用户级 skills 路径 = `~/.zcode/skills/`（本轮实测确认，与项目级 `.zcode/skills/` 同构）。
+  更新方式：gh-proxy 镜像拉 nagi-studio/skills 新版覆盖。
 
 ### 明日（新会话）接续点
 1. 用户重启管理器（当前运行的还是旧代码，新 exe 已就位）→ 验证：主页版本行、下拉 3 行+完整标题、
