@@ -33,3 +33,6 @@ node tools/invoke-executor.mjs workbuddy TASK.md --mode plan
 具体任务仍要限制修改范围、证据和完成条件，不能把能调用 CLI 当作任务验收通过。UI 自动输入路线尚未恢复，本轮未改客户端数据库或注入窗口。
 
 适配器端到端测试：node tools/invoke-executor.mjs zcode 临时任务文件 --mode plan，实际返回 ZCODE_ADAPTER_OK，退出码0；node --check 语法检查通过。图片与提交链路另由02c5af2验证，未将WorkBuddy认证失败记为成功。
+
+## 官方完整CLI登录准备（2026-10-17）
+WorkBuddy内置精简CLI实测 /login 仍返回Authentication required，不能把通用文档的登录流程直接套到它。已按腾讯官方quickstart的npm包安装独立 @tencent-ai/codebuddy-code@2.168.2 到 C:/Users/Xinky/.codex/tools/codebuddy-cli，--version通过。tools/login-codebuddy.cmd 打开交互登录，认证保存在独立 C:/Users/Xinky/.codex/executors/codebuddy-auth，避免覆盖WorkBuddy配置。已启动用户可操作的登录窗口，等待用户完成授权；不采集密码或验证码。完整CLI属于CodeBuddy，不据此宣称WorkBuddy活动额度共享；授权后先验证实际模型、免费属性/额度与调用，再决定是否切换适配器。当前适配器仍使用原WorkBuddy精简入口，没有偷偷改账号路由。
