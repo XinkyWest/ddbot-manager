@@ -19,7 +19,9 @@ Task: 对应任务编号
 Evidence: 本次测试命令及证据路径；纯文档写 docs-only
 ```
 
-工具可选 Codex/Zcode/WorkBuddy/Baseline。本地 commit-msg hook 校验四项；pre-commit 拦截常见配置、凭据和构建产物。此为防误操作辅助，不能保证完全发现秘密或阻止故意绕过。禁止 --no-verify。
+工具可选 Codex/Zcode/WorkBuddy/CodeBuddy/Baseline。本地 commit-msg hook 校验四项；pre-commit 拦截常见配置、凭据和构建产物。此为防误操作辅助，不能保证完全发现秘密或阻止故意绕过。禁止 --no-verify。
+
+CodeBuddy 独立 CLI 与 WorkBuddy 内置 CLI 分开归因，不假定认证与免费权益共享。当前适配器将 CodeBuddy 路由到 WorkBuddy 执行目录作为替代执行者；同一时间只允许其中一个写该目录，不能并行。正式实施先切到对应工具的任务分支，提交 Tool: CodeBuddy，不伪装成 WorkBuddy。
 
 任务交接应列出：目标、允许修改范围、禁止事项、验收条件、证据输出、实际工具/模型、基线/提交哈希。任务状态与故障归因记入 docs/agent-quality-log.md，区分设计问题、执行偏差、模型能力、环境和未知原因；证据不足不下结论。限制模型时按具体任务类型，不凭一次失误一概封禁。
 

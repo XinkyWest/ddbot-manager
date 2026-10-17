@@ -7,8 +7,8 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 const tool = args.shift();
 const task = args.shift();
-if (!['zcode', 'workbuddy'].includes(tool) || !task || args.includes('--help')) {
-  console.error('Usage: node tools/invoke-executor.mjs zcode|workbuddy TASK.md [--mode plan|edit|yolo] [IMAGE ...]');
+if (!['zcode', 'workbuddy', 'codebuddy'].includes(tool) || !task || args.includes('--help')) {
+  console.error('Usage: node tools/invoke-executor.mjs zcode|workbuddy|codebuddy TASK.md [--mode plan|edit|yolo] [IMAGE ...]');
   process.exit(2);
 }
 let mode = 'plan';
@@ -34,8 +34,10 @@ if (tool === 'zcode') {
   }
 } else {
   if (args.length) throw Error('WorkBuddy attachment transport is not verified. Use Zcode for image tasks.');
-  cli = 'D:/Program Files (x86)/WorkBuddyAI/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs';
-  env.CODEBUDDY_CONFIG_DIR = path.join(process.env.USERPROFILE, '.workbuddy-ai');
+  cli = tool === 'codebuddy'
+    ? path.join(process.env.USERPROFILE, '.codex/tools/codebuddy-cli/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy')
+    : 'D:/Program Files (x86)/WorkBuddyAI/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs';
+  env.CODEBUDDY_CONFIG_DIR = path.join(process.env.USERPROFILE, tool === 'codebuddy' ? '.codex/executors/codebuddy-auth' : '.workbuddy-ai');
   commandArgs = [cli, '--model', 'deepseek-v4.1-flash', '--print', '--permission-mode', mode === 'plan' ? 'plan' : 'dontAsk', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--max-turns', '12', prompt];
 }
 if (!existsSync(cli) || !existsSync(cwd)) throw Error('Installed CLI or isolated workspace missing');

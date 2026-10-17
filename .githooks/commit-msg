@@ -6,7 +6,7 @@ for field in Tool Model Task Evidence; do
     exit 1
   fi
 done
-if ! grep -Eq '^Tool: (Codex|Zcode|WorkBuddy|Baseline)$' "$1"; then
-  echo 'Tool must be Codex, Zcode, WorkBuddy or Baseline' >&2
+if ! grep -Eq '^Tool: (Codex|Zcode|WorkBuddy|CodeBuddy|Baseline)$' "$1"; then
+  echo 'Tool must be Codex, Zcode, WorkBuddy, CodeBuddy or Baseline' >&2
   exit 1
 fi

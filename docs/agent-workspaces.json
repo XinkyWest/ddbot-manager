@@ -1,6 +1,6 @@
 ﻿{
   "baseline": "c92131e",
-  "status": "zcode-cli-verified-workbuddy-cli-auth-required",
+  "status": "zcode-and-standalone-codebuddy-verified-workbuddy-internal-auth-unresolved",
   "Codex": {
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-review/DDManager",
     "branch": "codex/review"
@@ -20,5 +20,14 @@
   },
   "fallbackProject": "D:/FreeLLMAPI",
   "quotaVerified": false,
-  "clientSwitchVerified": false
+  "clientSwitchVerified": false,
+  "CodeBuddy": {
+    "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-workbuddy/DDManager",
+    "branchPolicy": "serialized fallback slot; create codebuddy/task branch before implementation",
+    "cliVerified": true,
+    "model": "deepseek-v4.1-flash",
+    "profile": "C:/Users/Xinky/.codex/executors/codebuddy-auth",
+    "freeEntitlementVerified": false,
+    "lastSmokeCredit": 0.13
+  }
 }

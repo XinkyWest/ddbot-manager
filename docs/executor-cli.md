@@ -36,3 +36,6 @@ node tools/invoke-executor.mjs workbuddy TASK.md --mode plan
 
 ## 官方完整CLI登录准备（2026-10-17）
 WorkBuddy内置精简CLI实测 /login 仍返回Authentication required，不能把通用文档的登录流程直接套到它。已按腾讯官方quickstart的npm包安装独立 @tencent-ai/codebuddy-code@2.168.2 到 C:/Users/Xinky/.codex/tools/codebuddy-cli，--version通过。tools/login-codebuddy.cmd 打开交互登录，认证保存在独立 C:/Users/Xinky/.codex/executors/codebuddy-auth，避免覆盖WorkBuddy配置。已启动用户可操作的登录窗口，等待用户完成授权；不采集密码或验证码。完整CLI属于CodeBuddy，不据此宣称WorkBuddy活动额度共享；授权后先验证实际模型、免费属性/额度与调用，再决定是否切换适配器。当前适配器仍使用原WorkBuddy精简入口，没有偷偷改账号路由。
+
+## 用户完成登录后的验证
+官方完整CodeBuddy CLI使用独立profile请求成功，返回CODEBUDDY_AUTH_OK，模型deepseek-v4.1-flash，session 01a14939-a252-79cd-a6bf-028a3f0975bc。返回total_cost_usd=0，但实际usage.credit=0.13；不能据美元字段断言免费。WorkBuddy内置精简CLI用该profile仍返回Authentication required，说明登录未复用于它。适配器新增codebuddy选项指向已验证的完整CLI，WorkBuddy原路由保持未认证；CodeBuddy借用执行目录作为串行替代槽，实施前必须分任务分支，不能与WorkBuddy同时写。未购买、未修改桌面账号、未提取凭据。
