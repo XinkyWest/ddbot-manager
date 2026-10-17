@@ -39,3 +39,6 @@ WorkBuddy内置精简CLI实测 /login 仍返回Authentication required，不能�
 
 ## 用户完成登录后的验证
 官方完整CodeBuddy CLI使用独立profile请求成功，返回CODEBUDDY_AUTH_OK，模型deepseek-v4.1-flash，session 01a14939-a252-79cd-a6bf-028a3f0975bc。返回total_cost_usd=0，但实际usage.credit=0.13；不能据美元字段断言免费。WorkBuddy内置精简CLI用该profile仍返回Authentication required，说明登录未复用于它。适配器新增codebuddy选项指向已验证的完整CLI，WorkBuddy原路由保持未认证；CodeBuddy借用执行目录作为串行替代槽，实施前必须分任务分支，不能与WorkBuddy同时写。未购买、未修改桌面账号、未提取凭据。
+
+## WorkBuddy桌面会话已完成接入（2026-10-17）
+用户提供桌面回执导出，Codex独立核实workbuddy/workspace提交4bf96fa存在、只新增执行协议和接入回执、工作区干净，已审查合入main为4b4b2d2。WorkBuddy桌面会话能执行自己worktree任务，不依赖CLI认证。默认采用主目录docs/<slug>-task.md计划→任务分支提交+docs/workbuddy-<slug>-result.md→Codex审查。不能自动收到桌面完成通知；CLI失效/端口强制要求等断言尚缺原因证据，已在docs/workbuddy-handoff-confirmation-task.md要求限定表述。没有新建桥接或后台轮询。

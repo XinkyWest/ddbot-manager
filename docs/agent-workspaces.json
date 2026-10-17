@@ -1,6 +1,6 @@
 ﻿{
   "baseline": "c92131e",
-  "status": "zcode-and-standalone-codebuddy-verified-workbuddy-internal-auth-unresolved",
+  "status": "zcode-cli-and-workbuddy-desktop-onboarding-verified",
   "Codex": {
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-review/DDManager",
     "branch": "codex/review"
@@ -16,7 +16,11 @@
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-workbuddy/DDManager",
     "branch": "workbuddy/workspace",
     "cliVerified": false,
-    "blocker": "CLI Authentication required; desktop login reuse not verified"
+    "blocker": "CLI Authentication required; desktop login reuse not verified",
+    "desktopOnboardingVerified": true,
+    "onboardingCommit": "4bf96fa",
+    "observedModel": "deepseek-v4.1-flash (desktop trace and commit record)",
+    "delivery": "file plan and committed receipt; wakeup not automatic"
   },
   "fallbackProject": "D:/FreeLLMAPI",
   "quotaVerified": false,
