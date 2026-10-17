@@ -12,3 +12,6 @@
 
 ## 本次桌面接入重试
 用户再次明确授权直接操作客户端。已用computer-use技能读取实时窗口：Zcode、WorkBuddy均在运行。Zcode AX可读（界面模型GLM-5.3-Flash），set_value后输入仍为空、发送禁用；点击报coordinate input geometry is unavailable。重新选窗并激活后截图仍报window capture timed out。WorkBuddy两个窗口AX仅空窗格，截图重试同样超时。未确认发送成功、未确认客户端切换、未验证模型额度；停止重复输入，等待桌面连接恢复。没有改客户端安全设置、购买额度或停止用户进程。
+
+## 后续已打通 Zcode CLI
+桌面截图路线仍不可用，但不再阻塞Zcode：内置CLI完整提供builtin/personal配置路径后成功，实际MiniMax-M3.1-Flash-Preview完成隔离接入、图片与Git提交02c5af2。Codex审查后cherry-pick为f4ecec4，仅文档；独立复核紫条像素正确，更正背景近似色。tools/invoke-executor.mjs端到端返回ZCODE_ADAPTER_OK。WorkBuddy内置codebuddy-lite-wb.mjs启动成功，模型请求仍Authentication required；未确认CLI认证、额度与图片输入。详情docs/executor-cli.md。

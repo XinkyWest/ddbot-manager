@@ -1,20 +1,24 @@
 ﻿{
   "baseline": "c92131e",
-  "status": "prepared-client-ack-blocked-desktop-capture",
+  "status": "zcode-cli-verified-workbuddy-cli-auth-required",
   "Codex": {
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-review/DDManager",
     "branch": "codex/review"
   },
   "Zcode": {
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-zcode/DDManager",
-    "branch": "zcode/workspace"
+    "branch": "zcode/workspace",
+    "cliVerified": true,
+    "onboardingCommit": "02c5af23262ebae175906c5085ec1878f344aa2e",
+    "observedModel": "MiniMax-M3.1-Flash-Preview"
   },
   "WorkBuddy": {
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-workbuddy/DDManager",
-    "branch": "workbuddy/workspace"
+    "branch": "workbuddy/workspace",
+    "cliVerified": false,
+    "blocker": "CLI Authentication required; desktop login reuse not verified"
   },
   "fallbackProject": "D:/FreeLLMAPI",
   "quotaVerified": false,
-  "clientSwitchVerified": false,
-  "desktopAttempt": "2026-10-17: clients located; sky capture timed out after recovery; Zcode set_value did not change input; no task dispatch verified; no client directory switch confirmed"
+  "clientSwitchVerified": false
 }
