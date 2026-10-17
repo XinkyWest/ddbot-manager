@@ -1,6 +1,6 @@
 ﻿{
   "baseline": "c92131e",
-  "status": "prepared-awaiting-client-ack",
+  "status": "prepared-client-ack-blocked-desktop-capture",
   "Codex": {
     "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-review/DDManager",
     "branch": "codex/review"
@@ -15,5 +15,6 @@
   },
   "fallbackProject": "D:/FreeLLMAPI",
   "quotaVerified": false,
-  "clientSwitchVerified": false
+  "clientSwitchVerified": false,
+  "desktopAttempt": "2026-10-17: clients located; sky capture timed out after recovery; Zcode set_value did not change input; no task dispatch verified; no client directory switch confirmed"
 }
