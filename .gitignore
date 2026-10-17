@@ -21,3 +21,14 @@ tests-runner/backup-config.py
 *.zip
 sandbox/
 docs/evidence/**/sandbox/
+
+# Collaboration/runtime isolation
+.worktrees/
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+notify.conf
+application.yaml
+.zcode/tmp-*/

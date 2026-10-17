@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+blocked=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR | grep -Ei '(^|/)(ddbot-manager\.ini|notify\.conf|application\.ya?ml|\.env(\..*)?|[^/]*\.(key|pem|pfx|exe|pdb|log))$|(^|/)(config-backup-[^/]*|DDMdownload|DDMbackup|NapCat|DDBOT)/' || true)
+if [ -n "$blocked" ]; then
+  echo 'Commit rejected: runtime data, credentials or build artifacts staged:' >&2
+  printf '%s\n' "$blocked" >&2
+  exit 1
+fi

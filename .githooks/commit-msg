@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+for field in Tool Model Task Evidence; do
+  if ! grep -Eq "^${field}: .+" "$1"; then
+    echo "Missing commit trailer: $field. See docs/agent-collaboration.md" >&2
+    exit 1
+  fi
+done
+if ! grep -Eq '^Tool: (Codex|Zcode|WorkBuddy|Baseline)$' "$1"; then
+  echo 'Tool must be Codex, Zcode, WorkBuddy or Baseline' >&2
+  exit 1
+fi
