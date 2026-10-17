@@ -1,0 +1,19 @@
+﻿{
+  "baseline": "c92131e",
+  "status": "prepared-awaiting-client-ack",
+  "Codex": {
+    "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-review/DDManager",
+    "branch": "codex/review"
+  },
+  "Zcode": {
+    "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-zcode/DDManager",
+    "branch": "zcode/workspace"
+  },
+  "WorkBuddy": {
+    "path": "C:/Users/Xinky/.codex/worktrees/ddmanager-workbuddy/DDManager",
+    "branch": "workbuddy/workspace"
+  },
+  "fallbackProject": "D:/FreeLLMAPI",
+  "quotaVerified": false,
+  "clientSwitchVerified": false
+}
