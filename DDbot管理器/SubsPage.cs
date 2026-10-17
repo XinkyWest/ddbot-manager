@@ -13,6 +13,8 @@ namespace DDBOTManager
 {
     public static class SubsPage
     {
+        internal const string BRLF = "\r\n";   // WinForms MessageBox 多行（真换行会 CS1010）
+
         // DDBOT 文档给出的默认 WS 地址（正向 ws-server 模式，NapCat 连过来）
         public const string DefaultWsUrl = "ws://127.0.0.1:15630";
 
@@ -97,7 +99,9 @@ namespace DDBOTManager
             napTip.Text = "NapCat 自身校验";
             tp.Controls.Add(napTip);
 
-            // 状态灯：NapCat 侧是否已按 ①+③/④ 配置好
+            // 状态灯：只回答一个问题——"指向 ① 地址的 DDBOT 连接配了没有"。
+            // NapCat 的 websocketClients 是数组，可同时挂 astrobot 等其他 bot 的连接——
+            // 那些连接与本管理器无关，不参与判定、不做"地址不同"提示（用户定版：不要金色态）
             Action refresh = delegate
             {
                 bool ok = NapCatConfig.IsWsConfigured(wsBox.Text, tokBox.Text.Trim().Length > 0 ? tokBox.Text.Trim() : napTokBox.Text.Trim());
@@ -109,11 +113,12 @@ namespace DDBOTManager
             // ---- 两个按钮：连接到 DDBOT / 恢复默认配置 ----
             y += 30;
             Button applyWs = new Button();
-            applyWs.Location = new Point(10, y); applyWs.Size = new Size(180, 28);
+            applyWs.Location = new Point(10, y); applyWs.Size = new Size(244, 28);   // 文字全显（曾 180 宽截断）
             applyWs.Text = "连接到 DDBOT（自动配置 NapCat）"; applyWs.Font = new Font("Microsoft Sans Serif", 8.5f);
             tp.Controls.Add(applyWs);
+            host.ctrls["ApplyWsBtn"] = applyWs;
             Button resetWs = new Button();
-            resetWs.Location = new Point(200, y); resetWs.Size = new Size(120, 28);
+            resetWs.Location = new Point(264, y); resetWs.Size = new Size(120, 28);
             resetWs.Text = "恢复默认配置"; resetWs.Font = new Font("Microsoft Sans Serif", 8.5f);
             tp.Controls.Add(resetWs);
 
@@ -133,12 +138,50 @@ namespace DDBOTManager
                 G.CfgSet("NapCatWsToken", napTokBox.Text.Trim());
                 Util.SaveCfg();
                 string msg;
-                bool ok = NapCatConfig.WriteWsClient(url, tok.Length > 0 ? tok : napTokBox.Text.Trim(), out msg);
-                Util.SetDDBotWsServer(url, addr);
+                bool napOk = NapCatConfig.WriteWsClient(url, tok.Length > 0 ? tok : napTokBox.Text.Trim(), out msg);
+                // 🔴 双写都校验（计划①）：DDBOT 侧写失败不能假装成功——教程推进/重启询问只看全量结果
+                bool ddOk = Util.SetDDBotWsServer(url, addr);
+                bool ok = napOk && ddOk;
                 RefreshAll();
                 try { refresh(); } catch { }
-                if (ok) MessageBox.Show(msg + "\n\n提示：若 NapCat 正在运行，请重启 NapCat 使配置生效。", "已配置");
-                else MessageBox.Show(msg, "配置失败");
+                if (ok)
+                {
+                    // 教程模式：跳过询问，直接自动重启（用户定版流程）
+                    if (Onboarding.Active)
+                    {
+                        MainForm mf = G.UiForm as MainForm;
+                        if (mf != null)
+                        {
+                            mf.RestartNapCatSafe();
+                            // 🔴 关闭的 DDBOT 也要启动（计划①）：连接配置刚写入，DDBOT 必须跑起来
+                            // 才能收到 NapCat 的连接——旧代码"在运行才重启"会让首次安装停在半路
+                            mf.RestartDDBotSafe();
+                        }
+                        Onboarding.NotifyConnect();
+                    }
+                    else
+                    {
+                        DialogResult dr = MessageBox.Show(
+                            msg + "\r\n\r\nNapCat 必须重启才会用新地址连接；DDBOT 需重启（或启动）以应用新配置。\r\n\r\n是否马上重启相关组件？",
+                            "已配置", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (dr == DialogResult.Yes)
+                        {
+                            MainForm mf = G.UiForm as MainForm;
+                            if (mf != null)
+                            {
+                                mf.RestartNapCatSafe();
+                                mf.RestartDDBotSafe();
+                            }
+                            else G.Log("主窗不可用，请手动重启 NapCat 使配置生效");
+                        }
+                    }
+                }
+                else
+                {
+                    // 🔴 部分失败明示哪边失败（计划①）：允许修好后重试，不推进教程
+                    string side = !napOk && !ddOk ? "NapCat 与 DDBOT 两边都" : (!napOk ? "NapCat" : "DDBOT");
+                    MessageBox.Show("写入" + side + "失败：" + msg + BRLF + "请检查对应目录/权限后重试。", "配置失败");
+                }
             };
 
             resetWs.Click += delegate
@@ -211,6 +254,32 @@ namespace DDBOTManager
                     dl.ForeColor = on ? Color.ForestGreen : Color.Gray;
                     b.Text = on ? "查看用法" : "配置";
                 };
+                // 点击绿灯停用订阅（用户定版）：移除配置段 = DDBOT 停止响应该平台命令。
+                // 仅对有独立配置段的平台生效；YouTube 的 proxy 段是全局代理不在此列。
+                // 🔴 stop 必须定义在 repaint 赋值之后（CS0165：闭包内调用未明确赋值的局部变量）
+                {
+                    string sec = key == "B站" ? "bilibili" : key == "微博" ? "weibo" : key == "推特(Twitter)" ? "twitter" : null;
+                    if (sec != null)
+                    {
+                        EventHandler stop = delegate
+                        {
+                            bool cur;
+                            if (sec == "bilibili") cur = BotConfig.BiliConfigured();
+                            else if (sec == "weibo") cur = BotConfig.HasSection("weibo");
+                            else cur = BotConfig.TwitterConfigured();
+                            if (!cur) return;
+                            DialogResult dr = MessageBox.Show("停用 " + key + " 订阅？\r\n\r\n将从 application.yaml 移除其配置段（DDBOT 不再响应该平台的订阅命令，重新配置即可恢复）。",
+                                "停用订阅", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                            if (dr != DialogResult.Yes) return;
+                            BotConfig.RemoveSection(sec);
+                            G.Log("已停用 " + key + " 订阅（移除 " + sec + " 段），重启 DDBOT 生效");
+                            repaint();
+                        };
+                        d.Cursor = Cursors.Hand;
+                        d.Click += stop;
+                        dl.Click += stop;
+                    }
+                }
                 b.Click += delegate { ShowPlatform(key, repaint); };
                 // repaint 需要在闭包外可用
                 if (i == 0) { }
@@ -434,7 +503,13 @@ namespace DDBOTManager
 
             if (MessageBox.Show(msg, "B 站订阅配置", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.Cancel)
                 return;
-            BotConfig.SetValue("bilibili", "qrlogin", "true");
+            // 🔴 写入失败必须拦截（计划③）：旧代码忽略 SetValue 结果，写失败也提示"已开启"（假成功）
+            if (!BotConfig.SetValue("bilibili", "qrlogin", "true"))
+            {
+                MessageBox.Show("写入 bilibili.qrlogin 失败——请检查 " + Path.Combine(G.CfgGet("DDBotDir") ?? "", "application.yaml") + " 是否存在且可写。",
+                    "配置失败");
+                return;
+            }
             G.Log("已开启 B 站扫码登录（bilibili.qrlogin=true），重启 DDBOT 后生效");
             if (File.Exists(qr))
             {
@@ -454,7 +529,9 @@ namespace DDBOTManager
         // ---- 微博：扫码 ----
         private static void ShowWeibo(Action repaint)
         {
-            string qr = Path.Combine(G.CfgGet("DDBotDir") ?? "", "weibo_qrcode.png");
+            // 🔴 码文件名以 DDBOT 源码为准（lsp/weibo/qrlogin.go：OutputDir="." → weibo_debug.png）——
+            // 旧值 weibo_qrcode.png 是臆造名，文件永远不出现（2026-10-12 实查源码修正）
+            string qr = Path.Combine(G.CfgGet("DDBotDir") ?? "", "weibo_debug.png");
             bool configured = BotConfig.HasSection("weibo");
             string msg =
                 (configured ? "微博订阅已配置（weibo 段存在）。\r\n\r\n"
@@ -476,7 +553,7 @@ namespace DDBOTManager
             repaint();
         }
 
-        private static void ShowCmd(string title, string[] cmds, string note)
+        internal static void ShowCmd(string title, string[] cmds, string note)
         {
             Form d = new Form();
             d.Text = title + " - 使用说明";

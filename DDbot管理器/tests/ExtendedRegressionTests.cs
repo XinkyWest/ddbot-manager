@@ -68,6 +68,13 @@ namespace DDBOTManagerTests
             Run("AUTO-DWN-002", "本地HTTP截断响应不发布半截缓存", DownloadTruncated);
             Run("AUTO-DWN-003", "停止请求可中断等待响应而非只在读后检查", DownloadCancelWait);
             Run("AUTO-DWN-004", "多个下载任务计数归零且各自结果完整", DownloadConcurrent);
+            Run("AUTO-FLOW-001", "WS双写：DDBOT侧失败如实返回不假成功", FlowWsDualWrite);
+            Run("AUTO-FLOW-002", "B站凭据判定：SESSDATA+bili_jct齐备才算已配置", FlowBiliCred);
+            Run("AUTO-FLOW-003", "Owner已有凭据不死等（yaml证据一轮即成立）", FlowOwnerEvidence);
+            Run("AUTO-FLOW-004", "NapCat入口识别：napcat.bat优先且quickLogin最高", FlowNapCatBat);
+            Run("AUTO-FLOW-005", "Owner拆步：qrlogin写入触发自动重启DDBOT且不重复", FlowOwnerAutoRestart);
+            Run("AUTO-FLOW-006", "跳步状态机：前进/后退/V_Detect/链首边界", FlowStepSkip);
+            Run("AUTO-FLOW-007", "N_Qr检测重写：快速登录无码推进/新码识别", FlowNapQrDetect);
         }
 
         private static void TokenOrigins()
@@ -378,24 +385,36 @@ namespace DDBOTManagerTests
             G.CfgSet("QQShowCount", "5");
         }
 
-        /// bug97（用户定版）：Token 失效(401)自动清除并触发重新登录。
-        /// 离线验证清除链路：Cfg 清空 + ini 落盘 + 无窗体时 G.Ui 投递静默跳过（不误触网络）。
-        /// StartDeviceFlow 的真实登录链路需浏览器授权，属用户配合项。
+        /// bug97（用户定版）+ 防误杀轮：Token 失效(401)自动清除改"重试验证后清除"——
+        /// 重试 200=保留（偶发 401 防误杀）/ 重试 401=清除（确认失效）/ 重试网络失败=保留。
+        /// 探针委托 RateLimitProbe 可注入，三分支离线确定性验证。
         private static void AutoClearToken()
         {
+            // 分支①：重试 200 → 保留 Token（防误杀：偶发 401 不清）
             Reset(Fixture("auto-clear-token"));
-            G.CfgSet("GithubToken", "gho_test_invalid_token_value");
-            G.CfgSet("GithubClientId", "test_client_id");
-            Util.SaveCfg();
-            Assert(G.CfgGet("GithubToken").Length > 0, "前置 Token 未设置");
+            G.CfgSet("GithubToken", "gho_test_token_a"); G.CfgSet("GithubClientId", "cid");
+            Net.RateLimitProbe = delegate(string t) { return 200; };
             Net.AutoClearInvalidToken();
-            Assert(G.CfgGet("GithubToken") == "", "失效 Token 未清除");
+            Assert(G.CfgGet("GithubToken") == "gho_test_token_a", "重试 200 时 Token 被误清（防误杀破坏）");
+
+            // 分支②：重试网络失败(0) → 保留 Token
+            G.CfgSet("GithubToken", "gho_test_token_b");
+            Net.RateLimitProbe = delegate(string t) { return 0; };
+            Net.AutoClearInvalidToken();
+            Assert(G.CfgGet("GithubToken") == "gho_test_token_b", "重试网络失败时 Token 被误清");
+
+            // 分支③：重试 401 → 清除 + ini 落盘 + Client ID 保留 + 无窗体不误触登录
+            G.CfgSet("GithubToken", "gho_test_invalid_token_value");
+            Net.RateLimitProbe = delegate(string t) { return 401; };
+            Net.AutoClearInvalidToken();
+            Assert(G.CfgGet("GithubToken") == "", "重试 401 确认失效后未清除");
             Assert(!File.ReadAllText(G.IniPath).Contains("gho_test_invalid_token_value"), "ini 未落盘清除");
             Assert(!G.DevFlowBusy && G.PendingDevFlow == null, "无窗体环境不应误触登录流程");
-            // Client ID 保留（重新登录要用），且未被清掉
-            Assert(G.CfgGet("GithubClientId") == "test_client_id", "Client ID 被误清");
-        }
+            Assert(G.CfgGet("GithubClientId") == "cid", "Client ID 被误清");
 
+            // 恢复默认探针
+            Net.RateLimitProbe = null;
+        }
         /// Client ID 分发机制：ini 显式值优先，空值回落内嵌默认（开源分发开箱即用）。
         /// 内嵌常量本身为空串（真实 id 由用户粘贴后 build），回落语义即验证点。
         private static void ClientIdFallback()
@@ -861,6 +880,194 @@ namespace DDBOTManagerTests
                     Task.Run(() => Net.FastDownload(b.Url, Path.Combine(p, "b.bin"), null, null, null, m => {}, "B")));
             }
             Assert(G.DlActive == 0 && new FileInfo(Path.Combine(p, "a.bin")).Length == bytes.Length && new FileInfo(Path.Combine(p, "b.bin")).Length == bytes.Length, "并发下载计数或文件异常");
+        }
+
+        // ================= 2026-10-17 流程计划（docs/zcode-beta-flow-plan.md）新增 =================
+
+        // 流程①：SetDDBotWsServer 真实返回语义——缺 yaml/目录必须 false（ApplyWs 以 napOk&&ddOk 推进，
+        // 假成功会让教程带着半套配置往下走）
+        private static void FlowWsDualWrite()
+        {
+            Reset(Fixture("flow-ws-dual"));
+            string dd = Path.Combine(root, "no-ddbot");
+            G.CfgSet("DDBotDir", dd);
+            bool miss = Util.SetDDBotWsServer("ws://127.0.0.1:15630", "0.0.0.0:15630");
+            Assert(!miss, "DDBOT 目录缺失时写入应失败（不得假成功）");
+            Directory.CreateDirectory(dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"), "bot: test" + Environment.NewLine, new UTF8Encoding(false));
+            bool ok = Util.SetDDBotWsServer("ws://127.0.0.1:15630", "0.0.0.0:15630");
+            Assert(ok, "yaml 存在时 websocket 段写入应成功");
+            string body = File.ReadAllText(Path.Combine(dd, "application.yaml"));
+            Assert(body.Contains("ws-server") && body.Contains("15630"), "写入内容应落盘（mode=ws-server）");
+        }
+
+        // 流程②：B 站凭据判定——yaml bilibili 段 SESSDATA+bili_jct 都非空才算已配置
+        private static void FlowBiliCred()
+        {
+            Reset(Fixture("flow-bili-cred"));
+            string dd = Path.Combine(root, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"), "bot:" + Environment.NewLine, new UTF8Encoding(false));
+            MethodInfo probe = typeof(DDBOTManager.Onboarding).GetMethod("BiliCredPresent", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert(probe != null, "BiliCredPresent 应存在");
+            Assert(!(bool)probe.Invoke(null, null), "无凭据时应为 false");
+            Assert(BotConfig.SetValue("bilibili", "SESSDATA", "abc"), "SESSDATA 写入应成功");
+            Assert(!(bool)probe.Invoke(null, null), "只有 SESSDATA 不算已配置");
+            Assert(BotConfig.SetValue("bilibili", "bili_jct", "xyz"), "bili_jct 写入应成功");
+            Assert((bool)probe.Invoke(null, null), "SESSDATA+bili_jct 齐备应判定已配置");
+        }
+
+        // 流程②：Owner 步已有凭据不死等——PollTick 一轮即凭 yaml 证据置 ownerBiliOk（不依赖码文件消失）
+        //（预置 ownerDialogShown=true：验证证据判定本身，不真弹认主 UI 模态框）
+        private static void FlowOwnerEvidence()
+        {
+            ResetJobs("flow-owner-evidence");
+            string dd = Path.Combine(root, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"), "bot:" + Environment.NewLine, new UTF8Encoding(false));
+            Assert(BotConfig.SetValue("bilibili", "SESSDATA", "abc") && BotConfig.SetValue("bilibili", "bili_jct", "xyz"), "凭据预置应成功");
+            Type onb = typeof(DDBOTManager.Onboarding);
+            Type stepT = onb.GetNestedType("Step", BindingFlags.NonPublic);
+            FieldInfo stepF = onb.GetField("step", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo dlgF = onb.GetField("ownerDialogShown", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo okF = onb.GetField("ownerBiliOk", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo disF = onb.GetField("ownerDismissed", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert(stepF != null && dlgF != null && okF != null && disF != null, "Owner 状态字段应存在");
+            stepF.SetValue(null, Enum.Parse(stepT, "Owner"));
+            dlgF.SetValue(null, true);
+            disF.SetValue(null, false);
+            MethodInfo tick = onb.GetMethod("PollTick", BindingFlags.NonPublic | BindingFlags.Static, null, new Type[] { typeof(object), typeof(EventArgs) }, null);
+            tick.Invoke(null, new object[] { null, null });
+            Assert((bool)okF.GetValue(null), "已有凭据时 Owner 证据应立即成立（不死等码消失）");
+        }
+
+        // 流程④：NapCat 启动入口识别——napcat.bat（新版 Shell 官方入口）优先于 launcher 系；
+        // quickLogin.bat（管理器生成的包装）仍最高优先
+        private static void FlowNapCatBat()
+        {
+            Reset(Fixture("flow-napcat-bat"));
+            string dir = Path.Combine(root, "NapCat");
+            Directory.CreateDirectory(dir);
+            Assert(Util.ResolveNapCatBat(dir, true) == null, "空目录应返回 null");
+            byte[] bat = Encoding.ASCII.GetBytes("@echo off");
+            File.WriteAllBytes(Path.Combine(dir, "napcat.bat"), bat);
+            Assert(Path.GetFileName(Util.ResolveNapCatBat(dir, true)) == "napcat.bat", "napcat.bat 应被识别为新版入口");
+            File.WriteAllBytes(Path.Combine(dir, "launcher-win10-user.bat"), bat);
+            Assert(Path.GetFileName(Util.ResolveNapCatBat(dir, false)) == "napcat.bat", "napcat.bat 优先于 launcher 系");
+            File.WriteAllBytes(Path.Combine(dir, "quickLogin.bat"), bat);
+            Assert(Path.GetFileName(Util.ResolveNapCatBat(dir, true)) == "quickLogin.bat", "quickLogin.bat（管理器包装）仍最高优先");
+        }
+
+        // 流程：Owner 拆步——qrlogin 写入后教程自动重启 DDBOT（ownerRestartDone 一次置位、
+        // 不重复触发；仅启用扫码不算登录成功。测试环境 G.UiForm=null → 走"请手动重启"日志分支）
+        private static void FlowOwnerAutoRestart()
+        {
+            ResetJobs("flow-owner-restart");
+            string dd = Path.Combine(root, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"), "bilibili:" + Environment.NewLine + "    qrlogin: true" + Environment.NewLine, new UTF8Encoding(false));
+            Type onb = typeof(DDBOTManager.Onboarding);
+            Type stepT = onb.GetNestedType("Step", BindingFlags.NonPublic);
+            FieldInfo stepF = onb.GetField("step", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo rdF = onb.GetField("ownerRestartDone", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo dlgF = onb.GetField("ownerDialogShown", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo okF = onb.GetField("ownerBiliOk", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert(stepF != null && rdF != null && dlgF != null && okF != null, "Owner 状态字段应存在");
+            stepF.SetValue(null, Enum.Parse(stepT, "Owner"));
+            dlgF.SetValue(null, true); okF.SetValue(null, false); rdF.SetValue(null, false);
+            onb.GetField("ownerCheckAt", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, null);   // 🔴 清前序用例残留的 2s 节流
+            MethodInfo tick = onb.GetMethod("PollTick", BindingFlags.NonPublic | BindingFlags.Static, null, new Type[] { typeof(object), typeof(EventArgs) }, null);
+            tick.Invoke(null, new object[] { null, null });
+            Assert((bool)rdF.GetValue(null), "qrlogin 写入后应置自动重启标记");
+            Assert(!(bool)okF.GetValue(null), "仅启用扫码不算登录成功");
+            tick.Invoke(null, new object[] { null, null });
+            Assert((bool)rdF.GetValue(null), "重启标记保持（不重复触发）");
+            stepF.SetValue(null, Enum.Parse(stepT, "Idle"));
+        }
+
+        // 流程：跳步状态机——前进/后退沿链推进（N_Login..Owner→Done）；V_Detect 前进→Connect；
+        // 链首后退不动。跳步清检测残留（ownerBiliOk/ownerRestartDone 等）。
+        private static void FlowStepSkip()
+        {
+            ResetJobs("flow-step-skip");
+            Type onb = typeof(DDBOTManager.Onboarding);
+            Type stepT = onb.GetNestedType("Step", BindingFlags.NonPublic);
+            FieldInfo stepF = onb.GetField("step", BindingFlags.NonPublic | BindingFlags.Static);
+            MethodInfo skip = onb.GetMethod("StepSkip", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+            Assert(skip != null, "StepSkip 应存在");
+            string[] chain = { "N_Login", "N_Check", "N_InstallDD", "N_InstallNap", "N_Qr", "Connect", "Owner" };
+            // 全链前进：逐位推进
+            // 🔴 预置"已弹"标记：全链 EnterStep 会经过 N_Qr/Owner 的模态指引框——
+            // 测试进程无人点确定会永久挂起（DlGuard 同类教训）
+            onb.GetField("napQrGuideShown", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
+            onb.GetField("ownerTipShown", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
+            stepF.SetValue(null, Enum.Parse(stepT, "N_Login"));
+            foreach (string expect in new[] { "N_Check", "N_InstallDD", "N_InstallNap", "N_Qr", "Connect", "Owner" })
+            {
+                skip.Invoke(null, new object[] { 1 });
+                object now = stepF.GetValue(null);
+                Assert(now.ToString() == expect, "前进应到 " + expect + "，实际 " + now);
+            }
+            // Owner 前进 → Done（测试跳步直接完成）
+            skip.Invoke(null, new object[] { 1 });
+            Assert(stepF.GetValue(null).ToString() == "Done", "Owner 前进应完成教程");
+            Assert(G.CfgGet("Onboarded") == "1", "跳步完成应写 Onboarded");
+            // 后退：Owner -> Connect
+            stepF.SetValue(null, Enum.Parse(stepT, "Owner"));
+            skip.Invoke(null, new object[] { -1 });
+            Assert(stepF.GetValue(null).ToString() == "Connect", "Owner 后退应回 Connect");
+            // 链首后退不动
+            stepF.SetValue(null, Enum.Parse(stepT, "N_Login"));
+            skip.Invoke(null, new object[] { -1 });
+            Assert(stepF.GetValue(null).ToString() == "N_Login", "链首后退应原地不动");
+            // V_Detect 前进 → Connect
+            stepF.SetValue(null, Enum.Parse(stepT, "V_Detect"));
+            skip.Invoke(null, new object[] { 1 });
+            Assert(stepF.GetValue(null).ToString() == "Connect", "V_Detect 前进应到 Connect");
+            stepF.SetValue(null, Enum.Parse(stepT, "Idle"));
+        }
+
+
+        // 流程：N_Qr 检测重写——快速登录不删旧码场景（用户实测 v4.18.38 卡死根因）。
+        // 证据：①码清理（兼容）②运行中且无新码（旧码 mtime==基线不阻塞，GraceSec=0 立即过）
+        // ③新码出现（mtime≠基线）→ napQrNewSince 计时。探针 NapRunningProbe 注入 true。
+        private static void FlowNapQrDetect()
+        {
+            ResetJobs("flow-napqr-detect");
+            string nap = Path.Combine(root, "NapCat");
+            Directory.CreateDirectory(Path.Combine(nap, "cache"));
+            G.CfgSet("NapCatDir", nap);
+            Type onb = typeof(DDBOTManager.Onboarding);
+            Type stepT = onb.GetNestedType("Step", BindingFlags.NonPublic);
+            FieldInfo stepF = onb.GetField("step", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo baseF = onb.GetField("napQrBaseMtime", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo okN = onb.GetField("napQrNewSeen", BindingFlags.NonPublic | BindingFlags.Static);
+            onb.GetField("NapQuickLoginGraceSec", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, 0);
+            var oldProbe = onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).GetValue(null);
+            onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, (Func<bool>)(() => true));
+            MethodInfo tick = onb.GetMethod("PollTick", BindingFlags.NonPublic | BindingFlags.Static, null, new Type[] { typeof(object), typeof(EventArgs) }, null);
+            string qr = Path.Combine(nap, "cache", "qrcode.png");
+            // ② 快速登录：无码 + 运行中 → 一轮即过（GraceSec=0）
+            stepF.SetValue(null, Enum.Parse(stepT, "N_Qr"));
+            // EnterStep 之外手动拍基线（case 进入才拍——这里直接置 Idle 后用 EnterStep？EnterStep 会 ApplyStep→ShowGuide 弹框；
+            // 预置 napQrGuideShown 防弹）
+            onb.GetField("napQrGuideShown", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
+            tick.Invoke(null, new object[] { null, null });   // 第 1 轮：置 napRunSince（GraceSec=0 时差值 0 不满足 >0）
+            tick.Invoke(null, new object[] { null, null });   // 第 2 轮：差值 >0 → 推进 Connect
+            Assert(stepF.GetValue(null).ToString() == "Connect", "快速登录（无码+运行中）应推进到 Connect");
+            // ③ 新码出现：写码文件（mtime≠基线0）→ 新码识别（napQrNewSeen）
+            stepF.SetValue(null, Enum.Parse(stepT, "N_Qr"));
+            baseF.SetValue(null, 0L);
+            File.WriteAllBytes(qr, new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+            tick.Invoke(null, new object[] { null, null });
+            Assert((bool)okN.GetValue(null), "新码出现应被识别（mtime≠基线）");
+            Assert(stepF.GetValue(null).ToString() == "N_Qr", "新码刚出现不立即推进（等扫码/稳定）");
+            stepF.SetValue(null, Enum.Parse(stepT, "Idle"));
+            onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, oldProbe);
+            onb.GetField("NapQuickLoginGraceSec", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, 10);
         }
     }
 }

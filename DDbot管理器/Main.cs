@@ -105,6 +105,8 @@ namespace DDBOTManager
             BuildUi();
             BuildTray();
             G.UiForm = this;
+            // 新手教程：首次打开（ini 无 Onboarded 标记）时启动交互引导（Shown 后弹框，窗体已可见）
+            Shown += delegate { try { Onboarding.MaybeStart(); } catch { } };
             // 中继先起（端口被占则提示并退出——单实例已由 Mutex 保证，撞端口=其他程序）
             Net.RelayStart(true);
             ResolveAllPathsSilent();
@@ -222,8 +224,8 @@ namespace DDBOTManager
             small(topBtn, 10, 469, 90, "置顶");
             topBtn.Click += delegate { TopMost = !TopMost; topBtn.Text = TopMost ? "取消置顶" : "置顶"; };
             Button hideBtn = new Button();
-            small(hideBtn, 105, 469, 90, "隐藏到托盘");
-            hideBtn.Click += delegate { Hide(); };
+            small(hideBtn, 105, 469, 90, "新手教程");
+            hideBtn.Click += delegate { Onboarding.Restart(); };   // 用户定版：原「隐藏到托盘」改为随时重走新手教程
             Button exitBtn = new Button();
             small(exitBtn, 200, 469, 90, "退出管理器");
             exitBtn.ForeColor = Color.Firebrick;
@@ -449,7 +451,7 @@ namespace DDBOTManager
                         {
                             foreach (ManagementObject o in new ManagementObjectSearcher("SELECT DeviceID, Size, FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3").Get())
                             {
-                                string id = Net.JsonStr(o["DeviceID"]);
+                                string id = Net.JsonStr(o["DeviceID"]).TrimEnd(':');   // DeviceID 自带冒号（"C:"），再拼一次会成 "C::"
                                 ulong size = o["Size"] as ulong? ?? 0;
                                 ulong free = o["FreeSpace"] as ulong? ?? 0;
                                 if (size == 0) continue;
@@ -605,6 +607,23 @@ namespace DDBOTManager
 
         // ================= 保活定时器（对应 PS botTimer） =================
         private Dictionary<string, bool> warned = new Dictionary<string, bool>();
+        // 登录二维码弹窗单例（NapCat 登录码 / DDBOT 微博码；QrPopup 内部轮询文件：变化即刷新、
+        // 被程序清理即判定扫码成功并自动关闭、X 可手动关）
+        private QrPopup napQrPop = null, ddbQrPop = null;
+        private DateTime? LastWeiboQrMtime = null, NapQrPopMtime = null;   // NapQrPopMtime=已弹过窗的码（首次出现/变化/管理器中途启动三场景都弹一次）
+        private DateTime? DDBotQrPopMtime = null;   // DDBOT qrcode.png（QQ/B站共用）已弹过窗的码
+
+        // 弹出（或聚焦已存在的）登录二维码窗口；检测在 UI 定时器线程，直接操作控件
+        private void ShowLoginQrPopup(ref QrPopup slot, string title, string file, string tip)
+        {
+            try
+            {
+                if (slot == null || slot.IsDisposed) slot = new QrPopup(title, file, tip, true);
+                if (!slot.Visible) slot.Show();
+                else slot.Activate();
+            }
+            catch { }
+        }
 
         private void BotTimerTick(object sender, EventArgs e)
         {
@@ -700,7 +719,24 @@ namespace DDBOTManager
                 string qr = G.CfgGet("QrPngPath");
                 if (napRunning && !string.IsNullOrEmpty(qr) && File.Exists(qr))
                 {
+                    // 只弹"本次启动后生成的新码"：码 mtime 早于 NapCat 进程启动时间 = 上轮残留的
+                    // 过期码，弹了也是扫不上的废码（用户实测反馈）；登录成功后 NapCat 会清码文件
+                    // = 已登录时文件不存在自然不弹。三个状态全覆盖。
+                    DateTime napStart = DateTime.MinValue;
+                    try
+                    {
+                        Process[] nps = Process.GetProcessesByName("NapCatWinBootMain");
+                        if (nps.Length > 0) napStart = nps[0].StartTime;
+                    }
+                    catch { }
                     DateTime mt = File.GetLastWriteTime(qr);
+                    bool fresh = napStart != DateTime.MinValue && mt >= napStart.AddSeconds(-2);
+                    if (fresh && (NapQrPopMtime == null || mt > NapQrPopMtime.Value))
+                    {
+                        NapQrPopMtime = mt;
+                        ShowLoginQrPopup(ref napQrPop, "NapCat 登录扫码",
+                            qr, "手机 QQ 扫码后，请勾选「默认登录」再点授权——之后的快速登录才免确认。");
+                    }
                     if (G.LastQrMtime != null && mt > G.LastQrMtime.Value)
                     {
                         if (muted) G.Log("检测到二维码变化（人工重启中，静默）");
@@ -714,6 +750,55 @@ namespace DDBOTManager
                         }
                     }
                     G.LastQrMtime = mt;
+                }
+                else if (!napRunning) NapQrPopMtime = null;   // NapCat 重启后新码必然 mtime 更新，重置防漏弹
+                // ---- DDBOT 扫码码（源码全景，2026-10-12 实查 DDBOT-WSa-next-dev）：
+                //  ① <DDBotDir>\qrcode.png —— DDBOT 本体 QQ 登录码（token 失效时 bot/bot/login.go）
+                //     与 B 站扫码登录码（lsp/bilibili/qrlogin.go）共用同一文件名，登录流程结束即删；
+                //  ② <DDBotDir>\weibo_debug.png —— 微博扫码码（lsp/weibo/qrlogin.go，OutputDir="."）。
+                //  🔴 微博码文件名是 weibo_debug.png——旧监测盯的 weibo_qrcode.png 在源码里不存在（臆造名，从未生效）。
+                //  两文件都只弹"本次 DDBOT 启动后的新码"（残留旧码不弹，同 NapCat 判定）。
+                if (s.DdRunning && !string.IsNullOrEmpty(G.CfgGet("DDBotDir")))
+                {
+                    string ddDir = G.CfgGet("DDBotDir");
+                    DateTime dStart = DateTime.MinValue;
+                    try
+                    {
+                        Process[] dps = Process.GetProcessesByName(G.DDBotExeName);
+                        if (dps.Length > 0) dStart = dps[0].StartTime;
+                    }
+                    catch { }
+                    if (dStart != DateTime.MinValue)
+                    {
+                        // ① qrcode.png —— 用户定版（2026-10-12）：DDBOT 的 QQ 登录全由 NapCat 负责，
+                        // 此文件**只用于 B 站扫码登录**，标题/文案固定，不做场景判定
+                        string dqr = Path.Combine(ddDir, "qrcode.png");
+                        if (File.Exists(dqr))
+                        {
+                            DateTime dmt = File.GetLastWriteTime(dqr);
+                            if (dmt >= dStart.AddSeconds(-2) && (DDBotQrPopMtime == null || dmt > DDBotQrPopMtime.Value))
+                            {
+                                DDBotQrPopMtime = dmt;
+                                ShowLoginQrPopup(ref ddbQrPop, "DDBOT - B 站扫码登录",
+                                    dqr, "请用手机 B 站 App 扫描下方二维码登录（为防风险，请使用小号）。");
+                            }
+                        }
+                        else DDBotQrPopMtime = null;
+                        // ② 微博登录码
+                        string wqr = Path.Combine(ddDir, "weibo_debug.png");
+                        if (File.Exists(wqr))
+                        {
+                            DateTime wmt = File.GetLastWriteTime(wqr);
+                            if (wmt >= dStart.AddSeconds(-2) && (LastWeiboQrMtime == null || wmt > LastWeiboQrMtime.Value))
+                            {
+                                LastWeiboQrMtime = wmt;
+                                G.Log("检测到微博登录二维码（DDBOT 生成）");
+                                ShowLoginQrPopup(ref ddbQrPop, "DDBOT - 微博扫码登录",
+                                    wqr, "请用手机微博 App 扫描下方二维码登录（为防风险，请使用小号）。");
+                            }
+                        }
+                        else LastWeiboQrMtime = null;
+                    }
                 }
             }
             catch { }
@@ -731,20 +816,57 @@ namespace DDBOTManager
                     return false;
                 }
                 string exe = Util.GetDDBotExe(dir);
-                if (string.IsNullOrEmpty(exe)) { G.Log("DDBOT 目录下未找到 exe: " + dir); return false; }
-                Util.StartProcess(exe, dir);
+                if (string.IsNullOrEmpty(exe)) { G.Log("DDBOT 目录下未找到 exe（已按 DDBOT-WSa/DDBOT_windows_amd64/DDBOT.exe 精确 + DDBOT* 模糊在该目录内查找）: " + dir); return false; }
+                // 验证用实际 exe 的进程名——G.DDBotExeName 可能因装新版而与本次启动的名字不符
+                string pn = Path.GetFileNameWithoutExtension(exe);
+                DateTime startAt = DateTime.Now;
+                Util.StartProcess(exe, dir, Util.GetDDBotWindowTitle());
                 Thread.Sleep(3000);
-                var r = Process.GetProcessesByName(G.DDBotExeName);
+                var r = Process.GetProcessesByName(pn);
                 if (r.Length > 0)
                 {
                     G.StartCount++; G.LastRestartTime = DateTime.Now;
-                    SetTrayText("DDBOT 管理器");
+                    G.Ui(delegate { SetTrayText("DDBOT 管理器"); });   // 可能从后台重启线程调用，UI 组件必须投递
                     G.Log("DDBOT 已拉起 (PID " + r[0].Id + ")");
                     return true;
                 }
-                G.Log("DDBOT 启动失败"); return false;
+                G.Log("DDBOT 启动失败: " + DescribeDDBotExit(dir, startAt)); return false;
             }
             catch (Exception ex) { G.Log("DDBOT 启动异常: " + ex.Message); return false; }
+        }
+
+        // 启动后 3 秒进程即消失：读 DDBOT 日志给真实原因（配置错误时通常连日志都不生成）
+        private static string DescribeDDBotExit(string dir, DateTime startAt)
+        {
+            try
+            {
+                string f = Path.Combine(dir, "logs", DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+                // 日志尾部时间戳早于本次启动 → 本次根本没写日志（读旧记录会误导排查方向）
+                string[] all = File.Exists(f) ? File.ReadAllLines(f, Encoding.UTF8) : new string[0];
+                DateTime lastLog = DateTime.MinValue;
+                if (all.Length > 0)
+                {
+                    try
+                    {
+                        string t = all[all.Length - 1];
+                        int a = t.IndexOf("time=\"");
+                        if (a >= 0) lastLog = DateTime.Parse(t.Substring(a + 6, 19), null, System.Globalization.DateTimeStyles.None);
+                    }
+                    catch { }
+                }
+                if (lastLog < startAt.AddSeconds(-5))
+                {
+                    string hint = "";
+                    try { hint = "；application.yaml 最近修改于 " + File.GetLastWriteTime(Path.Combine(dir, "application.yaml")).ToString("MM-dd HH:mm"); } catch { }
+                    return "本次启动未产生新日志（DDBOT 进程未创建或秒退于写日志前；上次日志停在 " +
+                        (lastLog == DateTime.MinValue ? "(读不到)" : lastLog.ToString("HH:mm:ss")) + "）——可重试一次；反复出现检查端口 15630 占用/杀毒拦截" + hint;
+                }
+                for (int i = all.Length - 1; i >= 0 && i >= all.Length - 8; i--)
+                    if (all[i].IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 || all[i].IndexOf("fatal", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return "进程 3 秒内退出，日志: " + all[i].Trim();
+                return "进程 3 秒内退出，日志尾部: " + (all.Length > 0 ? all[all.Length - 1].Trim() : "(空)");
+            }
+            catch { return "进程 3 秒内退出，原因未知"; }
         }
 
         // 拉起（后台执行：有 3 秒验证 sleep；防重拉起 bug 49）
@@ -759,65 +881,143 @@ namespace DDBOTManager
                 var r0 = Process.GetProcessesByName(pn);
                 if (r0.Length > 0) { G.Log("DDBOT 已在运行 (PID " + r0[0].Id + ")，跳过本次拉起"); return; }
                 G.Log("DDBOT 拉起中...");
-                Util.StartProcess(exe, dir);
+                DateTime startAt = DateTime.Now;
+                Util.StartProcess(exe, dir, Util.GetDDBotWindowTitle());
                 Thread.Sleep(3000);
                 var r = Process.GetProcessesByName(pn);
                 if (r.Length > 0) G.Log("DDBOT 已拉起 (PID " + r[0].Id + ")");
-                else G.Log("DDBOT 启动失败");
+                else G.Log("DDBOT 启动失败: " + DescribeDDBotExit(dir, startAt));
             }
             catch (Exception ex) { G.Log("DDBOT 拉起异常: " + ex.Message); }
         }
 
+        // 重启防重入标志（1=进行中；按钮点击走 UI 线程，启动+验证在后台跑——
+        // 🔴 验证含 3~30s 的 sleep/轮询，放 UI 线程整窗"未响应"（用户实测抓到））
+        private static int DDBotRestartBusy = 0, NapCatRestartBusy = 0, DDScrRestartBusy = 0;
+
         public void RestartDDBotSafe()
         {
-            // 手动重启 = 显式恢复保活接管（解除"等待手动启动"挂起）
-            G.DDBotHold = false;
-            Util.KillProcessesByName(G.DDBotExeName);
-            // exe 名可能刚变过（装完新版），按目录全部 DDBOT* 再清一次
-            string dir = G.CfgGet("DDBotDir");
-            if (!string.IsNullOrEmpty(dir)) Util.KillDDBotNames(dir);
-            Thread.Sleep(2000);
-            StartDDBot();
-            RefreshTrayArea();
+            if (Interlocked.CompareExchange(ref DDBotRestartBusy, 1, 0) == 1) { G.Log("DDBOT 重启进行中，忽略本次点击"); return; }
+            try
+            {
+                // 手动重启 = 显式恢复保活接管（解除"等待手动启动"挂起）
+                G.DDBotHold = false;
+                G.Log("DDBOT 重启中...");
+                Util.KillProcessesByName(G.DDBotExeName);
+                // exe 名可能刚变过（装完新版），按目录全部 DDBOT* 再清一次
+                string dir = G.CfgGet("DDBotDir");
+                if (!string.IsNullOrEmpty(dir)) Util.KillDDBotNames(dir);
+                Task.Run(delegate
+                {
+                    try
+                    {
+                        Thread.Sleep(2000);
+                        StartDDBot();
+                        RefreshTrayArea();
+                    }
+                    catch (Exception ex) { G.Log("DDBOT 重启异常: " + ex.Message); }
+                    finally { Interlocked.Exchange(ref DDBotRestartBusy, 0); }
+                });
+            }
+            catch { Interlocked.Exchange(ref DDBotRestartBusy, 0); throw; }
         }
 
         public void RestartNapCatSafe()
         {
             string dir = G.CfgGet("NapCatDir");
             if (string.IsNullOrEmpty(dir)) { G.Log("NapCat 目录未配置，请先在设置中指定"); return; }
-            // 人工重启期间静默（进程消失与二维码刷新是预期行为）
-            G.NapCatMuteUntil = DateTime.Now.AddSeconds(180);
-            G.Log("NapCat 重启中...");
-            Net.StopOfflineWS();
-            foreach (Process c in Util.GetNapCatLauncherCmds())
+            if (Interlocked.CompareExchange(ref NapCatRestartBusy, 1, 0) == 1) { G.Log("NapCat 重启进行中，忽略本次点击"); return; }
+            try
             {
-                try { Util.StopConsoleWindow(c); } catch { }
-                try { c.Kill(); } catch { }
+                // 人工重启期间静默（进程消失与二维码刷新是预期行为）
+                G.NapCatMuteUntil = DateTime.Now.AddSeconds(240);
+                G.Log("NapCat 重启中...");
+                Net.StopOfflineWS();
+                foreach (Process c in Util.GetNapCatLauncherCmds())
+                {
+                    try { Util.StopConsoleWindow(c); } catch { }
+                    try { c.Kill(); } catch { }
+                }
+                Task.Run(delegate
+                {
+                    try
+                    {
+                        Thread.Sleep(3000);
+                        // 清孤儿 boot 进程：cmd 窗口被用户手关后 NapCatWinBootMain 可能残留，
+                        // 新实例会连已死管道报 connect ENOENT（用户实测）——QQ 不杀（用户可能聊天用）
+                        foreach (Process p in Process.GetProcessesByName("NapCatWinBootMain"))
+                        {
+                            try { G.Log("  清理残留 NapCat 进程 PID " + p.Id); p.Kill(); } catch { }
+                        }
+                        Thread.Sleep(1000);
+                        StartNapCatChecked(dir, "NapCat 重启");
+                        RefreshTrayArea();
+                    }
+                    catch (Exception ex) { G.Log("NapCat 重启异常: " + ex.Message); }
+                    finally { Interlocked.Exchange(ref NapCatRestartBusy, 0); }
+                });
             }
-            Thread.Sleep(3000);
-            string bat = null;
-            foreach (string cand in new string[] { "quickLogin.bat", "quicklogin.bat", "launcher-win10-user.bat" })
-            {
-                string q = Path.Combine(dir, cand);
-                if (File.Exists(q)) { bat = q; break; }
-            }
-            if (bat == null)
-            {
-                var ls = Util.SafeFiles(dir, "launcher*.bat");
-                if (ls.Length > 0) bat = ls[0];
-            }
-            if (bat == null) { G.Log("NapCat 重启失败：目录下找不到启动脚本"); return; }
-            // launcher 系脚本支持 -q 快速登录（PS 版行为）；QQ 号只留数字（命令注入防护）
-            string qqArgs = "";
-            if (Path.GetFileName(bat).StartsWith("launcher", StringComparison.OrdinalIgnoreCase) && G.CfgGet("NapCatQQ").Length > 0)
-            {
-                string qq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
-                if (qq.Length > 0) qqArgs = "-q " + qq;
-            }
-            Util.StartBat(bat, qqArgs, dir);
-            G.Log("NapCat 已重启（" + Path.GetFileName(bat) + "）");
-            RefreshTrayArea();
+            catch { Interlocked.Exchange(ref NapCatRestartBusy, 0); throw; }
         }
+
+        // NapCat 启动统一入口（手动重启/自动恢复共用）：
+        // QQ 前置检测（launcher 靠注册表找 QQ，缺了必失败——提前给真实原因，不发必败的启动脚本）
+        // → 生成/刷新 quickLogin.bat（固化管理器配置的 QQ 号）→ 启动 → 轮询验证 QQ/NapCat 进程真出现
+        private static bool StartNapCatChecked(string dir, string prefix)
+        {
+            string napQQ = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+            string launcher = Path.Combine(dir, "launcher-win10-user.bat");
+            if (!File.Exists(launcher))
+            {
+                string l = Util.ResolveNapCatBat(dir, false);
+                if (l != null && Path.GetFileName(l).StartsWith("launcher", StringComparison.OrdinalIgnoreCase)) launcher = l;
+                else launcher = null;
+            }
+            // 🔴 QQ 前置只对 launcher 系脚本生效（计划④）：launcher 靠注册表定位 QQ.exe，缺了必失败；
+            // napcat.bat（新版 Shell 官方入口/一键包）自带 QQ 定位逻辑——系统未装 QQ 不构成必败前置
+            if (launcher != null && string.IsNullOrEmpty(Util.FindQQExePath()))
+            {
+                G.Log(prefix + "失败：QQ 未安装或注册表缺少 QQ 安装信息（launcher 启动脚本靠注册表定位 QQ.exe），请先安装 QQ 再重启 NapCat");
+                return false;
+            }
+            string bat;
+            string args = "";
+            if (launcher != null)
+            {
+                bat = Util.EnsureQuickLoginBat(dir, launcher, napQQ) ?? launcher;
+                if (bat == launcher && napQQ.Length > 0) args = napQQ;   // 直接调 launcher 才传参；quickLogin.bat 已固化
+            }
+            else
+            {
+                bat = Util.ResolveNapCatBat(dir, false);
+                if (bat == null) { G.Log(prefix + "失败：目录下找不到启动脚本"); return false; }
+                // napcat.bat 支持 positional QQ 参数（不识别时忽略，无害）
+                if (napQQ.Length > 0) args = napQQ;
+            }
+            // 记录启动前已存在的 QQ 进程，验证"新出现的进程"（QQ 可能本来就开着）
+            // 判定主依据=NapCatWinBootMain 出现：boot 进程每次启动必新建（重启前已确保杀干净），
+            // 而 QQ 可能被已有实例复用（QQNT 单实例转发后新进程退出）——按"新 QQ PID"判会误报
+            HashSet<int> pre = new HashSet<int>();
+            try { foreach (Process p in Process.GetProcessesByName("QQ")) pre.Add(p.Id); } catch { }
+            Util.StartBat(bat, args, dir, Util.GetNapCatWindowTitle());
+            // 🔴 QQ+NapCat 冷启动实测可达 ~50s（机械盘/杀毒扫描），10s 窗口必误报——30s + 提示可能慢启
+            for (int i = 0; i < 30; i++)
+            {
+                Thread.Sleep(1000);
+                try
+                {
+                    if (Process.GetProcessesByName("NapCatWinBootMain").Length > 0)
+                    { G.Log(prefix + "完成，NapCat 已启动" + (Process.GetProcessesByName("QQ").Length > 0 ? "（QQ 运行中）" : "")); return true; }
+                    foreach (Process p in Process.GetProcessesByName("QQ")) if (!pre.Contains(p.Id)) { G.Log(prefix + "完成，QQ 已启动 (PID " + p.Id + ")"); return true; }
+                }
+                catch { }
+                if (i == 14) G.Log("  仍未检测到 NapCat 进程（QQ 冷启动可能需要 30 秒以上，继续等待验证...）");
+            }
+            G.Log(prefix + "后 30 秒内未检测到 NapCat 进程——启动脚本可能执行失败（常见：QQ 路径无效/被安全软件拦截），请查看 NapCat 目录中弹出的命令行窗口报错；若稍后状态行 NapCat 变 [OK] 则是冷启动偏慢，可忽略本条");
+            return false;
+        }
+
+        // quickLogin.bat 生成已统一到 Util.EnsureQuickLoginBat（快捷方式/重启/自动恢复共用，单一来源）
 
         // DD_Screen 保活后台任务（清残留 cmd 窗口 -> bat 优先 -> env 传 URLS/Chrome -> 验证）
         private static void DdsKeepJob(string dir)
@@ -863,36 +1063,43 @@ namespace DDBOTManager
         {
             string dir = G.CfgGet("DDScrDir");
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) { G.Log("DD_Screen 目录未配置，跳过"); return; }
-            G.Log("重启 DD_Screen：清理残留窗口...");
-            string dirName = Path.GetFileName(dir);
-            try
+            if (Interlocked.CompareExchange(ref DDScrRestartBusy, 1, 0) == 1) { G.Log("DD_Screen 重启进行中，忽略本次点击"); return; }
+            // WMI 查询 + 清理 + 验证全在后台（UI 线程禁长活，同 DDBOT/NapCat 重启）
+            Task.Run(delegate
             {
-                foreach (ManagementObject o in new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='cmd.exe'").Get())
+                try
                 {
-                    string cl = o["CommandLine"] as string;
-                    if (cl != null && (cl.IndexOf("DD_Screen", StringComparison.OrdinalIgnoreCase) >= 0 || cl.IndexOf(dirName, StringComparison.OrdinalIgnoreCase) >= 0))
+                    G.Log("重启 DD_Screen：清理残留窗口...");
+                    string dirName = Path.GetFileName(dir);
+                    try
                     {
-                        try { Process.GetProcessById(Convert.ToInt32(o["ProcessId"])).Kill(); } catch { }
+                        foreach (ManagementObject o in new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='cmd.exe'").Get())
+                        {
+                            string cl = o["CommandLine"] as string;
+                            if (cl != null && (cl.IndexOf("DD_Screen", StringComparison.OrdinalIgnoreCase) >= 0 || cl.IndexOf(dirName, StringComparison.OrdinalIgnoreCase) >= 0))
+                            {
+                                try { Process.GetProcessById(Convert.ToInt32(o["ProcessId"])).Kill(); } catch { }
+                            }
+                        }
                     }
+                    catch { }
+                    Thread.Sleep(1000);
+                    string bat = null;
+                    foreach (string cand in new string[] { "DD_Screen.bat", "start.bat", "run.bat", "启动.bat" })
+                    {
+                        string q = Path.Combine(dir, cand);
+                        if (File.Exists(q)) { bat = q; break; }
+                    }
+                    Util.StartDdsProcess(dir, bat);
+                    Thread.Sleep(3000);
+                    var r = Process.GetProcessesByName("DD_Screen");
+                    if (r.Length > 0) G.Log("DD_Screen 已拉起 (PID " + r[0].Id + ")");
+                    else G.Log("DD_Screen 拉起失败");
+                    RefreshTrayArea();
                 }
-            }
-            catch { }
-            Thread.Sleep(1000);
-            string bat = null;
-            foreach (string cand in new string[] { "DD_Screen.bat", "start.bat", "run.bat", "启动.bat" })
-            {
-                string q = Path.Combine(dir, cand);
-                if (File.Exists(q)) { bat = q; break; }
-            }
-            try
-            {
-                Util.StartDdsProcess(dir, bat);
-                Thread.Sleep(3000);
-                var r = Process.GetProcessesByName("DD_Screen");
-                if (r.Length > 0) G.Log("DD_Screen 已拉起 (PID " + r[0].Id + ")");
-                else G.Log("DD_Screen 拉起失败");
-            }
-            catch (Exception ex) { G.Log("DD_Screen 拉起异常: " + ex.Message); }
+                catch (Exception ex) { G.Log("DD_Screen 拉起异常: " + ex.Message); }
+                finally { Interlocked.Exchange(ref DDScrRestartBusy, 0); }
+            });
         }
 
         public void RestartAllSafe()
@@ -933,22 +1140,10 @@ namespace DDBOTManager
                     Thread.Sleep(10000);
                     G.Log("  自动恢复：关闭残留窗口...");
                     foreach (Process c in Util.GetNapCatLauncherCmds()) { try { c.Kill(); } catch { } }
+                    foreach (Process p in Process.GetProcessesByName("NapCatWinBootMain")) { try { p.Kill(); } catch { } }   // 清孤儿 boot 进程（连已死管道会 ENOENT）
                     Thread.Sleep(2000);
-                    string bat = null;
-                    foreach (string cand in new string[] { "quickLogin.bat", "quicklogin.bat", "launcher-win10-user.bat" })
-                    {
-                        string q = Path.Combine(d, cand);
-                        if (File.Exists(q)) { bat = q; break; }
-                    }
-                    if (bat == null)
-                    {
-                        var ls = Util.SafeFiles(d, "launcher*.bat");
-                        if (ls.Length > 0) bat = ls[0];
-                    }
-                    if (bat == null) { G.Log("  自动恢复失败：找不到启动脚本"); G.NapCatRecoverFail++; return; }
-                    G.Log("  自动恢复：重新启动 " + Path.GetFileName(bat));
-                    Util.StartBat(bat, "", d);
-                    G.Log("  自动恢复已触发");
+                    // 统一入口：QQ 前置检测 + quickLogin.bat（固化 QQ 号）+ 启动验证
+                    if (!StartNapCatChecked(d, "NapCat 自动恢复")) G.NapCatRecoverFail++;
                 }
                 catch (Exception ex) { G.Log("  自动恢复异常: " + ex.Message); G.NapCatRecoverFail++; }
             });
@@ -977,20 +1172,11 @@ namespace DDBOTManager
                         try { c.Kill(); } catch { }
                     }
                     Thread.Sleep(4000);
-                    string bat = null;
-                    foreach (string cand in new string[] { "quickLogin.bat", "quicklogin.bat", "launcher-win10-user.bat" })
-                    {
-                        string q = Path.Combine(dir, cand);
-                        if (File.Exists(q)) { bat = q; break; }
-                    }
-                    if (bat == null)
-                    {
-                        var ls = Util.SafeFiles(dir, "launcher*.bat");
-                        if (ls.Length > 0) bat = ls[0];
-                    }
+                    // 扫码恢复不带 QQ 号（quickLogin.bat 固化了自动登录 QQ 号，会跳过扫码）——直调官方 launcher 弹二维码
+                    string bat = Util.ResolveNapCatBat(dir, false);
                     if (bat == null) { G.Log("  自动重启失败：目录下找不到启动脚本"); return; }
                     G.Log("  重新启动 " + Path.GetFileName(bat) + "，请在弹出的 QQ 窗口扫码");
-                    Util.StartBat(bat, "", dir);
+                    Util.StartBat(bat, "", dir, Util.GetNapCatWindowTitle());
                 }
                 catch (Exception ex) { G.Log("  自动重启异常: " + ex.Message); }
             });
@@ -1206,9 +1392,53 @@ namespace DDBOTManager
         {
             if (e.CloseReason == CloseReason.UserClosing)
             {
-                e.Cancel = true; Hide(); return;   // 点 X = 隐藏到托盘
+                // 用户定版：点 X 询问退出/最小化（ini CloseAction 记住选择后不再问）
+                string remembered = G.CfgGet("CloseAction");
+                if (remembered == "exit") { e.Cancel = true; SafeExit(); return; }
+                if (remembered != "min")
+                {
+                    string choice = AskExitOrTray();
+                    if (choice == null) { e.Cancel = true; return; }   // 取消（X 掉确认框）= 不关
+                    if (G.CfgGet("CloseAction") != remembered) Util.SaveCfg();   // 勾选了记住
+                    if (choice == "exit") { e.Cancel = true; SafeExit(); return; }
+                }
+                Hide(); e.Cancel = true; return;   // 最小化到托盘（🔴 必须取消关闭——Hide 只藏窗体，
+                                                   // 不 Cancel 则 FormClosing 结束后窗体仍被关闭=程序退出）
             }
             base.OnFormClosing(e);
+        }
+
+        // 退出/最小化确认窗（含「记住当前的选择」）——返回 "exit"/"min"/null(取消)
+        private string AskExitOrTray()
+        {
+            string choice = null;
+            using (Form f = new Form())
+            {
+                f.Text = "退出 DDBOT 管理器";
+                f.ClientSize = new Size(380, 158);
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.MinimizeBox = false; f.MaximizeBox = false;
+                f.Font = new Font("Microsoft Sans Serif", 9.5f);
+                Label l = new Label();
+                l.Text = "是否退出 DDBOT 管理器？\r\n退出会停止邮件中继与保活；最小化到托盘则后台继续运行。";
+                l.Location = new Point(16, 14); l.Size = new Size(352, 44);
+                f.Controls.Add(l);
+                CheckBox mem = new CheckBox();
+                mem.Text = "记住当前的选择";
+                mem.Location = new Point(16, 66); mem.Size = new Size(200, 22);
+                f.Controls.Add(mem);
+                Button yes = new Button();
+                yes.Text = "是"; yes.Size = new Size(110, 32); yes.Location = new Point(40, 104);
+                Button min = new Button();
+                min.Text = "最小化到托盘"; min.Size = new Size(140, 32); min.Location = new Point(190, 104);
+                yes.Click += delegate { if (mem.Checked) { G.CfgSet("CloseAction", "exit"); } choice = "exit"; f.Close(); };
+                min.Click += delegate { if (mem.Checked) { G.CfgSet("CloseAction", "min"); } choice = "min"; f.Close(); };
+                FormClosed += (s, ev) => { if (choice == null) choice = null; };
+                f.Controls.Add(yes); f.Controls.Add(min);
+                f.ShowDialog(this);
+            }
+            return choice;
         }
 
         // ================= 状态行 =================

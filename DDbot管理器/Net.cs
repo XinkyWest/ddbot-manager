@@ -32,7 +32,10 @@ namespace DDBOTManager
             Action<string> rep = delegate(string m) { if (log != null) log(m); };
             // 多个下载并发时日志会交织，进度行必须带组件标签才能区分是谁的进度（用户实测反馈）
             string tag = string.IsNullOrEmpty(label) ? "" : "[" + label + "] ";
+            // 🔴 教程期间看不到主页日志 → 注册结构化进度供 UI 进度面板消费（用户需求：可见进度条）
+            string dlTag = string.IsNullOrEmpty(label) ? "下载" : label;
             Interlocked.Increment(ref G.DlActive);
+            G.DlRegister(dlTag);
             string part = dest + ".part";
             try
             {
@@ -56,7 +59,7 @@ namespace DDBOTManager
                     {
                         long total = resp.ContentLength;
                         byte[] buf = new byte[262144];
-                        long read = 0; long lastRep = 0;
+                        long read = 0; long lastRep = 0; long lastBytes = 0; long lastMs = 0;
                         var sw = System.Diagnostics.Stopwatch.StartNew();
                         int n;
                         while ((n = rs.Read(buf, 0, buf.Length)) > 0)
@@ -64,16 +67,38 @@ namespace DDBOTManager
                             if (G.DlCancel) throw new DownloadCancelledException();
                             fs.Write(buf, 0, n);
                             read += n;
-                            if (sw.ElapsedMilliseconds - lastRep >= 1500)
+                            if (sw.ElapsedMilliseconds - lastRep >= 500)
                             {
                                 lastRep = sw.ElapsedMilliseconds;
+                                // 进度面板更新（带速度与剩余时间）
+                                long dtd = lastMs == 0 ? 0 : sw.ElapsedMilliseconds - lastMs;
+                                double spd = dtd > 0 ? (read - lastBytes) / 1048576.0 / (dtd / 1000.0) : 0;
+                                int eta = (spd > 0.01 && total > read) ? (int)((total - read) / 1048576.0 / spd) : -1;
+                                G.DlProgress(dlTag, read, total, spd, eta);
                                 if (total > 0)
                                     rep(string.Format("{0}进度 {1}% ({2}/{3} MB)", tag, (int)(read * 100 / total), Math.Round(read / 1048576.0, 1), Math.Round(total / 1048576.0, 1)));
                                 else
                                     rep(string.Format("{0}已下载 {1} MB...", tag, Math.Round(read / 1048576.0, 1)));
+                                lastBytes = read; lastMs = sw.ElapsedMilliseconds;
                             }
                         }
+                        G.DlProgress(dlTag, read, total > 0 ? total : read, 0, 0);
                         if (total >= 0 && read != total) throw new IOException("下载内容不完整，已删除半截文件");
+                        // 🔴 空响应守卫（用户实测：gh-proxy.net 返回 200 → 553 字节 HTML 质询页被
+                        // 存成 zip → 安装报"找不到中央目录结尾记录"）。旧校验依赖 Content-Length，
+                        // 镜像不给长度时 0 字节也算成功 → 这里按内容兜底并换下一源
+                        if (read == 0) throw new IOException("下载内容为空（0 字节）——下载源返回异常，将换下一源重试");
+                        if (dest.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 🔴 FileShare.ReadWrite：此刻写入流 fs 还开着（在本 using 块内），
+                            // File.OpenRead 的默认共享(Read)与现存写句柄冲突 → 直接 IOException
+                            using (FileStream zchk = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                            {
+                                int b1 = zchk.ReadByte(), b2 = zchk.ReadByte();
+                                if (b1 != 'P' || b2 != 'K')
+                                    throw new IOException("下载内容不是有效的 zip 压缩包（源返回了错误数据），将换下一源重试");
+                            }
+                        }
                     }
                     if (G.DlCancel) throw new DownloadCancelledException();
                     if (File.Exists(dest)) File.Replace(part, dest, null);
@@ -89,6 +114,7 @@ namespace DDBOTManager
             finally
             {
                 Interlocked.Decrement(ref G.DlActive);
+                G.DlUnregister(dlTag);
                 // 取消属于整个安装任务，不能在一次镜像尝试结束时复位。
             }
         }
@@ -267,10 +293,41 @@ namespace DDBOTManager
         /// 清除走 ConfigForm.SetTokenAndSave（ini + UI 输入框同步，幂等）；
         /// 登录触发投递 UI 线程（Device Flow 的弹窗/开浏览器必须在 UI 线程），
         /// 已有 Client ID 才自动发起（没有则日志引导），DevFlow 进行中不重复发起。
+        // 重试验证探针（可注入供回归测试；null = 默认直连 rate_limit）
+        internal static Func<string, int> RateLimitProbe = null;
+        private static int DefaultRateLimitProbe(string tok)
+        {
+            int code;
+            Dictionary<string, string> hdr = new Dictionary<string, string>();
+            hdr["User-Agent"] = "DDBOT-Manager";
+            hdr["Authorization"] = "Bearer " + tok;
+            HttpGet("https://api.github.com/rate_limit", hdr, 8000, out code);
+            return code;
+        }
+
         public static void AutoClearInvalidToken()
         {
+            // 🔴 防误杀：401 也可能来自网络中间设备/代理干扰——先重试验证一次：
+            // 200=保留（偶发 401）/ 401=确认失效清除 / 网络失败=保留（下次再验）
+            string tok = G.CfgGet("GithubToken").Trim();
+            if (tok.Length > 0)
+            {
+                int code = RateLimitProbe != null ? RateLimitProbe(tok) : DefaultRateLimitProbe(tok);
+                if (code >= 200 && code < 300)
+                {
+                    G.Log("Token 重试验证通过（首次 401 疑似网络/代理干扰）——已保留 Token 不清除");
+                    TokenInvalidWarned = false;
+                    return;
+                }
+                if (code != 401)
+                {
+                    G.Log("Token 重试验证网络异常(HTTP " + code + ")——无法确认失效，已保留 Token（下次访问再验）");
+                    return;
+                }
+                G.Log("Token 重试验证仍为 401，确认已失效（" + (tok.Length > 12 ? tok.Substring(0, 12) + "…" : tok) + "）");
+            }
             ConfigForm.SetTokenAndSave("");
-            G.Log("失效 Token 已自动清除（ini + 输入框）");
+            G.Log("失效 Token 已自动清除（ini + 输入框）——请点『登录获取』重新授权");
             G.Ui(delegate
             {
                 string cid = Util.GetGithubClientId();
@@ -332,6 +389,29 @@ namespace DDBOTManager
         }
 
         // ================= 镜像测速（后台线程执行，结果投递 UI） =================
+        // 同步并发测速（下载线程用：镜像选「自动」时下载前实测一遍取最快源，用户定版 2026-10-12）。
+        // 并发探测把总耗时压到单点超时上限（~6s）；返回 镜像->延迟ms（失败=-1）。
+        public static Dictionary<string, int> MirrorSpeedTestSync(List<string> targets)
+        {
+            var res = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+            string probe = "https://github.com/cnxysoft/DDBOT-WSa/releases/download/fix_A041/DDBOT-WSa-fix_A041-windows-amd64.zip.md5";
+            System.Threading.Tasks.Parallel.ForEach(targets, delegate (string m)
+            {
+                string url = string.IsNullOrEmpty(m) ? probe : m.TrimEnd('/') + "/" + probe;
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    int code;
+                    string body = HttpGet(url, null, 6000, out code);
+                    // 🔴 HttpGet 从不抛异常——必须按状态码判定成功（与 MirrorSpeedTest 同口径）
+                    if (code >= 200 && code < 300 && !string.IsNullOrEmpty(body)) res[m] = (int)sw.Elapsed.TotalMilliseconds;
+                    else res[m] = -1;
+                }
+                catch { res[m] = -1; }
+            });
+            return new Dictionary<string, int>(res);
+        }
+
         public static void MirrorSpeedTest(List<string> targets, bool pick)
         {
             Task.Run(delegate

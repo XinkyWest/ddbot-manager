@@ -9,7 +9,7 @@ if (Test-Path -LiteralPath $output) { throw 'OutputDirectory must be a new direc
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path -LiteralPath $csc)) { throw 'The Windows .NET Framework C# compiler was not found.' }
-$names = @('Util.cs', 'Net.cs', 'Versions.cs', 'Main.cs', 'ConfigForm.cs', 'BotConfig.cs', 'SubsPage.cs', 'Templates.cs')
+$names = @('Util.cs', 'Net.cs', 'Versions.cs', 'Main.cs', 'ConfigForm.cs', 'BotConfig.cs', 'SubsPage.cs', 'Templates.cs', 'Onboarding.cs')
 $files = @($names | ForEach-Object { Join-Path $source $_ })
 $tests = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName })
 $exe = Join-Path $output 'RegressionTests.exe'

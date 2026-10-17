@@ -25,7 +25,7 @@ namespace DDBOTManager
         private Timer poll;
         private string qrPath;
         private int stableCount = 0;
-        private long lastSize = -1;
+        private string lastHash = null;   // 二维码内容指纹（FNV-1a，相同大小的新码也能检出）
         private DateTime lastChange;
         public bool Scanned = false;
         public event Action ClosedByScan;
@@ -82,17 +82,19 @@ namespace DDBOTManager
             {
                 if (!File.Exists(qrPath))
                 {
-                    // 文件消失 = 扫码成功（程序登录后清理）或已过期
-                    if (stableCount > 0 || Scanned) Success();
-                    else statusLbl.Text = "二维码已被清理（可能已登录成功）";
+                    // 🔴 文件消失 ≠ 登录成功（计划③验收：删码不误成功）——外部清理/进程异常退出
+                    // 也会删码。只提示状态，用户自行判断；Success 仅由登录证据触发
+                    if (stableCount > 0 || Scanned) statusLbl.Text = "二维码已消失（如已扫码登录，请以管理器状态为准）";
+                    else statusLbl.Text = "等待二维码生成…";
                     return;
                 }
                 FileInfo fi = new FileInfo(qrPath);
                 if (fi.Length == 0) { statusLbl.Text = "等待二维码生成…"; return; }
-                // 文件内容不变持续 3 秒 = 稳定（扫码后内容不再变化）
-                if (fi.Length != lastSize)
+                // 🔴 按内容指纹刷新（计划③）：相同大小的新二维码也能检出变化（旧逻辑只比文件大小）
+                string h = FnvHash(qrPath);
+                if (h != lastHash)
                 {
-                    lastSize = fi.Length;
+                    lastHash = h;
                     lastChange = DateTime.Now;
                     stableCount = 0;
                     LoadImage();
@@ -101,7 +103,7 @@ namespace DDBOTManager
                 {
                     stableCount++;
                     int sec = (int)(DateTime.Now - lastChange).TotalSeconds;
-                    statusLbl.Text = "等待扫码" + new string(' ', 0) + "（二维码已就绪 " + sec + "s）";
+                    statusLbl.Text = "等待扫码（二维码已就绪 " + sec + "s）";
                 }
                 if (stableCount >= 3 && !Scanned) statusLbl.Text = "二维码已就绪，请扫码";
             }
@@ -140,7 +142,20 @@ namespace DDBOTManager
         }
 
         /// 外部主动关闭（如日志检测到登录成功）
-        public void NotifySuccess() { if (InvokeRequired) { try { BeginInvoke((MethodInvoker)NotifySuccess); } catch { return; } } Success(); }
+        // 🔴 BeginInvoke 后必须 return（计划③）：旧代码异步投递后又同步执行一遍 Success（双触发）
+        public void NotifySuccess() { if (InvokeRequired) { try { BeginInvoke((MethodInvoker)NotifySuccess); } catch { } return; } Success(); }
+
+        // FNV-1a 64 位内容指纹（零依赖；PNG 几 KB，1s 轮询可接受；读失败返回 null 下轮重试）
+        private static string FnvHash(string path)
+        {
+            try
+            {
+                ulong h = 14695981039346656037UL;
+                foreach (byte b in File.ReadAllBytes(path)) { h ^= b; h *= 1099511628211UL; }
+                return h.ToString("X16");
+            }
+            catch { return null; }
+        }
     }
 
     // ================= DDBOT application.yaml 读写 =================
@@ -224,14 +239,24 @@ namespace DDBOTManager
                     }
                     else { secEnd = i; break; }
                 }
-                if (secStart < 0)
+                    if (secStart < 0)
+                    {
+                        // 段落不存在 → 追加（官方 yaml 顶层段的子键统一 2 空格缩进）
+                        if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
+                        lines.Add(section + ":");
+                        lines.Add("  " + key + ": " + value);
+                        BackupYaml(p);
+                        File.WriteAllLines(p, lines, new UTF8Encoding(false));
+                        return true;
+                    }
+                // 段级缩进跟随段内现有子键（weibo/bilibili 等官方段是 2 空格；写死 4 空格会破坏 yaml 结构）
+                int secIndent = 2;
+                for (int i = secStart + 1; i < secEnd; i++)
                 {
-                    // 段落不存在 → 追加
-                    if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
-                    lines.Add(section + ":");
-                    lines.Add("    " + key + ": " + value);
-                    File.WriteAllLines(p, lines, new UTF8Encoding(false));
-                    return true;
+                    string raw = lines[i];
+                    if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
+                    int indent = raw.Length - raw.TrimStart().Length;
+                    if (indent > 0) { secIndent = indent; break; }
                 }
                 for (int i = secStart + 1; i < secEnd; i++)
                 {
@@ -239,16 +264,20 @@ namespace DDBOTManager
                     if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
                     int indent = raw.Length - raw.TrimStart().Length;
                     if (indent == 0) break;
+                    // 只匹配与段级缩进一致的键行——子段（如 weibo.sub）里的同名键不属于本段
+                    if (indent != secIndent) continue;
                     int ci = raw.IndexOf(':');
                     if (ci < 0) continue;
                     if (raw.Substring(0, ci).Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
                     {
-                        lines[i] = "    " + key + ": " + value;
+                        lines[i] = raw.Substring(0, indent) + key + ": " + value;
+                        BackupYaml(p);
                         File.WriteAllLines(p, lines, new UTF8Encoding(false));
                         return true;
                     }
                 }
-                lines.Insert(secEnd, "    " + key + ": " + value);
+                lines.Insert(secEnd, new string(' ', secIndent) + key + ": " + value);
+                BackupYaml(p);
                 File.WriteAllLines(p, lines, new UTF8Encoding(false));
                 return true;
             }
@@ -274,11 +303,18 @@ namespace DDBOTManager
                 List<string> lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
                 if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
                 lines.Add(section + ":");
-                foreach (string kv in kvLines) lines.Add("    " + kv);
+                foreach (string kv in kvLines) lines.Add("  " + kv);   // 官方 yaml 段级子键 2 空格缩进
+                BackupYaml(p);
                 File.WriteAllLines(p, lines, new UTF8Encoding(false));
                 return true;
             }
             catch (Exception ex) { G.Log("写 application.yaml 失败: " + ex.Message); return false; }
+        }
+
+        /// 修改 application.yaml 前备份到同目录 .mgrbak（单份覆盖；启动失败时可指引用户恢复）
+        private static void BackupYaml(string p)
+        {
+            try { File.Copy(p, p + ".mgrbak", true); } catch { }
         }
 
         /// 删除段落（停用订阅：移除该平台段落即可——DDBOT 以"存在段落即启用"判定）
@@ -308,6 +344,7 @@ namespace DDBOTManager
                     if (t.StartsWith("#")) delStart = i; else break;
                 }
                 lines.RemoveRange(delStart, end - delStart);
+                BackupYaml(p);
                 File.WriteAllLines(p, lines, new UTF8Encoding(false));
                 return true;
             }
@@ -382,6 +419,28 @@ namespace DDBOTManager
                         if (expectUrl != null && !url.Equals(expectUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) continue;
                         if (!string.IsNullOrEmpty(expectToken) && !tok.Equals(expectToken.Trim(), StringComparison.Ordinal)) continue;
                         return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        /// 文件里是否存在任意已启用的 WS 客户端（不比对 URL/Token）——
+        /// 自检日志用于区分"完全没配"与"有连接但都不是指向 DDBOT 的"（如 astrobot 等）；
+        /// 状态灯判定不用它（用户定版：其他程序的连接与本管理器无关）
+        public static bool HasAnyEnabledWsClient()
+        {
+            foreach (string f in OneBotFiles())
+            {
+                try
+                {
+                    Dictionary<string, object> d = JsonRead(f);
+                    Dictionary<string, object> net = AsObj(d, "network");
+                    foreach (object o in AsArr(net, "websocketClients"))
+                    {
+                        Dictionary<string, object> c = AsObj(o);
+                        if (c != null && AsBool(c, "enable")) return true;
                     }
                 }
                 catch { }
@@ -562,7 +621,7 @@ namespace DDBOTManager
             string url = ub.Uri.AbsoluteUri;
             try
             {
-                Util.StartViaCmd("/c start \"\" \"%DDS_URL%\"", null,
+                Util.StartViaCmd("start \"\" \"%DDS_URL%\"", null,
                     new System.Collections.Hashtable { { "DDS_URL", url } });
                 G.Log("已打开 NapCat WebUI（token 已自动携带，免登录）"); return true;
             }

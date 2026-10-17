@@ -16,6 +16,9 @@ namespace DDBOTManagerTests
         [STAThread]
         private static int Main(string[] args)
         {
+            // 🔴 禁止真实启动：探针伪造的假 exe（随机字节）若被"回滚后启动"逻辑拉起，
+            // Windows 会弹「不支持的 16 位应用程序」（2026-10-17 用户实测双弹窗）
+            G.SuppressProcessLaunch = true;
             if (args.Length != 1 || Directory.Exists(args[0])) return 2;
             string root = Path.GetFullPath(args[0]);
             Directory.CreateDirectory(root);

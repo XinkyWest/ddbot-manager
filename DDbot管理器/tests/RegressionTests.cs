@@ -21,6 +21,8 @@ namespace DDBOTManagerTests
         [STAThread]
         private static int Main(string[] args)
         {
+            // 🔴 探针模式：跳过 PE 自检与真实启动（测试假包/假 exe 本非有效 PE——2026-10-17）
+            DDBOTManager.G.SuppressProcessLaunch = true;
             if (args.Length != 2) { Console.Error.WriteLine("Usage: RegressionTests.exe <new-sandbox-directory> <results.json>"); return 2; }
             root = Path.GetFullPath(args[0]);
             if (Directory.Exists(root) || File.Exists(root)) { Console.Error.WriteLine("Sandbox must not already exist."); return 2; }
@@ -54,6 +56,7 @@ namespace DDBOTManagerTests
                 Run("AUTO-TPL-001", "内嵌模板无凭据并保留冷却守卫", TemplatesCheck);
                 Run("AUTO-IO-001", "缓存独占打开检测", FileUsable);
                 Run("AUTO-IO-002", "邮件Base64每行不超过76字符", Base64Lines);
+                Run("AUTO-START-001", "StartViaCmd 链路无双 /c 且退出码可达", ViaCmdChain);
                 RunExtended();
             }
             finally
@@ -359,6 +362,14 @@ namespace DDBOTManagerTests
             string[] lines = Util.FoldBase64(original).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             Assert(lines.All(l => l.Length <= 76), "邮件Base64行超76字符");
             Assert(Encoding.UTF8.GetString(Convert.FromBase64String(string.Join("", lines))) == original, "折行破坏正文内容");
+        }
+
+        // bug104 守卫：StartViaCmd 内部拼 "cmd /c"，调用点再传 "/c ..." 会成 "cmd /c /c exit"
+        // → cmd 报「'/c' 不是命令」退出码非 7（当时 DDBOT/NapCat 启动全静默失效的根因）。
+        private static void ViaCmdChain()
+        {
+            int code = Util.StartViaCmdReturn("exit /b 7", null, null);
+            Assert(code == 7, "cmd /c 链路断了：exit /b 7 返回 " + code + "（预期 7；若非 7 说明 StartViaCmd 拼出了双 /c）");
         }
     }
 }

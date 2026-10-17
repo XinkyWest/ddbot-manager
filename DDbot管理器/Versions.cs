@@ -695,7 +695,11 @@ namespace DDBOTManager
             if (!G.BeginInstallJob("DDBOT")) return;
             string tag = sel.Tag;
             string ddbotExe = G.DDBotExe;
-            Task.Run(delegate { DDInstallThread(tag, zipUrl, md5Url, wantVariant, mirror, dlDir, dir, ddbotExe, false, fresh); });
+            Task.Run(delegate {
+                ConfigForm.EnsureAutoMirrorPicked();   // 「自动」镜像：确认后才实测选源并写回选择（不卡 UI，后续安装不重复检测）
+                mirror = ConfigForm.ResolveMirror();
+                DDInstallThread(tag, zipUrl, md5Url, wantVariant, mirror, dlDir, dir, ddbotExe, false, fresh);
+            });
         }
 
         // ================= Twitter/FFmpeg 依赖检查（用户定版 2026-10-09） =================
@@ -799,6 +803,21 @@ namespace DDBOTManager
             foreach (string p in sorted) { if (cands.Count >= (proxyOn ? 5 : 4)) break; cands.Add(p); }
             if (!proxyOn) cands.Add("");   // 直连兜底
             return cands;
+        }
+
+        /// 解压缓存 zip；失败即删坏缓存并给中文指引（用户实测：镜像 200 返回 553 字节 HTML
+        /// 质询页被存成 zip → "找不到中央目录结尾记录" → 坏文件留在 DDMdownload 反复炸）。
+        /// FastDownload 的 PK 魔数守卫拦截**新下载**；这里兜底**已落盘的坏缓存**（含历史遗留）。
+        private static void ExtractZipCached(string zip, string xdir)
+        {
+            try { Util.ExtractZip(zip, xdir, null); }
+            catch (Exception ex)
+            {
+                try { File.Delete(zip); } catch { }
+                G.Log("  压缩包校验失败（" + Util.L10N(ex.Message) + "），已自动删除损坏的缓存文件");
+                G.Log("  请再点一次安装重新下载（若再次失败，建议到 设置→版本更新 换一个 GitHub 镜像）");
+                throw new Exception("下载缓存损坏（已清除，请重试安装）");
+            }
         }
 
         private static void DownloadResilient(string rawUrl, string dest, string ua,
@@ -933,6 +952,7 @@ namespace DDBOTManager
                     {
                         G.Log(string.Format("安装 DDBOT {0}：{1}", tag, cacheIssue));
                         G.Log("  可点『清除已下载内容』删除半成品后重装，或等待当前操作/杀毒扫描结束再试");
+                        G.MarkInstallResult("DDBOT", "缓存的 zip 被占用（" + cacheIssue + "）");
                         return;
                     }
                     G.Log(string.Format("安装 DDBOT {0}：已缓存 {1} MB 的 zip（DDMdownload），跳过下载", tag, Math.Round(new FileInfo(zip).Length / 1048576.0, 1)));
@@ -960,6 +980,7 @@ namespace DDBOTManager
                         if (expected != actual)
                         {
                             G.Log("  MD5 校验失败（预期 " + expected + " / 实际 " + actual + "），已中止，本地文件未改动");
+                            G.MarkInstallResult("DDBOT", "MD5 校验失败（预期 " + expected + " / 实际 " + actual + "）");
                             return;
                         }
                         G.Log("  MD5 校验通过");
@@ -967,11 +988,14 @@ namespace DDBOTManager
                     catch (Exception ex) { G.Log("  MD5 文件下载失败，跳过校验继续（" + Util.L10N(ex.Message) + "）"); }
                 }
                 string xdir = Path.Combine(temp, "x");
-                Util.ExtractZip(zip, xdir, null);
+                ExtractZipCached(zip, xdir);
                 var cands = Directory.GetFiles(xdir, "*.exe", SearchOption.AllDirectories);
                 string pickNote;
                 FileInfo newExe = new FileInfo(SelectDDBotPackageExe(cands, variant, out pickNote));
                 if (!string.IsNullOrEmpty(pickNote)) G.Log(pickNote);
+                // 🔴 安装期 PE 自检：坏包在安装阶段就拦下（探针模式跳过——假 exe 本非有效 PE）
+                if (!G.SuppressProcessLaunch && !Util.IsValidWin64Exe(newExe.FullName))
+                    throw new Exception("包内程序 " + newExe.Name + " 不是有效的 64 位 Windows 程序——安装包可能损坏或不是 DDBOT 官方包，已中止（坏缓存已清除，请重试或换下载源）");
                 G.Log("  将安装：" + newExe.Name + "（" + Math.Round(newExe.Length / 1048576.0, 1) + " MB，" + variant.ToUpper() + " 变体）");
                 if (G.DlCancel) throw new DownloadCancelledException();
 
@@ -984,6 +1008,7 @@ namespace DDBOTManager
                 {
                     G.Log("  备份文件夹不可用：" + bkGuide);
                     G.Log("  新程序未复制；旧程序仍在组件目录（" + ddbotDir + "），请处理好备份问题后重试");
+                    G.MarkInstallResult("DDBOT", "备份文件夹不可用（" + bkGuide + "）");
                     return;
                 }
                 int keep = 3; int.TryParse(G.CfgGet("DDBotBackupKeep"), out keep); if (keep < 1) keep = 3;
@@ -1014,7 +1039,7 @@ namespace DDBOTManager
                     G.Log("全新安装 DDBOT " + tag + " 完成（application.yaml / template 将由 DDBOT 首次运行时生成）");
                     try
                     {
-                        Util.StartProcess(Path.Combine(ddbotDir, newExe.Name), ddbotDir);
+                        Util.StartProcess(Path.Combine(ddbotDir, newExe.Name), ddbotDir, Util.GetDDBotWindowTitle());
                         Thread.Sleep(3000);
                         var r = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(newExe.Name));
                         if (r.Length > 0) G.Log("  已启动 DDBOT (PID " + r[0].Id + ")，此后由保活接管");
@@ -1042,11 +1067,13 @@ namespace DDBOTManager
             catch (DownloadCancelledException)
             {
                 G.Log("安装 DDBOT 已取消（本地文件未改动，半截下载已清除）");
+                G.MarkInstallResult("DDBOT", "下载已取消");
             }
             catch (Exception ex)
             {
                 G.Log("安装 DDBOT 失败: " + Util.L10N(ex.Message));
                 G.Log("  旧程序已移入备份文件夹 " + Util.GetBackupDir("DDBOT") + "，可点『回滚 DDBOT』恢复");
+                G.MarkInstallResult("DDBOT", Util.L10N(ex.Message));
             }
             finally
             {
@@ -1160,11 +1187,18 @@ public static void StartDDBotRollback()
                     G.DDBotHold = false;
                     try
                     {
-                        Util.StartProcess(dest, targetDir);
-                        Thread.Sleep(3000);
-                        var r = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(dest));
-                        if (r.Length > 0) G.Log("  DDBOT 已启动 (PID " + r[0].Id + ")，此后由保活接管");
-                        else G.Log("  启动未确认，可手动点『重启 DDBOT』");
+                        // 🔴 启动前 PE 自检：备份还原出的文件若不是有效 64 位程序（坏备份/测试残留），
+                        // 绝不拉起——否则 Windows 弹"不支持的 16 位应用程序"
+                        if (!Util.IsValidWin64Exe(dest))
+                            G.Log("  回滚目标 " + Path.GetFileName(dest) + " 不是有效的 64 位程序，跳过自动启动（请手动检查）");
+                        else
+                        {
+                            Util.StartProcess(dest, targetDir, Util.GetDDBotWindowTitle());
+                            Thread.Sleep(3000);
+                            var r = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(dest));
+                            if (r.Length > 0) G.Log("  DDBOT 已启动 (PID " + r[0].Id + ")，此后由保活接管");
+                            else G.Log("  启动未确认，可手动点『重启 DDBOT』");
+                        }
                     }
                     catch (Exception ex) { G.Log("  启动失败: " + Util.L10N(ex.Message) + "，可手动点『重启 DDBOT』"); }
                 }
@@ -1207,7 +1241,11 @@ public static void StartDDBotRollback()
             if (!G.BeginInstallJob("NapCat")) return;
             G.NapCatMuteUntil = DateTime.Now.AddSeconds(180);
             string tag = sel.Tag, zipUrl = sel.ZipUrl; string[] pans = sel.PanUrls;
-            Task.Run(delegate { NapInstallThread(tag, zipUrl, mirror, dlDir, dir, false, fresh, pans); });
+            Task.Run(delegate {
+                ConfigForm.EnsureAutoMirrorPicked();
+                mirror = ConfigForm.ResolveMirror();
+                NapInstallThread(tag, zipUrl, mirror, dlDir, dir, false, fresh, pans);
+            });
         }
 
         private static void NapInstallThread(string tag, string zipUrl, string mirror, string dlDir, string napcatDir, bool wasEmpty, bool fresh, string[] panUrls)
@@ -1215,8 +1253,8 @@ public static void StartDDBotRollback()
             string prevNapVer = G.CfgGet("NapCatVersion");   // 被替换的当前版本——回滚提示用
             try
             {
-                if (string.IsNullOrEmpty(zipUrl)) { G.Log("安装 NapCat：无下载地址，请先『检查更新』"); return; }
-                if (string.IsNullOrEmpty(napcatDir) || !Directory.Exists(napcatDir)) { G.Log("安装 NapCat：目录无效"); return; }
+                if (string.IsNullOrEmpty(zipUrl)) { G.Log("安装 NapCat：无下载地址，请先『检查更新』"); G.MarkInstallResult("NapCat", "无下载地址（请先检查更新）"); return; }
+                if (string.IsNullOrEmpty(napcatDir) || !Directory.Exists(napcatDir)) { G.Log("安装 NapCat：目录无效"); G.MarkInstallResult("NapCat", "安装目录无效"); return; }
                 string temp = Path.Combine(Path.GetTempPath(), "napcat-update-" + Guid.NewGuid().ToString("N").Substring(0, 8));
                 // 备份统一放 <主目录>\DDMbackup\NapCat\（用户定版 2026-10-10），组件目录旁不再留 .bak
                 string bakRoot = Util.GetBackupDir("NapCat");
@@ -1224,6 +1262,7 @@ public static void StartDDBotRollback()
                 if (!Util.ValidateBackupDir("NapCat", napcatDir, out napBkGuide))
                 {
                     G.Log("  备份文件夹不可用：" + napBkGuide);
+                    G.MarkInstallResult("NapCat", "备份文件夹不可用");
                     G.Log("  新程序未复制；旧 NapCat 仍在组件目录（" + napcatDir + "），请处理好备份问题后重试");
                     return;
                 }
@@ -1247,6 +1286,7 @@ public static void StartDDBotRollback()
                         {
                             G.Log(string.Format("安装 NapCat {0}：{1}", tag, napCacheIssue));
                             G.Log("  可点『清除已下载内容』删除半成品后重装，或等待当前操作/杀毒扫描结束再试");
+                            G.MarkInstallResult("NapCat", "缓存的 zip 被占用（" + napCacheIssue + "）");
                             return;
                         }
                         G.Log(string.Format("安装 NapCat {0}：已缓存 {1} MB 的 zip（DDMdownload），跳过下载", tag, Math.Round(new FileInfo(zip).Length / 1048576.0, 1)));
@@ -1258,8 +1298,15 @@ public static void StartDDBotRollback()
                         G.Log(string.Format("  下载完成 {0} MB（已保留在 DDMdownload）", Math.Round(new FileInfo(zip).Length / 1048576.0, 1)));
                     }
                     string xdir = Path.Combine(temp, "x");
-                    Util.ExtractZip(zip, xdir, null);
+                    ExtractZipCached(zip, xdir);
                     if (G.DlCancel) throw new DownloadCancelledException();
+                    // 🔴 安装期 PE 自检：NapCat 包主程序必须是有效 64 位 Windows 程序（探针模式跳过）
+                    if (!G.SuppressProcessLaunch)
+                    {
+                        string napBoot = Directory.GetFiles(xdir, "NapCatWinBootMain.exe", SearchOption.AllDirectories).FirstOrDefault();
+                        if (napBoot == null || !Util.IsValidWin64Exe(napBoot))
+                            throw new Exception("NapCat 包内未找到有效的 64 位主程序（NapCatWinBootMain.exe）——安装包可能损坏或不是官方包，已中止（坏缓存已清除，请重试或换下载源）");
+                    }
                     G.NapCatMuteUntil = DateTime.Now.AddSeconds(180);
                     Net.StopOfflineWS();
                     G.Log("  关闭 NapCat...");
@@ -1279,6 +1326,7 @@ public static void StartDDBotRollback()
                         {
                             G.Log("  备份失败（robocopy 退出码 " + rc + "），已中止，本地未改动");
                             G.Log("  若 NapCat 在 Program Files 下，请以管理员身份运行管理器后再试");
+                            G.MarkInstallResult("NapCat", "备份失败（robocopy 退出码 " + rc + "）");
                             return;
                         }
                         Util.AppendBackupRecord("NapCat", prevNapVer, Path.GetFileName(bak));
@@ -1307,7 +1355,7 @@ public static void StartDDBotRollback()
                     }
                     if (bat != null)
                     {
-                        Util.StartBat(bat, "", napcatDir);
+                        Util.StartBat(bat, "", napcatDir, Util.GetNapCatWindowTitle());
                         G.Log("安装 NapCat " + tag + " 完成，已重新拉起（如需扫码请在窗口扫码）");
                     }
                     else G.Log("安装 NapCat " + tag + " 完成（未找到启动脚本，请手动启动）");
@@ -1323,11 +1371,13 @@ public static void StartDDBotRollback()
             catch (DownloadCancelledException)
             {
                 G.Log("安装 NapCat 已取消（本地文件未改动，半截下载已清除）");
+                G.MarkInstallResult("NapCat", "下载已取消");
             }
             catch (Exception ex)
             {
                 G.Log("安装 NapCat 失败: " + Util.L10N(ex.Message));
                 G.Log("  旧版本完整备份在 备份文件夹\\NapCat，可点『回滚 NapCat』恢复");
+                G.MarkInstallResult("NapCat", Util.L10N(ex.Message));
                 if (panUrls != null && panUrls.Length > 0)
                 {
                     G.Log("  GitHub 渠道失败，打开 NapCat 官方微云网盘页（手动下载 Shell.zip 后放入安装目录）：");
@@ -1430,7 +1480,7 @@ public static void StartDDBotRollback()
                     }
                     if (bat != null)
                     {
-                        Util.StartBat(bat, "", napcatDir);
+                        Util.StartBat(bat, "", napcatDir, Util.GetNapCatWindowTitle());
                         G.Log("已重新拉起 NapCat（" + Path.GetFileName(bat) + "）");
                     }
                     else G.Log("未找到启动脚本，请手动启动 NapCat");
@@ -1475,12 +1525,14 @@ public static void StartDDBotRollback()
             if (sel.Urls == null || sel.Urls.Count == 0) { MessageBox.Show("该条目没有可用的下载地址。", "无法安装"); return; }
             if (MessageBox.Show("确定安装 QQ " + sel.Ver + "？\n\n将下载官方安装包（约 300MB，存于 主目录\\DDMdownload）并启动安装向导。",
                 "安装确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            string mirror = ConfigForm.ResolveMirror();
-            if (mirror == null) return;
             string ver = sel.Ver;
             List<QQChannel> urls = sel.Urls.ToList();
             if (!G.BeginInstallJob("QQ")) return;
-            Task.Run(delegate { QQInstallThread(ver, urls, mirror, dlDir); });
+            Task.Run(delegate {
+                ConfigForm.EnsureAutoMirrorPicked();
+                string mirror = ConfigForm.ResolveMirror();
+                QQInstallThread(ver, urls, mirror, dlDir);
+            });
         }
 
         private static void QQInstallThread(string ver, List<QQChannel> qqUrls, string mirror, string dlDir)

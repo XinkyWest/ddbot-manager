@@ -19,8 +19,14 @@ namespace DDBOTManager
 
         internal TabControl tabs;
         private Dictionary<string, TextBox> fields = new Dictionary<string, TextBox>();
+        internal Dictionary<string, Control> ctrls = new Dictionary<string, Control>();   // 教程遮罩挖洞用的目标控件（按钮/下拉）
+        private BubbleTip overlayTip = null;
+        private Control[] overlayHoles = null;
+        private string lastBubbleTip = "";
         private TextBox upHomeDir;
         private ComboBox mirrorCombo;
+        private DlPanel dlPanel;                        // 下载进度面板（教程可见进度，并发任务翻页）
+        private Timer dlTimer;
         private TextBox verLabel;
         private ComboBox ddVerCombo, napVerCombo, qqCombo;
         private CheckBox qqIgnoreChk;
@@ -85,6 +91,7 @@ namespace DDBOTManager
                 new string[]{"DDScrUrls", "DD_Screen URLS", null}
             });
             Button bDetect = PageButton(tp1, 10, y1 + 6, 150, 30, "重新检测路径");
+            ctrls["DetectBtn"] = bDetect;
             bDetect.Click += delegate { Util.ResolveAllPaths(); FillFields(); };
             Label tip1 = PageLabel(tp1, 326, y1 + 6, 274, 34, "检测顺序：进程 → 目录 → 手动填写\n找不到先启动程序再点重新检测");
             string[] scNames = { "DDBOT", "NapCat", "DD_Screen" };
@@ -147,6 +154,7 @@ namespace DDBOTManager
             tokBtn.Location = new Point(tokTb.Right + 6, tokTb.Top - 1);
             tokBtn.Size = new Size(68, 24);
             tokBtn.Text = "登录获取";
+            ctrls["TokenLoginBtn"] = tokBtn;
             tokBtn.Font = new Font("Microsoft Sans Serif", 8);
             tokBtn.Click += delegate { OnTokenLoginClick(); };
             tp4.Controls.Add(tokBtn);
@@ -198,8 +206,9 @@ namespace DDBOTManager
             y4 += 27;
 
             // 检查更新行
-            Button bChk = PageButton(tp4, 10, y4, 150, 28, "检查更新");
-            bChk.Click += delegate { Versions.StartUpdateCheck(); };
+                Button bChk = PageButton(tp4, 10, y4, 150, 28, "检查更新");
+                ctrls["CheckUpdateBtn"] = bChk;
+                bChk.Click += delegate { Onboarding.NotifyCheckClicked(); Versions.StartUpdateCheck(); };
             Label chkTip = PageLabel(tp4, 168, y4 + 4, 438, 22, "刷新最新版本提示，并填充下方三个版本下拉（可在下拉中输入模糊检索）");
             chkTip.Font = new Font("Microsoft Sans Serif", 8);
             y4 += 34;
@@ -221,6 +230,7 @@ namespace DDBOTManager
             // 三个版本下拉（OwnerDraw 右侧日期 + 输入模糊检索）
             PageLabel(tp4, 10, y4, 145, 22, "DDBOT 版本");
             ddVerCombo = NewVerCombo(tp4, y4, 224, "DDBotSel");
+            ctrls["DdVerCombo"] = ddVerCombo;
             // 变体复选框：条目不再带 CLI/CGO，装哪个变体由此决定（用户定版）
             ddVariantChk = new CheckBox();
             ddVariantChk.Location = new Point(385, y4 + 1); ddVariantChk.Size = new Size(150, 22);
@@ -233,11 +243,13 @@ namespace DDBOTManager
                 UpdateVariantChkText();
             };
             tp4.Controls.Add(ddVariantChk);
+            ctrls["DdVariantChk"] = ddVariantChk;
             ddCountNud = NewCountNud(tp4, 540, y4, "DDBOT 版本下拉显示条数（默认 5 = 稳定1 + 预览1 + CI 补余；最小 2）",
                 Math.Max(2, 1), G.CfgGet("DDBotShowCount"));
             y4 += 27;
             PageLabel(tp4, 10, y4, 145, 22, "NapCat 版本");
             napVerCombo = NewVerCombo(tp4, y4, 376, "NapCatSel");
+            ctrls["NapVerCombo"] = napVerCombo;
             napCountNud = NewCountNud(tp4, 540, y4, "NapCat 版本下拉显示条数（默认 5，按日期取最近）",
                 1, G.CfgGet("NapCatShowCount"));
             y4 += 27;
@@ -272,6 +284,8 @@ namespace DDBOTManager
                 Button ub = PageButton(tp4, 10 + i * 118, y4 + 6, 114, 30, upNames[i]);
                 ub.Font = new Font("Microsoft Sans Serif", 8);
                 ub.Click += upActs[i];
+                if (upNames[i] == "安装 DDBOT 更新") ctrls["InstallDDBotBtn"] = ub;
+                if (upNames[i] == "安装 NapCat 更新") ctrls["InstallNapCatBtn"] = ub;
             }
             // 清除下载缓存 + 打开备份文件夹（用户定版：备份统一放备份文件夹，要能一键找到）
             Button clrBtn = PageButton(tp4, 10, y4 + 42, 150, 26, "清除已下载内容");
@@ -283,6 +297,18 @@ namespace DDBOTManager
             Label tip4 = PageLabel(tp4, 306, y4 + 42, 300, 48,
                 "安装包/压缩包在 主目录\\DDMdownload（可清理）；\n被替换的旧程序在 主目录\\DDMbackup（回滚用，自动保留最近几份）。");
             tip4.Font = new Font("Microsoft Sans Serif", 8);
+
+            // ---- 下载进度面板（用户需求：教程里看不到主页日志；并发多任务翻页） ----
+            dlPanel = new DlPanel();
+            dlPanel.Location = new Point(20, y4 + 76);
+            dlPanel.Size = new Size(584, 60);
+            dlPanel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            tp4.Controls.Add(dlPanel);
+            dlPanel.BringToFront();
+            dlTimer = new Timer();
+            dlTimer.Interval = 500;
+            dlTimer.Tick += delegate { if (dlPanel != null && !dlPanel.IsDisposed) dlPanel.Refresh2(); };
+            dlTimer.Start();
 
             // ---- 底部：开机自启 + 保存 ----
             autoStartChk = new CheckBox();
@@ -312,12 +338,123 @@ namespace DDBOTManager
                 // 重开时回填版本快照（下拉恢复不丢，bug 36 前身）
                 if (Versions.DDList.Count > 0)
                     ApplyVerLists(MakeSnapshot(), Versions.DDBotSel != null ? Versions.DDBotSel.Label : "", Versions.NapCatSel != null ? Versions.NapCatSel.Label : "");
+                // 新手教程进行中：重开设置窗恢复当前步骤遮罩
+                Onboarding.Reapply();
             };
             Resize += delegate {
                 try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
+                // 🔴 Form.Resize 触发时 Anchor 子控件布局可能尚未完成——直接读坐标是旧值
+                //（用户实测：尾巴拉伸后错位、过一会才自己适应）。延迟一拍等布局落定再重算。
+                try { BeginInvoke(new Action(delegate {
+                    if (overlayTip != null && overlayTip.Visible) LayoutBubble();
+                    Onboarding.UpdateShroud();   // 分层遮罩同步（位置/大小/挖洞）
+                })); } catch { }
             };
+            LocationChanged += delegate { try { Onboarding.UpdateShroud(); } catch { } };   // 拖动标题栏时遮罩跟随
             Instance = this;
             FillFields();
+        }
+
+        // ================= 新手教程遮罩（半透明覆盖 + Region 挖洞露出目标控件） =================
+        internal void SelectTab(string title)
+        {
+            foreach (TabPage c in tabs.TabPages)
+                if (c.Text == title) { tabs.SelectedTab = c; break; }
+        }
+
+        internal bool DdComboReady() { return ddVerCombo != null && ddVerCombo.Items.Count > 0; }
+
+        internal void ShowOverlay(string holeKey, string tip) { ShowOverlay(new string[] { holeKey }, tip); }
+
+        internal void ShowOverlay(string[] holeKeys, string tip) { ShowOverlay(holeKeys, tip, false); }
+
+        // below=true：气泡放所有挖洞区域之下（尾巴朝上指 anchor）——目标上方被其他行占据时用
+        //（如第 4 步 NapCat 行上方就是 DDBOT 行，气泡盖过去会让用户觉得"没放在 napcat 的地方"）
+        internal void ShowOverlay(string[] holeKeys, string tip, bool below)
+        {
+            var holes = new List<Control>();
+            foreach (string k in holeKeys)
+                if (ctrls.ContainsKey(k) && ctrls[k] != null && !ctrls[k].IsDisposed) holes.Add(ctrls[k]);
+            if (holes.Count == 0) return;
+            overlayHoles = holes.ToArray();
+            bubbleBelow = below;
+            EnsureBubble();
+            lastBubbleTip = tip;
+            LayoutBubble();
+            overlayTip.Visible = true;
+            overlayTip.BringToFront();
+            // 🔴 分层遮罩立即同步 + 延迟一拍再同步（与 Beta 版同源修复）：首次 ShowOverlay 时
+            // 页面可能刚切换、布局未落定，洞按旧坐标开 → 盖住目标；延后一拍用稳定坐标重开洞。
+            Onboarding.UpdateShroud();
+            try { BeginInvoke(new Action(delegate { LayoutBubble(); Onboarding.UpdateShroud(); })); } catch { }
+        }
+
+        internal void HideOverlay()
+        {
+            overlayHoles = null;
+            if (overlayTip != null) overlayTip.Visible = false;
+            Onboarding.UpdateShroud();   // 立即收起遮罩（不再误盖页面）
+        }
+
+        private void EnsureBubble()
+        {
+            if (overlayTip != null && !overlayTip.IsDisposed) return;
+            overlayTip = new BubbleTip();
+            // 🔴 气泡跳步按钮（用户需求：测试时前进/后退跳过步骤）——事件由 Onboarding 订阅
+            overlayTip.PrevClicked += delegate { Onboarding.StepSkip(-1); };
+            overlayTip.NextClicked += delegate { Onboarding.StepSkip(1); };
+            overlayTip.Visible = false;
+            Controls.Add(overlayTip);
+        }
+
+        // 气泡定位：默认优先目标上方（尾巴朝下指向目标）；bubbleBelow=true 强制放所有洞之下
+        // （尾巴朝上指 anchor）。横向对准 anchor 中心并夹在窗内。窗口 Resize 时延迟重算。
+        private bool bubbleBelow = false;
+
+        private void LayoutBubble()
+        {
+            if (overlayTip == null || overlayHoles == null || overlayHoles.Length == 0) return;
+            Control anchor = overlayHoles[0];
+            if (anchor == null || anchor.IsDisposed) return;
+            Rectangle tRect = RectangleToClient(anchor.RectangleToScreen(anchor.ClientRectangle));
+            Size bs = BubbleTip.Measure(lastBubbleTip, 520);
+            int maxBottom = 0;
+            foreach (Control h in overlayHoles)
+                if (h != null && !h.IsDisposed)
+                {
+                    Rectangle hr = RectangleToClient(h.RectangleToScreen(h.ClientRectangle));
+                    if (hr.Bottom > maxBottom) maxBottom = hr.Bottom;
+                }
+            bool above;
+            int by;
+            if (bubbleBelow && maxBottom + bs.Height + 14 <= ClientSize.Height - 4)
+            {
+                above = false; by = maxBottom + 12;   // 所有洞之下，尾巴朝上
+            }
+            else
+            {
+                above = tRect.Top - bs.Height - 18 >= 4;
+                by = above ? tRect.Top - 16 - bs.Height : tRect.Bottom + 16;
+                if (!above && by + bs.Height > ClientSize.Height - 6) by = Math.Max(4, tRect.Top - 16 - bs.Height);
+            }
+            int bx = tRect.Left + tRect.Width / 2 - bs.Width / 2;
+            if (bx < 6) bx = 6;
+            if (bx + bs.Width > ClientSize.Width - 6) bx = Math.Max(6, ClientSize.Width - bs.Width - 6);
+            overlayTip.TailDown = above;
+            overlayTip.TargetClient = tRect;
+            overlayTip.Text = lastBubbleTip;
+            overlayTip.SetBounds(bx, by, bs.Width, bs.Height);
+            overlayTip.UpdateRegion();
+        }
+
+        // 教程点击拦截（IMessageFilter）用的判定：当前步骤的目标控件集合
+        internal Control[] CurrentHoles() { return overlayHoles; }
+        internal bool BubbleContains(Control c) { return overlayTip != null && (c == overlayTip || overlayTip.Contains(c)); }
+        internal Rectangle BubbleScreenRect()
+        {
+            return overlayTip != null && overlayTip.Visible
+                ? overlayTip.RectangleToScreen(overlayTip.ClientRectangle)
+                : Rectangle.Empty;
         }
 
         private TabPage NewPage(string title)
@@ -944,6 +1081,49 @@ namespace DDBOTManager
             return m;
         }
 
+        /// 「自动」镜像的实测选源（用户定版 2026-10-12）：**只在安装确认「是」之后**调用——
+        /// 并发实测全部预设（~6s），取最快源**直接写回镜像选择**（ini GithubMirror=源 +
+        /// 下拉显示同步），后续安装直接用、不重复检测。测试期间阻塞调用线程（安装流程内，
+        /// 此时尚未开始下载；调用方为后台线程或 UI 线程均可，UI 卡 ~6s 可接受？——否，
+        /// 🔴 必须在 Task.Run 内调用，见各安装入口）。
+        public static void EnsureAutoMirrorPicked()
+        {
+            if (G.CfgGet("GithubMirror") != "auto") return;   // 已选定具体源/直连：不重复检测
+            G.Log("镜像为「自动」：正在实测各镜像延迟（并发，最多约 6 秒）…");
+            var res = Net.MirrorSpeedTestSync(new List<string>(MirrorPresets));
+            foreach (var kv in res) MirrorLatency[kv.Key] = kv.Value;   // 下拉标注 + 兜底排序共用
+            string best = null; int bestMs = int.MaxValue;
+            foreach (var kv in res)
+                if (kv.Value >= 0 && kv.Value < bestMs) { bestMs = kv.Value; best = kv.Key; }
+            if (best == null)
+            {
+                G.Log("  各镜像测速全部失败，保持「自动」（下载时多源兜底仍会尝试各镜像）");
+                return;
+            }
+            // 写回镜像选择（用户认可：直接更换选择，避免后续安装重复检测/auto 语义冲突）
+            G.CfgSet("GithubMirror", best);
+            Util.SaveCfg();
+            BestMirror = best;
+            G.Log("  实测最快镜像：" + best + "（" + bestMs + "ms）——已写入镜像选择，本次及后续安装直接使用");
+            ConfigForm f = Instance;
+            if (f != null && !f.IsDisposed) f.SyncMirrorComboText();
+        }
+
+        // 下拉显示与 ini 同步（EnsureAutoMirrorPicked 从后台线程写回后刷新 UI）
+        internal void SyncMirrorComboText()
+        {
+            try
+            {
+                G.Ui(delegate
+                {
+                    string m = G.CfgGet("GithubMirror");
+                    foreach (object it in mirrorCombo.Items)
+                        if (it.ToString().TrimEnd('/') == m.TrimEnd('/')) { mirrorCombo.SelectedItem = it; break; }
+                });
+            }
+            catch { }
+        }
+
         // ================= GitHub 登录获取（Device Flow） =================
         private void OnTokenLoginClick()
         {
@@ -1077,6 +1257,266 @@ namespace DDBOTManager
                 G.Log("已打开备份文件夹 " + shown + "（DDBOT " + ddCount + " 份 / NapCat " + napCount + " 份）");
             }
             catch (Exception ex) { MessageBox.Show("打开失败: " + ex.Message + "\n\n路径：" + shown, "错误"); }
+        }
+    }
+
+    // ================= 教程气泡提示（白底圆角 + 指向目标的小尾巴，漫画对话框式） =================
+    // 经典 onboarding 设计：白底、蓝色描边、深灰文字、尾巴从气泡边指向目标控件；
+    // Region 按路径裁剪 → 圆角外与尾巴两侧透明。尾巴朝向由气泡相对目标的位置决定。
+    // ================= 下载进度面板（用户需求：可见进度条 + 并发任务翻页） =================
+    // 自绘：每页一个任务 = 一行「标签 + 进度条 + 百分比/已传/速度/剩余」；多任务左右翻页
+    // （点两侧箭头或按 [ ]）。无任务时画灰色提示行。数据源 = G.DlSnapshot（后台线程写入）。
+    public class DlPanel : Control
+    {
+        private long lastVer = -1;
+        private int page = 0;
+        private Font fTag = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+        private Font fTxt = new Font("Consolas", 8);
+        private readonly Color back = Color.FromArgb(47, 49, 54);
+        private readonly Color barBg = Color.FromArgb(30, 34, 44);
+        private readonly Color accent = Color.FromArgb(122, 119, 187);
+        private readonly Color fg = Color.FromArgb(201, 209, 217);
+        private readonly Color dim = Color.FromArgb(130, 140, 155);
+
+        public DlPanel()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = back;
+        }
+
+        public void Refresh2()
+        {
+            long ver;
+            G.DlItem[] items = G.DlSnapshot(out ver);
+            if (ver == lastVer) { Invalidate(); return; }
+            lastVer = ver;
+            if (page >= items.Length) page = Math.Max(0, items.Length - 1);
+            Invalidate();
+        }
+
+        private static string Size(long b) { return b >= 1048576 ? (b / 1048576.0).ToString("0.0") + " MB" : (b / 1024.0).ToString("0") + " KB"; }
+        private static string Eta(int s) { return s < 0 ? "" : (s >= 60 ? (s / 60) + " 分 " + (s % 60) + " 秒" : s + " 秒"); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            long ver;
+            int n = G.DlSnapshot(out ver).Length;
+            if (n <= 1) return;
+            if (e.X < 26) page = Math.Max(0, page - 1);
+            else if (e.X > Width - 26) page = Math.Min(n - 1, page + 1);
+            Invalidate();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            long ver;
+            int n = G.DlSnapshot(out ver).Length;
+            if (n > 1 && keyData == Keys.Left) { page = Math.Max(0, page - 1); Invalidate(); return true; }
+            if (n > 1 && keyData == Keys.Right) { page = Math.Min(n - 1, page + 1); Invalidate(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            long ver;
+            G.DlItem[] items = G.DlSnapshot(out ver);
+            if (items.Length == 0)
+            {
+                TextRenderer.DrawText(e.Graphics, "下载进度：暂无进行中的下载（安装/回滚时这里会显示实时进度）",
+                    fTxt, new Rectangle(10, 4, Width - 20, 22), dim,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                return;
+            }
+            int n = items.Length;
+            if (page >= n) page = n - 1;
+            G.DlItem it = items[page];
+            // 翻页箭头（多任务时）
+            if (n > 1)
+            {
+                DrawArrow(e.Graphics, 8, Height / 2 - 5, false, page > 0 ? fg : dim);
+                DrawArrow(e.Graphics, Width - 12, Height / 2 - 5, true, page < n - 1 ? fg : dim);
+                TextRenderer.DrawText(e.Graphics, (page + 1) + "/" + n, fTxt,
+                    new Rectangle(Width / 2 - 20, 2, 40, 16), dim,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
+            }
+            int left = 26, right = Width - 26;
+            // 第一行：标签 + 阶段 + 百分比
+            int pct = it.Total > 0 ? (int)Math.Min(100, it.Read * 100 / it.Total) : 0;
+            TextRenderer.DrawText(e.Graphics, "[" + it.Tag + "]", fTag, new Rectangle(left, 2, 120, 18), fg,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(e.Graphics, it.Phase ?? "", fTxt,
+                new Rectangle(left + 110, 2, 130, 18), dim, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(e.Graphics, pct + "%", fTag,
+                new Rectangle(right - 60, 2, 60, 18), accent,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            // 第二行：进度条
+            int barY = 24, barH = 12;
+            using (var bgb = new SolidBrush(barBg))
+                e.Graphics.FillRectangle(bgb, left, barY, right - left, barH);
+            int fillW = it.Total > 0 ? (int)((right - left) * Math.Min(100.0, it.Read * 100.0 / it.Total)) : 0;
+            if (fillW > 0)
+                using (var ab = new SolidBrush(accent))
+                    e.Graphics.FillRectangle(ab, left, barY, fillW, barH);
+            // 第三行：已传/总量 · 速度 · 剩余
+            string info = (it.Total > 0 ? Size(it.Read) + " / " + Size(it.Total) : Size(it.Read))
+                + (it.Speed > 0.01 ? "  ·  " + it.Speed.ToString("0.00") + " MB/s" : "")
+                + (Eta(it.EtaSec).Length > 0 ? "  ·  剩余 " + Eta(it.EtaSec) : "");
+            TextRenderer.DrawText(e.Graphics, info, fTxt, new Rectangle(left, barY + barH + 2, right - left, 18), dim,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+
+        private void DrawArrow(Graphics g, int x, int y, bool right, Color c)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+            {
+                PointF[] p = right
+                    ? new PointF[] { new PointF(x - 4, y), new PointF(x + 4, y + 5), new PointF(x - 4, y + 10) }
+                    : new PointF[] { new PointF(x + 4, y), new PointF(x - 4, y + 5), new PointF(x + 4, y + 10) };
+                g.FillPolygon(b, p);
+            }
+        }
+    }
+
+    public class BubbleTip : Control
+    {
+        private const int TailH = 14, Radius = 12, PadX = 14, PadY = 10;
+
+        public Rectangle TargetClient = Rectangle.Empty;   // 目标控件（父窗客户区坐标）
+        public bool TailDown = true;                       // true=尾巴在气泡底部朝下（气泡在目标上方）
+
+        public BubbleTip()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Font = new Font("Microsoft Sans Serif", 9.75f, FontStyle.Bold);
+        }
+
+        // 🔴 连续闭合轮廓：尾巴与框体是一体路径（底边在尾巴处断开并入尾巴两边），无内部横线。
+        // 之前 AddArc 闭合矩形 + AddPolygon 三角是两个子路径，DrawPath 会把框底边整条画出
+        // （尾巴根处横线可见）且 Region 裁剪错位——拉伸后"叠了一层"的根因。
+        private System.Drawing.Drawing2D.GraphicsPath BuildPath()
+        {
+            var p = new System.Drawing.Drawing2D.GraphicsPath();
+            int w = Width - 1, h = Height - 1;
+            int d = Radius * 2;
+            int half = 11;
+            int cx = TargetClient.Left + TargetClient.Width / 2 - Left;
+            if (cx < Radius + half + 6) cx = Radius + half + 6;
+            if (cx > w - Radius - half - 6) cx = w - Radius - half - 6;
+            if (TailDown)
+            {
+                // 气泡在目标上方：主体 (0,0,w,bodyBottom)，尾巴从底边伸到 h
+                int bb = h - TailH;
+                p.AddArc(0, 0, d, d, 180, 90);                       // 左上角
+                p.AddArc(w - d, 0, d, d, 270, 90);                   // 右上角
+                p.AddArc(w - d, bb - d, d, d, 0, 90);                // 右下角
+                p.AddLine(w - Radius, bb, cx + half, bb);            // 底边右段 → 尾巴右根
+                p.AddLine(cx + half, bb, cx, h);                     // 尾巴右边
+                p.AddLine(cx, h, cx - half, bb);                     // 尾巴左边
+                p.AddLine(cx - half, bb, Radius, bb);                // 底边左段
+                p.AddArc(0, bb - d, d, d, 90, 90);                   // 左下角
+                p.CloseFigure();
+            }
+            else
+            {
+                // 气泡在目标下方：主体 (0,TailH,w,h)，尾巴从顶边伸到 0
+                int bt = TailH;
+                p.AddArc(0, bt, d, d, 180, 90);                      // 左上角（主体顶）
+                p.AddLine(Radius, bt, cx - half, bt);                // 顶边左段
+                p.AddLine(cx - half, bt, cx, 0);                     // 尾巴左边
+                p.AddLine(cx, 0, cx + half, bt);                     // 尾巴右边
+                p.AddLine(cx + half, bt, w - Radius, bt);            // 顶边右段
+                p.AddArc(w - d, bt, d, d, 270, 90);                  // 右上角
+                p.AddArc(w - d, h - d, d, d, 0, 90);                 // 右下角
+                p.AddArc(0, h - d, d, d, 90, 90);                    // 左下角
+                p.CloseFigure();
+            }
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var p = BuildPath())
+            {
+                e.Graphics.FillPath(Brushes.White, p);
+                using (Pen pen = new Pen(Color.FromArgb(70, 130, 220), 2))
+                    e.Graphics.DrawPath(pen, p);
+            }
+            // 🔴 跳步按钮行（用户需求：测试时可前进/后退跳过步骤）：文本区让出底部 22px，
+            // 按钮绘制在右下角；命中区在 MouseClick 检测
+            Rectangle body = TailDown
+                ? new Rectangle(PadX, PadY, Width - PadX * 2, Height - TailH - PadY * 2 - BtnRowH)
+                : new Rectangle(PadX, TailH + PadY, Width - PadX * 2, Height - TailH - PadY * 2 - BtnRowH);
+            TextRenderer.DrawText(e.Graphics, Text, Font, body, Color.FromArgb(45, 45, 45),
+                TextFormatFlags.WordBreak | TextFormatFlags.VerticalCenter);
+
+            using (Font bf = new Font("Microsoft Sans Serif", 8.25f))
+            {
+                int by = TailDown ? Height - TailH - 20 : Height - 20;
+                Size ps = TextRenderer.MeasureText(PrevText, bf);
+                Size ns = TextRenderer.MeasureText(NextText, bf);
+                prevRect = new Rectangle(Width - PadX - ns.Width - ps.Width - 18, by, ps.Width, 18);
+                nextRect = new Rectangle(Width - PadX - ns.Width - 4, by, ns.Width, 18);
+                Color dim = Color.FromArgb(120, 120, 120);
+                Color hot = Color.FromArgb(70, 130, 220);
+                TextRenderer.DrawText(e.Graphics, PrevText, bf, prevRect, prevHover ? hot : dim);
+                TextRenderer.DrawText(e.Graphics, NextText, bf, nextRect, nextHover ? hot : dim);
+            }
+        }
+
+        // 跳步按钮（命中区随 Paint 更新；点击经 OnMouseClick 触发事件——教程 Onboarding 订阅）
+        internal const string PrevText = "< 上一步";
+        internal const string NextText = "下一步 >";
+        internal const int BtnRowH = 22;
+        private Rectangle prevRect = Rectangle.Empty, nextRect = Rectangle.Empty;
+        private bool prevHover, nextHover;
+        public event Action PrevClicked;
+        public event Action NextClicked;
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (prevRect.Contains(e.Location) && PrevClicked != null) PrevClicked();
+            else if (nextRect.Contains(e.Location) && NextClicked != null) NextClicked();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool ph = prevRect.Contains(e.Location), nh = nextRect.Contains(e.Location);
+            if (ph != prevHover || nh != nextHover)
+            {
+                prevHover = ph; nextHover = nh;
+                Cursor = (ph || nh) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (prevHover || nextHover) { prevHover = nextHover = false; Cursor = Cursors.Default; Invalidate(); }
+        }
+
+        protected override void OnResize(EventArgs e) { base.OnResize(e); UpdateRegion(); }
+
+        public void UpdateRegion()
+        {
+            using (var p = BuildPath()) Region = new Region(p);
+        }
+
+        public static Size Measure(string text, int maxW)
+        {
+            Font f = new Font("Microsoft Sans Serif", 9.75f, FontStyle.Bold);
+            Size t = TextRenderer.MeasureText(text, f, new Size(maxW - PadX * 2, 0), TextFormatFlags.WordBreak);
+            return new Size(Math.Min(maxW, t.Width + PadX * 2 + 2), t.Height + PadY * 2 + TailH + 2 + BtnRowH);
         }
     }
 }
