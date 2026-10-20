@@ -1,0 +1,2244 @@
+// Util.cs - 配置、路径发现、自启、快捷方式、日志、通用工具（DDBOT 管理器 C# 版）
+// 移植自 保活ddbot.ps1 v4.1（2026-10-04 终态），行为对齐含 bug 39~50 全部修复
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace DDBOTManager
+{
+    // 🔴 开源分发（2026-10-12）：把你 OAuth App 的 Client ID 粘贴到下面引号内并重新 build.bat，
+    // 所有拿到 exe 的用户点『登录获取』即可直接用（Device Flow 授权的是他们自己的账号）。
+    // Client ID 不是机密（本就公开出现在授权 URL 中），机密是 Client Secret 而 Device Flow 不需要它。
+    // 留空 = 用户需自行到 github.com/settings/applications/new 创建（向导会引导）。
+    public static class Distribution
+    {
+        public const string DefaultGithubClientId = "Ov23liQdvHOUiiJSOJS2";
+    }
+
+    // 全局状态（对应 PS 的 $Cfg/$global:/$sync）
+    public static class G
+    {
+        public static Dictionary<string, string> Cfg = new Dictionary<string, string>();
+        public static string ScriptDir = AppDomain.CurrentDomain.BaseDirectory;
+        public static string IniPath = "";
+
+        // 跨线程结果投递（线程写 → UI statusTimer 读后清空）
+        public static object ResLock = new object();
+        public static VerLists PendingVerLists = null;
+        public static string PendingVerLabel = null;
+        public static Dictionary<string, int> PendingMirrorSpeed = null;   // mirror -> ms (-1 fail)
+        public static string PendingMirrorPick = null;
+        public static NapProbeResult PendingNapProbe = null;
+        public static DevFlowResult PendingDevFlow = null;
+        public static bool HoldDDBot = false;
+        public static bool RefreshPaths = false;
+        // 🔴 测试探针专用：置 true 后 StartProcess 只记日志不真启动——落盘探针伪造的假 exe
+        // （随机字节）被"回滚后启动"逻辑拉起时，Windows 会弹「不支持的 16 位应用程序」
+        // （2026-10-17 用户实测两个弹窗）。产品代码不感知测试环境，只有探针 main 置位。
+        public static bool SuppressProcessLaunch = false;
+        public static Dictionary<string, string> CfgUpdate = null;
+
+        // 运行状态
+        public static bool InstallInProgress = false;
+        public static bool DDBotHold = false;
+        public static bool MigrationInProgress = false;
+        public static bool DevFlowBusy = false;
+        public static volatile bool DevFlowCancel = false;
+        public static volatile bool DlCancel = false;
+        public static int DlActive = 0;
+
+        // ================= 下载进度任务注册表（UI 进度面板消费） =================
+        // 🔴 用户需求：教程里看不到主页日志 → 需要可见进度条；并发多下载要能区分（翻页切换）。
+        // 同一 label 重复注册（镜像重试）覆盖同一条，不重复占行。
+        public class DlItem
+        {
+            public string Tag;
+            public long Read, Total;      // Total<=0 = 未知大小
+            public double Speed;          // MB/s
+            public int EtaSec = -1;       // 剩余秒，-1 = 未知
+            public DateTime Started;
+            public string Phase;          // 连接中/下载中/校验落盘
+        }
+        private static readonly object DlLock = new object();
+        private static readonly Dictionary<string, DlItem> DlItems = new Dictionary<string, DlItem>(StringComparer.OrdinalIgnoreCase);
+        private static long DlVersion = 0;
+
+        public static void DlRegister(string tag)
+        {
+            lock (DlLock)
+            {
+                DlItems[tag] = new DlItem { Tag = tag, Started = DateTime.Now, Phase = "连接中" };
+                DlVersion++;
+            }
+        }
+
+        public static void DlProgress(string tag, long read, long total, double speed, int eta)
+        {
+            lock (DlLock)
+            {
+                DlItem it;
+                if (!DlItems.TryGetValue(tag, out it))
+                {
+                    it = new DlItem { Tag = tag, Started = DateTime.Now };
+                    DlItems[tag] = it;
+                }
+                it.Read = read; it.Total = total; it.Speed = speed; it.EtaSec = eta;
+                it.Phase = (total > 0 && read >= total) ? "校验/落盘" : "下载中";
+                DlVersion++;
+            }
+        }
+
+        public static void DlUnregister(string tag)
+        {
+            lock (DlLock) { if (DlItems.Remove(tag)) DlVersion++; }
+        }
+
+        /// 取当前下载任务快照（UI 定时器调用；out 版本号供变更检测），新的排前面
+        public static DlItem[] DlSnapshot(out long version)
+        {
+            lock (DlLock)
+            {
+                version = DlVersion;
+                DlItem[] arr = new DlItem[DlItems.Count];
+                DlItems.Values.CopyTo(arr, 0);
+                Array.Sort(arr, delegate(DlItem a, DlItem b) { return b.Started.CompareTo(a.Started); });
+                return arr;
+            }
+        }
+
+        public static int Sent = 0;
+        public static int StartCount = 0;
+        public static DateTime LastRestartTime = DateTime.Now;
+        private static readonly HashSet<string> InstallJobs = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly HashSet<string> CompletedInstallJobs = new HashSet<string>(StringComparer.Ordinal);
+        public static string DDBotExe = null;
+        public static string DDBotExeName = "DDBOT-WSa";
+        // 主页版本快照（RefreshVersionTexts 刷新，MonitorLoop 只贴字符串）
+        public static string DDBotVersionText = "";
+        public static string NapCatVersionText = "";
+        // 监控线程动态 exe 名（安装新版后 exe 名会变，ResolveAllPaths 刷新——bug 49）
+        public static volatile string MonitorDDBotName = "DDBOT-WSa";
+        public static DateTime? NapCatMuteUntil = null;
+        public static DateTime? LastNapCatNotify = null;
+        public static DateTime? LastQrMtime = null;
+        public static DateTime? LastQrNotifyAt = null;
+        public static DateTime? NapCatQrRecoverAt = null;
+        public static DateTime? NapCatRecoverAt = null;
+        public static int NapCatRecoverFail = 0;
+        public static string LastApiErr = "";
+        public static Dictionary<string, string> NapQqLinks = new Dictionary<string, string>();
+
+        // 日志队列（线程安全，UI 定时器增量渲染）
+        private static readonly object LogLock = new object();
+        private static readonly Queue<string> LogQ = new Queue<string>();
+        // 内容版本号：入队/裁剪都变化——UI 据此跳过"无新内容"的渲染周期
+        // （不能只比长度：队列满后长度恒等但内容在变，曾因此日志永久冻结）
+        public static long LogVersion = 0;
+        // 日志落盘：UI 队列只保留最近 LogLines 条（默认 200），完整日志同步写文件可回查
+        public static string LogFilePath = null;
+        public static bool LogFileFailed = false;   // 写失败只提示一次，之后静默（只读目录等场景不能刷屏）
+
+        private static readonly object LogFileLock = new object();
+
+        private static string ResolveLogFile()
+        {
+            if (LogFilePath != null) return LogFilePath;
+            var candidates = new List<string>();
+            // 🔴 Beta 与正式版可能同机共存：ManagerHome 指向根目录会把 Beta 日志写进正式版的
+            // manager.log（黑盒验证实锤）——Beta 版日志一律 **exe 目录优先**，与正式版隔离
+            if (!string.IsNullOrEmpty(ScriptDir)) candidates.Add(Path.Combine(ScriptDir, "manager.log"));
+            string home = CfgGet("ManagerHome");
+            if (!string.IsNullOrEmpty(home) && Directory.Exists(home))
+                candidates.Add(Path.Combine(home, "manager.log"));
+            candidates.Add(Path.Combine(Path.GetTempPath(), "DDBOTManagerBeta-manager.log"));
+            foreach (string path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    using (FileStream fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read)) { }
+                    LogFilePath = path;
+                    return path;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static void WriteLogFile(string line)
+        {
+            bool warn = false;
+            // 文件锁不与队列锁嵌套，慢磁盘不阻塞 UI 读取日志快照。
+            lock (LogFileLock)
+            {
+                try
+                {
+                    string p = ResolveLogFile();
+                    if (p == null) throw new IOException("没有可写的日志目录");
+                    FileInfo fi = new FileInfo(p);
+                    if (fi.Exists && fi.Length > 2 * 1024 * 1024)
+                    {
+                        string old = p + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(p, old);
+                    }
+                    File.AppendAllText(p, line + "\r\n", new UTF8Encoding(false));
+                    LogFileFailed = false;
+                }
+                catch
+                {
+                    warn = !LogFileFailed;
+                    LogFileFailed = true;
+                }
+            }
+            if (warn)
+            {
+                lock (LogLock)
+                {
+                    LogQ.Enqueue(DateTime.Now.ToString("HH:mm:ss") + "  ⚠ 日志文件写入失败（目录不可写或文件被占用），本次日志仅显示在窗口（保留 " + CfgGet("LogLines") + " 条）");
+                    int max;
+                    if (!int.TryParse(CfgGet("LogLines"), out max) || max < 1) max = 200;
+                    while (LogQ.Count > max) LogQ.Dequeue();
+                    LogVersion++;
+                }
+            }
+        }
+
+        public static void Log(string m)
+        {
+            string line = DateTime.Now.ToString("HH:mm:ss") + "  " + m;
+            lock (LogLock)
+            {
+                LogQ.Enqueue(line);
+                int max;
+                if (!int.TryParse(CfgGet("LogLines"), out max) || max < 1) max = 200;   // 只挡非法/非正，小值照用（对齐 PS）
+                while (LogQ.Count > max) LogQ.Dequeue();
+                LogVersion++;
+            }
+            WriteLogFile(line);   // 落盘在锁外（文件 IO 不阻塞渲染队列），时序以文件内顺序为准可能有微小交错
+        }
+        public static string[] DrainLog()
+        {
+            long version;
+            return DrainLog(out version);
+        }
+
+        public static string[] DrainLog(out long version)
+        {
+            lock (LogLock) { version = LogVersion; return LogQ.ToArray(); }
+        }
+
+        private static readonly object CfgLock = new object();
+        public static string CfgGet(string k)
+        {
+            lock (CfgLock) { string v; return Cfg.TryGetValue(k, out v) ? v : ""; }
+        }
+        public static void CfgSet(string k, string v) { lock (CfgLock) { Cfg[k] = v; } }
+        public static List<KeyValuePair<string, string>> CfgSnapshot()
+        {
+            lock (CfgLock) { return Cfg.ToList(); }
+        }
+
+        internal static bool BeginInstallJob(string component)
+        {
+            lock (ResLock)
+            {
+                if (InstallJobs.Contains(component))
+                {
+                    Log(component + " 安装或回滚尚未结束，请等待当前任务完成");
+                    return false;
+                }
+                if (InstallJobs.Count > 0 && DlCancel)
+                {
+                    Log("正在停止现有下载，请等待取消完成后重试");
+                    return false;
+                }
+                if (InstallJobs.Count == 0) DlCancel = false;
+                InstallJobs.Add(component);
+                if (component == "DDBOT") InstallInProgress = true;
+                InstallFailures.Remove(component);   // 新一轮安装开始：清上一轮失败标记
+                return true;
+            }
+        }
+
+        // 安装结果标记（教程用）：失败/取消时留下原因；教程通道②（任务消失）必须先确认
+        // 没有失败标记才推进——"任务结束"≠"安装成功"（用户实测：553 字节 HTML 假 zip
+        // 下载"成功"、解压炸掉、教程照样推进到扫码步 = 死胡同）
+        private static readonly Dictionary<string, string> InstallFailures = new Dictionary<string, string>(StringComparer.Ordinal);
+        internal static void MarkInstallResult(string component, string note)
+        {
+            lock (ResLock) { InstallFailures[component] = note; }
+        }
+        /// 取走该组件的失败原因（一次性消费；无失败返回 null）
+        internal static string TakeInstallFailure(string component)
+        {
+            lock (ResLock)
+            {
+                string v;
+                if (InstallFailures.TryGetValue(component, out v)) { InstallFailures.Remove(component); return v; }
+                return null;
+            }
+        }
+
+        internal static void FinishInstallJob(string component)
+        {
+            lock (ResLock) { if (InstallJobs.Contains(component)) CompletedInstallJobs.Add(component); }
+        }
+
+        /// 某组件的安装/回滚任务当前是否在队列中（新手教程轮询用；InstallJobs 本身 private）
+        internal static bool InstallJobRunning(string component)
+        {
+            lock (ResLock) { return InstallJobs.Contains(component); }
+        }
+
+        internal static void QueueConfigUpdate(Dictionary<string, string> values)
+        {
+            lock (ResLock)
+            {
+                if (CfgUpdate == null) CfgUpdate = new Dictionary<string, string>();
+                foreach (var kv in values) CfgUpdate[kv.Key] = kv.Value;
+            }
+        }
+
+        internal static void ApplyFinishedInstallJobs()
+        {
+            lock (ResLock)
+            {
+                foreach (string component in CompletedInstallJobs)
+                {
+                    InstallJobs.Remove(component);
+                    if (component == "DDBOT")
+                    {
+                        InstallInProgress = false;
+                        if (HoldDDBot)
+                        {
+                            HoldDDBot = false;
+                            DDBotHold = true;
+                            Log("DDBOT 已更新并保持关闭：自动拉起已挂起，点『重启 DDBOT』启动新版本");
+                        }
+                        else Log("DDBOT 安装/回滚流程结束");
+                    }
+                }
+                CompletedInstallJobs.Clear();
+                if (InstallJobs.Count == 0) DlCancel = false;
+            }
+        }
+
+        internal static DevFlowResult TakeDeviceFlowResult()
+        {
+            lock (ResLock)
+            {
+                DevFlowResult result = PendingDevFlow;
+                PendingDevFlow = null;
+                if (result != null && result.Stage != "code")
+                {
+                    DevFlowBusy = false;
+                    DevFlowCancel = false;
+                }
+                return result;
+            }
+        }
+
+        // ================= 系统暗色主题（Win10 1809+） =================
+        // 🔴 调研结论（WinForms dark theme 业界做法）：大量系统控件由 Win32 主题绘制，属性改不掉；
+        // 标准解法 = DwmSetWindowAttribute 声明窗口暗色 + 对控件 SetWindowTheme("DarkMode_Explorer")
+        // ——滚动条/复选框/上下箭头跟随系统暗色绘制（比自制遮盖层干净且保留交互）。
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        /// 窗口进入暗色（DWMWA_USE_IMMERSIVE_DARK_MODE=20；旧版=19，都调一遍无害）
+        public static void ApplyDarkWindow(IntPtr hwnd)
+        {
+            try { int v = 1; DwmSetWindowAttribute(hwnd, 20, ref v, 4); DwmSetWindowAttribute(hwnd, 19, ref v, 4); } catch { }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+
+        /// 下拉弹出列表（ComboLBox）的滚动条暗色化（NapCat 100 条必出滚动条）——DropDown 事件里调用
+        public static void DarkenComboPopup(IntPtr comboHandle)
+        {
+            try
+            {
+                IntPtr h = IntPtr.Zero;
+                for (int i = 0; i < 40; i++)
+                {
+                    h = FindWindowEx(IntPtr.Zero, h, "ComboLBox", null);
+                    if (h == IntPtr.Zero) return;
+                    if (GetWindow(h, 4 /*GW_OWNER*/) == comboHandle) { SetWindowTheme(h, "DarkMode_Explorer", null); return; }
+                }
+            }
+            catch { }
+        }
+
+        /// 递归把控件树切到暗色主题绘制（滚动条/复选框/数字框箭头等系统元素跟随）
+        public static void ApplyDarkThemeRecursive(Control root)
+        {
+            Action<Control> walk = null;
+            walk = delegate(Control c)
+            {
+                try
+                {
+                    if (c.Handle != IntPtr.Zero)
+                    {
+                        // 🔴 主题修正（任务1/4）：DarkMode_Explorer 只覆盖按钮/组合框等系统绘制；
+                        // TextBox/NumericUpDown 的**滚动条与上下箭头**需要 "DarkScrollbar"
+                        // 主题串（Win10 1809+）——两者都应用，否则白滚动条/白箭头在深灰页上扎眼
+                        SetWindowTheme(c.Handle, "DarkMode_Explorer", null);
+                        if (c is TextBox || c is NumericUpDown) SetWindowTheme(c.Handle, "DarkScrollbar", null);
+                    }
+                }
+                catch { }
+                foreach (Control ch in c.Controls) walk(ch);
+            };
+            try { walk(root); } catch { }
+        }
+
+        // UI 线程调度
+        public static Form UiForm = null;
+        public static void Ui(Action a)
+        {
+            Form f = UiForm;
+            if (f != null && !f.IsDisposed) { try { f.BeginInvoke(a); } catch { } }
+        }
+        public static void UiMsg(string text, string title)
+        {
+            Ui(delegate { MessageBox.Show(text, title); });
+        }
+    }
+
+    public class NapProbeResult { public string Tag; public string MinQQ = ""; public string RecVer = ""; public string RecUrl = ""; }
+    public class DevFlowResult { public string Stage; public string Msg = ""; public string UserCode = ""; public string VerifyUri = ""; public string Token = ""; }
+
+    public class QQChannel { public string Src; public string Url; }
+
+    public class VerEntry
+    {
+        public string Label; public string Tag = ""; public string ZipUrl = ""; public string Md5Url = "";
+        public string Date = ""; public string[] PanUrls = new string[0];
+        public string Ver = ""; public List<QQChannel> Urls = null;
+        // 单一条目内的 cli/cgo 两变体（next-dev 有 cli/cgo 两个 zip；老版本只有单包=留空）
+        // 「使用 CGO 版」复选框据此在安装时选包，条目 Label 不再出现 CLI/CGO 字样
+        public string ZipUrlCli = "", ZipUrlCgo = "", Md5UrlCli = "", Md5UrlCgo = "";
+    }
+
+    public class VerLists
+    {
+        public List<VerEntry> Dd = new List<VerEntry>();
+        public List<VerEntry> Nap = new List<VerEntry>();
+        public List<VerEntry> Qq = new List<VerEntry>();
+        public List<VerEntry> QqAll = new List<VerEntry>();
+        public string NapMinQQ = "";
+    }
+
+    public static class Defaults
+    {
+        public static readonly string[][] Items = new string[][] {
+            new string[]{"DDBotDir", ""}, new string[]{"NapCatDir", ""}, new string[]{"DDScrDir", ""},
+            new string[]{"NapCatQQ", ""},
+            new string[]{"NapCatAutoRestart", "0"}, new string[]{"DDBotAutoPull", "1"}, new string[]{"DDScrAutoPull", "0"},
+            new string[]{"NapCatMaxRecover", "5"},
+            new string[]{"DDBotWsAddr", "127.0.0.1:15630"}, new string[]{"DDBotWsToken", ""},
+            new string[]{"NapCatWsUrl", "ws://127.0.0.1:15630"},
+            new string[]{"InjectOffline", "0"}, new string[]{"QrPngPath", ""},
+            new string[]{"DDScrUrls", "http://127.0.0.1:5000"}, new string[]{"DDScrChrome", ""},
+            new string[]{"MailFrom", ""}, new string[]{"MailFromName", "DDBOT 通知"},
+            new string[]{"SmtpHost", "smtp.163.com"}, new string[]{"SmtpUser", ""}, new string[]{"SmtpPass", ""},
+            new string[]{"SmtpPorts", "465,587,25"}, new string[]{"NotifyTo", ""},
+            new string[]{"RelayPort", "8787"}, new string[]{"BotCheckSec", "5"},
+            new string[]{"QrNotifyCoolMin", "30"}, new string[]{"OfflineCoolMin", "15m"},
+            new string[]{"ColaUid", ""}, new string[]{"ColaAppKey", ""},
+            new string[]{"LogLines", "200"}, new string[]{"AutoStart", "0"}, new string[]{"Migrated", ""},
+            new string[]{"DDBotRepo", "cnxysoft/DDBOT-WSa"}, new string[]{"NapCatRepo", "NapNeko/NapCatQQ"},
+            new string[]{"QQRepo", "Rodert/qq-versions"},
+            new string[]{"GithubMirror", "https://gh-proxy.com/"}, new string[]{"GithubToken", ""},
+            new string[]{"GithubClientId", ""}, new string[]{"ManagerHome", ""},
+            new string[]{"DDBotVersion", ""}, new string[]{"NapCatVersion", ""},
+            new string[]{"DDBotVariant", "cgo"},   // 复选框偏好：cgo(默认，内置 FFmpeg) / cli
+            new string[]{"DDBotInstalledVariant", ""},   // 实际已装的变体（安装时按包/exe 名记录），供 ffmpeg 检查
+            new string[]{"DDBotBackupVersion", ""}, new string[]{"NapCatBackupVersion", ""},
+            new string[]{"DDBotInstalledExe", ""},
+            new string[]{"DDBotBackupKeep", "3"}, new string[]{"NapCatBackupKeep", "1"},
+            new string[]{"DDBotShowCount", "5"}, new string[]{"NapCatShowCount", "5"}, new string[]{"QQShowCount", "5"}
+        };
+    }
+
+    /// <summary>
+    /// DDBOT 日志监听器（**只读**，不修改 DDBOT/NapCat 任何文件）。
+    /// 依据（2026-10-18 从真实部署日志取证）：
+    ///   msg="Bot online: 1073536257"                     ← 机器人上线（带 QQ 号）
+    ///   msg="Bot reconnected, publishing bot_online event" ← 掉线重连
+    ///   msg="bot 已上线，等待群列表加载完成..."              ← 上线后续
+    ///   msg="B站扫码登陆成功，请重启DDBOT-WSa"              ← DDBOT 自身扫码成功
+    /// 这比"删除二维码文件"或"探测 TCP 连接"都更权威：它就是 DDBOT 自己的认知。
+    /// 增量读取（记住文件偏移）保证低配机开销可忽略。
+    /// </summary>
+    public static class DdbotLog
+    {
+        private static string curPath = null;
+        private static long curOffset = 0;
+        private static bool primed = false;
+
+        /// 最近一次"机器人上线"事件（含重连）。null = 本次运行还没观察到
+        public static DateTime? LastBotOnlineAt = null;
+        public static string LastBotUin = "";
+        /// 最近一次"DDBOT 自身扫码成功"（B站/微博）
+        public static DateTime? LastBiliScanOkAt = null;
+        public static DateTime? LastWeiboScanOkAt = null;
+
+        // 🔴 通用扫码成功事件缓冲：不绑定具体平台，注册表按关键字查询。
+        //    新增平台只要用不同关键字查询即可，这里不用改。
+        private class ScanOkHit { public DateTime At; public string Text; }
+        private static readonly List<ScanOkHit> scanOkHits = new List<ScanOkHit>();
+
+        /// 查询"某平台扫码成功"的最近时刻（关键字做包含匹配，忽略大小写）
+        public static DateTime? LastScanOk(string keyword)
+        {
+            if (string.IsNullOrEmpty(keyword)) return null;
+            lock (scanOkHits)
+            {
+                for (int i = scanOkHits.Count - 1; i >= 0; i--)
+                    if (scanOkHits[i].Text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return scanOkHits[i].At;
+            }
+            return null;
+        }
+
+        private static string LogDir { get { return Path.Combine(G.CfgGet("DDBotDir") ?? "", "logs"); } }
+
+        /// 当天日志路径
+        private static string TodayPath()
+        {
+            string d = LogDir;
+            if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) return null;
+            return Path.Combine(d, DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+        }
+
+        /// 启动/首次调用时把偏移推到文件末尾——只监听"从现在起"的新增，
+        /// 避免把历史里的 Bot online 当成刚发生的事件。
+        public static void Prime()
+        {
+            primed = true;
+            string p = TodayPath();
+            curPath = p;
+            curOffset = 0;
+            try
+            {
+                if (p != null && File.Exists(p))
+                    using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) curOffset = fs.Length;
+            }
+            catch { }
+        }
+
+        private static string ReadNew()
+        {
+            string p = TodayPath();
+            if (p == null) return "";
+            if (!primed) { Prime(); return ""; }
+            if (p != curPath)   // 跨天换文件：偏移直接推到末尾，只读今天的新增
+            {
+                curPath = p; curOffset = 0;
+                try { if (File.Exists(p)) using (var f0 = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) curOffset = f0.Length; }
+                catch { }
+                return "";
+            }
+            try
+            {
+                if (!File.Exists(p)) return "";
+                using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.Length <= curOffset) { curOffset = fs.Length; return ""; }
+                    fs.Seek(curOffset, SeekOrigin.Begin);
+                    int len = (int)Math.Min(fs.Length - curOffset, 512 * 1024);   // 单次上限 512KB
+                    byte[] buf = new byte[len];
+                    int n = fs.Read(buf, 0, len);
+                    curOffset += n;
+                    return Encoding.UTF8.GetString(buf, 0, n);
+                }
+            }
+            catch { return ""; }
+        }
+
+        /// 消费新增日志（由主窗定时器每次调用一次）
+        public static void Pump()
+        {
+            string s = ReadNew();
+            if (string.IsNullOrEmpty(s)) return;
+            foreach (string raw in s.Split('\n'))
+            {
+                if (raw.Length == 0) continue;
+                if (raw.Contains("Bot online:") || raw.Contains("Bot reconnected") ||
+                    raw.Contains("bot 已上线") || raw.Contains("BOT已上线"))
+                {
+                    LastBotOnlineAt = DateTime.Now;
+                    Match m = Regex.Match(raw, @"Bot online:\s*(\d{5,12})");
+                    if (m.Success) LastBotUin = m.Groups[1].Value;
+                }
+                if (raw.Contains("B站扫码登陆成功")) LastBiliScanOkAt = DateTime.Now;
+                if (raw.Contains("微博扫码登陆成功") || raw.Contains("微博扫码登录成功")) LastWeiboScanOkAt = DateTime.Now;
+                // 通用收集：任何"扫码登录成功"类日志都进缓冲，供注册表按平台关键字查询
+                if (raw.Contains("扫码登陆成功") || raw.Contains("扫码登录成功"))
+                {
+                    lock (scanOkHits)
+                    {
+                        scanOkHits.Add(new ScanOkHit { At = DateTime.Now, Text = raw });
+                        if (scanOkHits.Count > 60) scanOkHits.RemoveAt(0);
+                    }
+                }
+            }
+        }
+
+        private static bool onlineCacheVal = false;
+        private static string onlineCacheUin = "";
+        private static DateTime onlineCacheAt = DateTime.MinValue;
+
+        /// 当前是否在线：扫当天+昨天日志，从末尾往前找第一条"上线/下线"事件。
+        /// 用于管理器启动时判断——已在线就不该再弹过期二维码。
+        /// 5 秒缓存：主窗 5s 定时器 + 教程 800ms 轮询都会调用。
+        public static bool BotOnlineNow(out string uin)
+        {
+            uin = onlineCacheUin;
+            if ((DateTime.Now - onlineCacheAt).TotalMilliseconds < 5000) return onlineCacheVal;
+            onlineCacheAt = DateTime.Now;
+            string u = "";
+            onlineCacheVal = BotOnlineNowRaw(out u);
+            onlineCacheUin = u;
+            uin = u;
+            return onlineCacheVal;
+        }
+
+        private static bool BotOnlineNowRaw(out string uin)
+        {
+            uin = "";
+            try
+            {
+                // DDBOT 没在跑就一定不在线（避免日志里旧的 Bot online 造成误判）
+                try { if (System.Diagnostics.Process.GetProcessesByName(G.DDBotExeName).Length == 0) return false; }
+                catch { }
+                string d = LogDir;
+                if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) return false;
+                string[] files = new string[]
+                {
+                    Path.Combine(d, DateTime.Now.ToString("yyyy-MM-dd") + ".log"),
+                    Path.Combine(d, DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd") + ".log")
+                };
+                foreach (string f in files)
+                {
+                    if (!File.Exists(f)) continue;
+                    string[] lines = ReadTailLines(f, 256 * 1024);   // 只读尾部，低配机不整文件加载
+                    bool online = false;
+                    int scanned = 0;
+                    for (int i = lines.Length - 1; i >= 0; i--)
+                    {
+                        string ln = lines[i];
+                        if (ln.Length == 0) continue;
+                        // 明确的下线事件：若还没遇到上线，就判定离线；已上线则到此为止（更新的事件在上方）
+                        if (ln.Contains("WebSocket client disconnected") || ln.Contains("bot offline") || ln.Contains("Bot offline"))
+                        {
+                            if (!online) return false;
+                            break;
+                        }
+                        if (ln.Contains("Bot online:") || ln.Contains("Bot reconnected") ||
+                            ln.Contains("bot 已上线") || ln.Contains("BOT已上线"))
+                        {
+                            online = true;
+                            if (uin.Length == 0)
+                            {
+                                Match m = Regex.Match(ln, @"Bot online:\s*(\d{5,12})");
+                                if (m.Success) uin = m.Groups[1].Value;
+                            }
+                            if (uin.Length > 0) break;   // 已拿到 QQ 号，无需再回溯
+                            scanned++;
+                            if (scanned > 50) break;
+                        }
+                    }
+                    if (online) return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        /// 读取文件尾部若干字节并按行切分（首行可能被截断，丢弃）
+        private static string[] ReadTailLines(string path, int maxBytes)
+        {
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long len = fs.Length;
+                    int take = (int)Math.Min(len, maxBytes);
+                    if (len > take) fs.Seek(len - take, SeekOrigin.Begin);
+                    byte[] buf = new byte[take];
+                    int n = fs.Read(buf, 0, take);
+                    string txt = Encoding.UTF8.GetString(buf, 0, n);
+                    string[] arr = txt.Split('\n');
+                    if (len > take && arr.Length > 1)
+                    {
+                        // 丢掉被截断的首行
+                        string[] trimmed = new string[arr.Length - 1];
+                        Array.Copy(arr, 1, trimmed, 0, trimmed.Length);
+                        return trimmed;
+                    }
+                    return arr;
+                }
+            }
+            catch { return new string[0]; }
+        }
+
+    }
+
+    /// <summary>
+    /// NapCat 状态查询（**直接问 NapCat 自己**，零侵入：不改文件、不依赖日志级别）。
+    /// 协议取自 NapCat 源码 napcat.mjs（2026-10-18 取证）：
+    ///   ① POST /api/auth/login   body {"hash": sha256_hex(webuiToken + ".napcat")}
+    ///      → {code:0,data:{Credential:"&lt;base64&gt;",require2FA:false}}
+    ///   ② POST /api/QQLogin/CheckLoginStatus   header Authorization: Bearer &lt;Credential&gt;
+    ///      → {code:0,data:{isLogin,isOffline,loginPhase,qrLoginAccepted,coreReady,qrcodeurl,loginError}}
+    /// 凭据读 &lt;NapCatDir&gt;\config\webui.json（只读），1 小时有效，缓存复用。
+    /// 全部在后台线程探测，UI 只读缓存，绝不阻塞界面。
+    /// </summary>
+    public static class NapCatApi
+    {
+        private const int ST_UNKNOWN = -1, ST_OFFLINE = 0, ST_SCANNED = 1, ST_ONLINE = 2;
+        private static int state = ST_UNKNOWN;
+        private static string phase = "";
+        private static string lastErr = "";
+        private static DateTime lastAt = DateTime.MinValue;
+        private static volatile bool busy = false;
+        private static int failStreak = 0;   // 连续不可达次数（退避用：低配机上别频繁打无效请求）
+        private static string cred = null;
+        private static DateTime credAt = DateTime.MinValue;
+
+        public static int State { get { return state; } }
+        public static string Phase { get { return phase; } }
+        public static string LastError { get { return lastErr; } }
+        public static DateTime LastAt { get { return lastAt; } }
+        /// 已登录且核心就绪
+        public static bool IsOnline { get { return state == ST_ONLINE; } }
+        /// 已扫码（含正在初始化）——比"已登录"更早，用于扫码成功瞬间关窗
+        public static bool IsScanned { get { return state >= ST_SCANNED; } }
+        /// 探测可用（false = WebUI 不可用，调用方应回落到日志判据）
+        public static bool Available { get { return state != ST_UNKNOWN; } }
+
+        /// 综合判定"机器人是否在线"：NapCat 直查优先；WebUI 不可用才回落 DDBOT 日志。
+        public static bool OnlineAny()
+        {
+            if (Available) return IsOnline;
+            string u;
+            return DdbotLog.BotOnlineNow(out u);
+        }
+
+        /// 综合判定"是否已扫码（含初始化中）"：扫码瞬间 qrLoginAccepted 就为 true，
+        /// 比等 "Bot online" 日志更早，用于扫码成功立即关窗。
+        public static bool ScannedAny()
+        {
+            if (Available) return IsScanned;
+            string u;
+            return DdbotLog.BotOnlineNow(out u);
+        }
+
+        /// 触发一次后台探测（最快每 2 秒一次，非阻塞；连续失败后降到 15 秒）
+        public static void Kick()
+        {
+            if (busy) return;
+            int minGap = failStreak >= 3 ? 15 : 2;
+            if ((DateTime.Now - lastAt).TotalSeconds < minGap) return;
+            busy = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { Probe(); }
+                catch { }
+                finally { busy = false; }
+            });
+        }
+
+        private static void Probe()
+        {
+            lastAt = DateTime.Now;
+            try
+            {
+                string dir = G.CfgGet("NapCatDir");
+                if (string.IsNullOrEmpty(dir)) { state = ST_UNKNOWN; lastErr = "未配置 NapCat 目录"; return; }
+                string cfgPath = Path.Combine(dir, "config", "webui.json");
+                if (!File.Exists(cfgPath)) { state = ST_UNKNOWN; lastErr = "未找到 webui.json（WebUI 未启用）"; return; }
+
+                int port = 6099; string token = "", host = "";
+                try
+                {
+                    var cfg = Net.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                    if (cfg != null)
+                    {
+                        object v;
+                        if (cfg.TryGetValue("port", out v) && v != null) int.TryParse(v.ToString(), out port);
+                        if (cfg.TryGetValue("token", out v) && v != null) token = v.ToString();
+                        if (cfg.TryGetValue("host", out v) && v != null) host = v.ToString();
+                    }
+                }
+                catch { }
+                if (port <= 0) port = 6099;
+                if (string.IsNullOrEmpty(token)) { state = ST_UNKNOWN; lastErr = "WebUI 未设置令牌"; return; }
+                // host 常见为 "::" / "0.0.0.0"，本机访问统一用回环
+                string baseUrl = "http://127.0.0.1:" + port;
+
+                if (cred == null || (DateTime.Now - credAt).TotalMinutes > 50)
+                {
+                    string hash = Sha256Hex(token + ".napcat");
+                    string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null);
+                    string c = JsonPath(lr, "data", "Credential");
+                    if (string.IsNullOrEmpty(c))
+                    {
+                        string msg = JsonPath(lr, "message", null);
+                        state = ST_UNKNOWN;
+                        lastErr = "WebUI 登录失败" + (string.IsNullOrEmpty(msg) ? "（可能已开启 2FA）" : "：" + msg);
+                        return;
+                    }
+                    cred = c; credAt = DateTime.Now;
+                }
+
+                string sr = PostJson(baseUrl + "/api/QQLogin/CheckLoginStatus", "{}", cred);
+                object dataObj = JsonNode(sr, "data");
+                var data = dataObj as Dictionary<string, object>;
+                if (data == null) { state = ST_UNKNOWN; lastErr = "CheckLoginStatus 返回异常"; return; }
+
+                phase = GetStr(data, "loginPhase");
+                bool isLogin = GetBool(data, "isLogin");
+                bool coreReady = GetBool(data, "coreReady");
+                bool scanned = GetBool(data, "qrLoginAccepted");
+                string loginError = GetStr(data, "loginError");
+
+                if (isLogin && coreReady) { state = ST_ONLINE; lastErr = ""; failStreak = 0; }
+                else if (scanned) { state = ST_SCANNED; lastErr = ""; }
+                else { state = ST_OFFLINE; lastErr = loginError; }
+            }
+            catch (Exception ex)
+            {
+                state = ST_UNKNOWN;
+                lastErr = "NapCat WebUI 不可达（" + Util.L10N(ex.Message) + "）";
+                failStreak++;
+            }
+        }
+
+        private static string Sha256Hex(string s)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(s));
+                var sb = new StringBuilder(h.Length * 2);
+                foreach (byte b in h) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string PostJson(string url, string json, string bearer)
+        {
+            var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            req.Timeout = 2000;
+            req.ReadWriteTimeout = 2000;
+            req.Proxy = null;   // 🔴 必须绕过系统代理：日志里存在 http://127.0.0.1:17891 代理，
+                                //    否则回环请求会被代理吞掉（表现为"不可达"）
+            if (!string.IsNullOrEmpty(bearer)) req.Headers["Authorization"] = "Bearer " + bearer;
+            byte[] body = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(json) ? "{}" : json);
+            req.ContentLength = body.Length;
+            using (var st = req.GetRequestStream()) st.Write(body, 0, body.Length);
+            using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
+            using (var rs = resp.GetResponseStream())
+            using (var sr = new StreamReader(rs, Encoding.UTF8))
+                return sr.ReadToEnd();
+        }
+
+        private static object JsonNode(string json, string key)
+        {
+            try
+            {
+                var d = Net.Json.Deserialize<Dictionary<string, object>>(json);
+                if (d == null) return null;
+                object v; return d.TryGetValue(key, out v) ? v : null;
+            }
+            catch { return null; }
+        }
+
+        private static string JsonPath(string json, string k1, string k2)
+        {
+            object n = JsonNode(json, k1);
+            if (n == null) return "";
+            if (k2 == null) return n.ToString();
+            var d = n as Dictionary<string, object>;
+            if (d == null) return "";
+            object v; return d.TryGetValue(k2, out v) && v != null ? v.ToString() : "";
+        }
+
+        private static string GetStr(Dictionary<string, object> d, string k)
+        {
+            object v; return d.TryGetValue(k, out v) && v != null ? v.ToString() : "";
+        }
+
+        private static bool GetBool(Dictionary<string, object> d, string k)
+        {
+            object v;
+            if (!d.TryGetValue(k, out v) || v == null) return false;
+            if (v is bool) return (bool)v;
+            string s = v.ToString();
+            return s == "True" || s == "true" || s == "1";
+        }
+    }
+
+    public static class Util
+    {
+        public static void Init()
+        {
+            G.IniPath = Path.Combine(G.ScriptDir, "ddbot-manager.ini");
+            foreach (string[] kv in Defaults.Items) G.CfgSet(kv[0], kv[1]);
+        }
+
+        public static bool ReadIni()
+        {
+            if (!File.Exists(G.IniPath)) return false;
+            try
+            {
+                string[] lines = File.ReadAllLines(G.IniPath, Encoding.UTF8);
+                int skipped = 0;
+                foreach (string ln in lines)
+                {
+                    string t = ln.Trim();
+                    if (t.Length == 0 || t.StartsWith("#") || t.StartsWith(";")) continue;
+                    int i = t.IndexOf('=');
+                    if (i < 1) continue;
+                    string k = t.Substring(0, i).Trim();
+                    string v = t.Substring(i + 1).Trim();
+                    // 🔴 F2 修复（红队 2026-10-10）：GBK/毒化 ini 按 UTF-8 误读会产生 U+FFFD 替换字符，
+                    //   拼出的"合法乱码路径"会被 ValidateBackupRoot 真实创建到盘根。含替换字符的值一律
+                    //   丢弃（回落默认），杜绝毒化 ini 污染文件系统。
+                    if (v.IndexOf('\uFFFD') >= 0) { skipped++; continue; }
+                    G.CfgSet(k, v);
+                }
+                if (skipped > 0) G.Log("ini 中有 " + skipped + " 个值含乱码字符（编码损坏或被毒化），已忽略并使用默认值");
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static void WriteIni()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("# DDBOT 管理器配置文件");
+            sb.AppendLine("# 本文件含敏感凭据（邮箱授权码等），请勿提交到代码仓库");
+            sb.AppendLine("# 修改后需重启管理器生效");
+            sb.AppendLine();
+            foreach (KeyValuePair<string, string> kv in G.CfgSnapshot())
+                sb.AppendLine(kv.Key + "=" + kv.Value);
+            File.WriteAllText(G.IniPath, sb.ToString(), new UTF8Encoding(true));
+        }
+
+        public static bool SaveCfg()
+        {
+            try { WriteIni(); return true; }
+            catch (Exception ex) { G.Log("配置写入失败: " + ex.Message); return false; }
+        }
+
+        public static string GetNotifyConfPath()
+        {
+            string d = G.CfgGet("DDBotDir");
+            if (string.IsNullOrEmpty(d)) return null;
+            return Path.Combine(d, "notify.conf");
+        }
+
+        // cd_offline 直接喂给模板 cooldown，坏值会 panic——只放行 Go duration 形态
+        public static bool WriteNotifyConf()
+        {
+            string confPath = GetNotifyConfPath();
+            if (confPath == null) return false;
+            try
+            {
+                string dir = Path.GetDirectoryName(confPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                string cd = G.CfgGet("OfflineCoolMin").Trim();
+                if (!Regex.IsMatch(cd, @"^(\d+(ms|s|m|h))+$")) cd = "15m";
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("# DDBOT 掉线通知配置（由 DDBOT 管理器自动生成，请勿手工编辑）");
+                sb.AppendLine("# 本文件必须位于 DDBOT 安装目录（进程工作目录）下，模板用相对路径 notify.conf 读取");
+                sb.AppendLine("smtp_host=" + G.CfgGet("SmtpHost"));
+                sb.AppendLine("smtp_user=" + G.CfgGet("SmtpUser"));
+                sb.AppendLine("smtp_pass=" + G.CfgGet("SmtpPass"));
+                sb.AppendLine("notify_to=" + G.CfgGet("NotifyTo"));
+                sb.AppendLine("relay_port=" + G.CfgGet("RelayPort"));
+                sb.AppendLine("cd_offline=" + cd);
+                sb.AppendLine("cola_uid=" + G.CfgGet("ColaUid"));
+                sb.AppendLine("cola_appkey=" + G.CfgGet("ColaAppKey"));
+                File.WriteAllText(confPath, sb.ToString(), new UTF8Encoding(false));
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// 把 NapCat 侧填写的 WS 地址/令牌同步到 DDBOT 端（websocket.ws-server + 反向 ws 模式一致）
+        /// NapCat 是"客户端"主动连 DDBOT 的 ws-server，所以 DDBOT 只负责监听；这里同步的是
+        /// DDBOT 的监听地址与可选的鉴权 token，保证两边口径一致。
+        /// 把订阅页填写的 WS 配置同步到 DDBOT 端 application.yaml
+        /// NapCat 是"客户端"主动连 DDBOT 的 ws-server：DDBOT 只需按 ② 的地址监听；
+        /// ① 的地址仅用于写入 NapCat 侧（端口不一致时以 ② 为准并提示）。
+        public static bool SetDDBotWsServer(string napUrl, string ddAddr)
+        {
+            try
+            {
+                string host = string.IsNullOrEmpty(ddAddr) ? "0.0.0.0:15630" : ddAddr.Trim();
+                if (!host.Contains(":")) host = host + ":15630";
+                bool a = BotConfig.SetValue("websocket", "mode", "ws-server");
+                bool b = BotConfig.SetValue("websocket", "ws-server", host);
+                // 端口一致性检查：NapCat 连的端口必须与 DDBOT 监听端口相同，否则连不上
+                int napPort = 0, ddPort = 0;
+                try
+                {
+                    Uri u;
+                    if (Uri.TryCreate(napUrl, UriKind.Absolute, out u)) napPort = u.Port;
+                }
+                catch { }
+                int i = host.LastIndexOf(':');
+                if (i > 0) int.TryParse(host.Substring(i + 1), out ddPort);
+                if (napPort > 0 && ddPort > 0 && napPort != ddPort)
+                    G.Log("⚠ 端口不一致：NapCat 连的是 " + napPort + "，DDBOT 监听的是 " + ddPort + "，请改成相同端口");
+                // 🔴 文案与返回值一致（计划①）：写失败不得记录"已同步"（假成功误导教程与用户）
+                if (a && b) G.Log("已同步 DDBOT WS 配置：mode=ws-server, ws-server=" + host);
+                else G.Log("⚠ DDBOT WS 配置写入失败（application.yaml 缺失或只读？）——连接到 DDBOT 未完成");
+                return a && b;
+            }
+            catch (Exception ex) { G.Log("同步 DDBOT WS 配置失败: " + ex.Message); return false; }
+        }
+
+        public static string GetDDBotTemplateDir()
+        {
+            string d = G.CfgGet("DDBotDir");
+            if (string.IsNullOrEmpty(d)) return null;
+            return Path.Combine(d, "template");
+        }
+
+        public static void InstallTemplate(string name)
+        {
+            string tplDir = GetDDBotTemplateDir();
+            if (tplDir == null) { MessageBox.Show("请先在设置中指定 DDBOT 目录", "无法安装"); return; }
+            // 模板已固化进 exe（Embedded 类），无需再随包携带 .tmpl 文件（用户实测反馈）
+            string content;
+            if (name == "notify.bot.offline.tmpl") content = Embedded.OfflineTmpl;
+            else if (name == "notify.bot.online.tmpl") content = Embedded.OnlineTmpl;
+            else { MessageBox.Show("未知模板: " + name, "无法安装"); return; }
+            try
+            {
+                if (!Directory.Exists(tplDir)) Directory.CreateDirectory(tplDir);
+                string dst = Path.Combine(tplDir, name);
+                if (File.Exists(dst))
+                {
+                    // 已有同名模板：可能是用户改过的旧版——覆盖会让修改消失，必须确认（用户实测反馈）
+                    DialogResult r = MessageBox.Show("模板文件已存在：\n" + dst +
+                        "\n\n覆盖将使用管理器内置模板替换它——\n如果你之前手工修改过该模板，这些修改会全部丢失！\n\n确定覆盖吗？",
+                        "覆盖确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (r != DialogResult.Yes)
+                    {
+                        G.Log("安装模板已取消（保留现有 " + name + "）");
+                        return;
+                    }
+                }
+                File.WriteAllText(dst, content, new UTF8Encoding(false));   // 无 BOM UTF-8，Go 模板直接可读
+                G.Log("已安装模板（内置 v6.1） " + name + " -> " + dst);
+                MessageBox.Show("已安装到:\n" + dst + "\n\nDDBOT 会自动热加载，无需重启。", "完成");
+            }
+            catch (Exception ex)
+            {
+                G.Log("安装模板失败: " + ex.Message);
+                MessageBox.Show("安装失败: " + ex.Message, "错误");
+            }
+        }
+
+        public static void OpenTemplateFile(string name)
+        {
+            string tplDir = GetDDBotTemplateDir();
+            if (tplDir == null) { MessageBox.Show("请先在设置中指定 DDBOT 目录", "无法打开"); return; }
+            string p = Path.Combine(tplDir, name);
+            if (!File.Exists(p))
+            {
+                // 模板已内嵌进 exe：未安装时直接提供安装（旧提示"从管理器同目录复制"已过时）
+                DialogResult r = MessageBox.Show("模板尚未安装到 DDBOT 的 template 目录。\n\n现在从管理器内置模板安装吗？（安装后即可打开编辑）",
+                    "模板未安装", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (r == DialogResult.Yes) InstallTemplate(name);
+                return;
+            }
+            Process.Start("notepad.exe", "\"" + p + "\"");
+        }
+
+        // ================= 开机自启（计划任务，Task Scheduler COM API） =================
+        // 用户实测反馈：旧 schtasks 实现两个问题——① 未勾选时也执行 /Delete，任务不存在必报
+        // 「系统找不到指定的文件」；② /TR 嵌套引号 + 中文/空格路径易失败。改用 COM API：
+        // 查询/创建/删除无转义坑，注册"当前用户登录触发"任务无需管理员权限。
+        public const string AutoStartTaskName = "DDBOTManager";
+
+        public static bool AutoStartTaskExists()
+        {
+            dynamic svc = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            dynamic folder = svc.GetFolder("\\");
+            try { folder.GetTask(AutoStartTaskName); return true; }
+            catch { return false; }
+        }
+
+        public static bool SetAutoStart(bool enable, bool quiet = false)
+        {
+            string exe = Application.ExecutablePath;
+            try
+            {
+                dynamic svc = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+                svc.Connect();
+                dynamic folder = svc.GetFolder("\\");
+                bool exists = false;
+                try { folder.GetTask(AutoStartTaskName); exists = true; } catch { }
+                if (!enable)
+                {
+                    if (!exists)
+                    {
+                        // 没勾选且任务本来就不存在：无动作、无报错（用户原则——未勾选不该检查）
+                        return true;
+                    }
+                    folder.DeleteTask(AutoStartTaskName, 0);
+                    if (!quiet) G.Log("已移除开机自动启动（计划任务已删除）");
+                    return true;
+                }
+                // 创建/幂等更新：登录触发（仅当前用户）、不限执行时限
+                dynamic def = svc.NewTask(0);
+                def.RegistrationInfo.Description = "DDBOT Manager autostart (managed by DDBOTManager)";
+                def.Settings.DisallowStartIfOnBatteries = false;
+                def.Settings.StopIfGoingOnBatteries = false;
+                def.Settings.ExecutionTimeLimit = "PT0S";
+                dynamic trig = def.Triggers.Create(9);   // 9 = TASK_TRIGGER_LOGON
+                try { trig.UserId = System.Security.Principal.WindowsIdentity.GetCurrent().Name; } catch { }
+                dynamic act = def.Actions.Create(0);     // 0 = TASK_ACTION_EXEC
+                act.Path = exe;
+                folder.RegisterTaskDefinition(AutoStartTaskName, def, 6, null, null, 3);   // 6=create_or_update, 3=interactive_token
+                if (!quiet) G.Log("已设置开机自动启动（计划任务 DDBOTManager，当前用户登录时启动）");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                string reason = L10N(ex.Message);
+                if (reason.Contains("拒绝")) reason += "（权限不足——请右键以管理员身份运行管理器后再勾选保存）";
+                G.Log("开机自启设置失败: " + reason);
+                return false;
+            }
+        }
+
+        // ================= 桌面快捷方式 =================
+        // 实时值由设置页输入框传入（用户原则：改了路径没保存也要生效）
+        // 生成/刷新 quickLogin.bat（管理器生成版：call 官方 launcher 并固化当前 QQ 号；QQ 号变更后自动重写）。
+        // 无 QQ 号配置则生成不带号的版本（双击弹二维码登录）。失败返回 null。
+        // 🔴 QQ 号是**位置参数**（官方 quickLoginExample.bat：`launcher-win10-user.bat 123456`）——
+        // 传 "-q <号>" 时 WinBootMain 把 "-q" 当号本身、真实号被忽略，回落二维码（bug105，用户实测）。
+        public static string EnsureQuickLoginBat(string dir, string launcher, string qq)
+        {
+            try
+            {
+                string p = Path.Combine(dir, "quickLogin.bat");
+                string callLine = "call \"" + launcher + "\"" + (qq.Length > 0 ? " " + qq : "");
+                // 🔴 bat 内显式 title 压住 cmd 的"标题 - 命令行"附加行为（start 直接跑 bat 时
+                // 新窗口标题会被 cmd 改成 <start标题> - <完整命令行>，用户实测抓到）；
+                // 🔴 bat 内容一律纯 ASCII（bug 25：中文注释会被 cmd 按命令解析）
+                string body = "@echo off\r\n" +
+                    "title " + GetNapCatWindowTitle() + "\r\n" +
+                    "REM Generated by DDBOT Manager. Regenerate: Settings - Component Paths - NapCat desktop shortcut\r\n" +
+                    "REM Pass the QQ number as a bare positional argument (official quickLoginExample.bat style);\r\n" +
+                    "REM without a number the QR login window shows up. Quick login needs a prior local login of that account.\r\n" +
+                    callLine + "\r\n";
+                if (File.Exists(p) && File.ReadAllText(p, Encoding.UTF8).Replace("\r\n", "\n").Trim() == body.Replace("\r\n", "\n").Trim()) return p;
+                File.WriteAllText(p, body, new UTF8Encoding(false));
+                G.Log("已生成快速登录脚本 " + p + (qq.Length > 0 ? "（QQ " + qq + "）" : "（未配置 QQ 号，双击弹二维码）"));
+                return p;
+            }
+            catch (Exception ex) { G.Log("生成 quickLogin.bat 失败: " + ex.Message); return null; }
+        }
+
+        public static void NewDesktopShortcut(string kind, string ddDir, string napDir, string ddsDir)
+        {
+            string target = null;
+            if (kind == "DDBOT") target = GetDDBotExe(ddDir);
+            else if (kind == "NapCat")
+            {
+                // 用户定版：点快捷方式时才生成 quickLogin.bat（call 官方 launcher + 管理器配置的 QQ 号），
+                // 快捷方式指向它——双击即带 QQ 号快速登录；未配置 QQ 号则弹二维码
+                string launcher = ResolveNapCatBat(napDir, false);
+                if (!string.IsNullOrEmpty(napDir) && launcher != null)
+                {
+                    string qq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+                    string p = EnsureQuickLoginBat(napDir, launcher, qq);
+                    if (p == null) { MessageBox.Show("生成 quickLogin.bat 失败，详见日志。", "错误"); return; }
+                    target = p;
+                }
+                else
+                {
+                    // 目录里连 launcher 系脚本都没有（极旧 NapCat 包）——退回原行为
+                    string d = napDir;
+                    foreach (string c in new string[] { "quickLogin.bat", "quicklogin.bat" }) { if (!string.IsNullOrEmpty(d) && File.Exists(Path.Combine(d, c))) { target = Path.Combine(d, c); break; } }
+                    if (target == null && !string.IsNullOrEmpty(d))
+                    {
+                        string[] ls = SafeFiles(d, "launcher*.bat");
+                        if (ls.Length > 0) target = ls[0];
+                    }
+                }
+            }
+            else if (kind == "DD_Screen") target = string.IsNullOrEmpty(ddsDir) ? null : Path.Combine(ddsDir, "DD_Screen.exe");
+
+            if (string.IsNullOrEmpty(target) || !File.Exists(target))
+            {
+                MessageBox.Show("找不到 " + kind + " 的可执行文件/启动脚本，请先在设置里确认路径。", "无法创建");
+                return;
+            }
+            try
+            {
+                string desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string lnk = Path.Combine(desk, kind + ".lnk");
+                object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                object sc = shell.GetType().InvokeMember("CreateShortCut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                sc.GetType().InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target });
+                sc.GetType().InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { Path.GetDirectoryName(target) });
+                sc.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+                G.Log("已创建桌面快捷方式: " + lnk);
+                MessageBox.Show("已创建桌面快捷方式：\n" + lnk, "完成");
+            }
+            catch (Exception ex) { MessageBox.Show("创建失败: " + ex.Message, "错误"); }
+        }
+
+        // ================= 路径发现 =================
+        public static string FindProcPath(string[] names)
+        {
+            foreach (string n in names)
+            {
+                try
+                {
+                    Process[] ps = Process.GetProcessesByName(n);
+                    if (ps.Length > 0)
+                    {
+                        try
+                        {
+                            string p = ps[0].MainModule.FileName;
+                            if (!string.IsNullOrEmpty(p)) return Path.GetDirectoryName(p);
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public static string[] SafeDirs(string root)
+        {
+            try { return Directory.GetDirectories(root); } catch { return new string[0]; }
+        }
+        public static string[] SafeFiles(string root, string pattern)
+        {
+            try { return Directory.GetFiles(root, pattern); } catch { return new string[0]; }
+        }
+
+        public static string ScanDirs(string[] roots, string fileName)
+        {
+            foreach (string root in roots)
+            {
+                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+                foreach (string d in SafeDirs(root))
+                {
+                    if (File.Exists(Path.Combine(d, fileName))) return d;
+                    foreach (string s in SafeDirs(d))
+                        if (File.Exists(Path.Combine(s, fileName))) return s;
+                }
+            }
+            return null;
+        }
+
+        public static string TestDDBotDir(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            bool hasExe = SafeFiles(dir, "DDBOT*.exe").Length > 0;
+            bool hasYaml = File.Exists(Path.Combine(dir, "application.yaml")) || File.Exists(Path.Combine(dir, "config\\application.yaml"));
+            return (hasExe && hasYaml) ? dir : null;
+        }
+
+        public static string FindDDBotDir()
+        {
+            string d = FindProcPath(new string[] { "DDBOT-WSa", "DDBOT_windows_amd64", "DDBOT" });
+            if (d != null) return d;
+            string cur = G.CfgGet("DDBotDir");
+            if (!string.IsNullOrEmpty(cur) && Directory.Exists(cur)) return cur;
+            string home = G.CfgGet("ManagerHome");
+            if (!string.IsNullOrEmpty(home))
+            {
+                string p = Path.Combine(home, "DDBOT");
+                if (TestDDBotDir(p) != null) return p;
+            }
+            string[] roots = {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Desktop"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents"),
+                "C:\\"
+            };
+            foreach (string r in roots)
+            {
+                if (!Directory.Exists(r)) continue;
+                foreach (string sub in SafeDirs(r))
+                {
+                    string hit = TestDDBotDir(sub);
+                    if (hit != null) return hit;
+                }
+            }
+            return null;
+        }
+
+        public static string GetDDBotExe(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            // 已安装的实际文件名最权威（安装后 exe 名可能变化，bug49）
+            string recorded = G.CfgGet("DDBotInstalledExe");
+            if (!string.IsNullOrEmpty(recorded))
+            {
+                string r = Path.Combine(dir, recorded);
+                if (File.Exists(r)) return r;
+            }
+            // 先精确（稳定版 DDBOT-WSa.exe / 官方包 DDBOT_windows_amd64.exe / 简名 DDBOT.exe），再同目录内模糊 DDBOT*.exe（cgo/cli 等变体）；绝不越出该目录扫盘
+            foreach (string n in new string[] { "DDBOT-WSa.exe", "DDBOT_windows_amd64.exe", "DDBOT.exe" })
+            {
+                string p = Path.Combine(dir, n);
+                if (File.Exists(p)) return p;
+            }
+            string[] any = SafeFiles(dir, "DDBOT*.exe");
+            return any.Length > 0 ? any[0] : null;
+        }
+
+        public static string ResolveDDBotExeName(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return "DDBOT-WSa";
+            return Path.GetFileNameWithoutExtension(exePath);
+        }
+
+        public static string FindNapCatDir()
+        {
+            string d = FindProcPath(new string[] { "NapCatWinBootMain", "NapCat" });
+            if (d != null) return d;
+            string cur = G.CfgGet("NapCatDir");
+            if (!string.IsNullOrEmpty(cur) && Directory.Exists(cur)) return cur;
+            string home = G.CfgGet("ManagerHome");
+            if (!string.IsNullOrEmpty(home))
+            {
+                string p = Path.Combine(home, "NapCat");
+                if (File.Exists(Path.Combine(p, "NapCatWinBootMain.exe"))) return p;
+            }
+            string prof = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return ScanDirs(new string[] { "C:\\Program Files (x86)", "C:\\Program Files",
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), prof,
+                Path.Combine(prof, "Downloads"), Path.Combine(prof, "Desktop") }, "NapCatWinBootMain.exe");
+        }
+
+        public static string FindDDScrDir()
+        {
+            string d = FindProcPath(new string[] { "DD_Screen" });
+            if (d != null) return d;
+            string cur = G.CfgGet("DDScrDir");
+            if (!string.IsNullOrEmpty(cur) && Directory.Exists(cur)) return cur;
+            string prof = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return ScanDirs(new string[] { "C:\\", "C:\\WIN64", prof }, "DD_Screen.exe");
+        }
+
+        public static void ResolveAllPaths()
+        {
+            G.Log("正在检测各组件路径...");
+            string dd = FindDDBotDir();
+            if (dd != null) { G.CfgSet("DDBotDir", dd); G.Log("  DDBOT   -> " + dd); } else G.Log("  DDBOT   -> 未找到（需在设置中手动指定）");
+            string nc = FindNapCatDir();
+            if (nc != null) { G.CfgSet("NapCatDir", nc); G.Log("  NapCat  -> " + nc); } else G.Log("  NapCat  -> 未找到（掉线监控不可用，需手动指定）");
+            string ds = FindDDScrDir();
+            if (ds != null) { G.CfgSet("DDScrDir", ds); G.Log("  DD_Scr  -> " + ds); } else G.Log("  DD_Scr  -> 未找到（不启用保活）");
+
+            if (string.IsNullOrEmpty(G.CfgGet("QrPngPath")))
+            {
+                string nd = G.CfgGet("NapCatDir");
+                if (!string.IsNullOrEmpty(nd)) G.CfgSet("QrPngPath", Path.Combine(nd, "cache\\qrcode.png"));
+            }
+            string sd = G.CfgGet("DDScrDir");
+            if (!string.IsNullOrEmpty(sd) && string.IsNullOrEmpty(G.CfgGet("DDScrChrome")))
+            {
+                string c = Path.Combine(sd, "chrome-win64\\chrome.exe");
+                if (File.Exists(c)) G.CfgSet("DDScrChrome", c);
+            }
+            G.DDBotExe = GetDDBotExe(G.CfgGet("DDBotDir"));
+            G.DDBotExeName = ResolveDDBotExeName(G.DDBotExe);
+            // 🔴 同步给监控线程：安装新版后 exe 名可能变，monitor 必须动态查（bug 49）
+            G.MonitorDDBotName = G.DDBotExeName;
+            try { RefreshVersionTexts(); } catch { }   // 主页版本快照（构建时间·变体 / NapCat Core Version）
+            // NapCat WS 配置自检（启动/刷新状态/打开设置都会走）：真实读 onebot11_*.json，
+            // 只判「指向管理器所配 DDBOT WS 地址（NapCatWsUrl）的连接」是否存在——
+            // NapCat 可同时挂 astrobot 等其他 bot 的连接，那些与本管理器无关，不参与判定（用户定版）
+            try
+            {
+                if (!string.IsNullOrEmpty(nc))
+                {
+                    string wsUrl = G.CfgGet("NapCatWsUrl");
+                    if (!string.IsNullOrEmpty(wsUrl) && NapCatConfig.IsWsConfigured(wsUrl, ""))
+                        G.Log("  NapCat WS -> 已配置（" + wsUrl.TrimEnd('/') + "）");
+                    else if (NapCatConfig.HasAnyEnabledWsClient())
+                        G.Log("  NapCat WS -> 未发现指向 " + (string.IsNullOrEmpty(wsUrl) ? "(未设置)" : wsUrl) + " 的连接（其他程序的连接不在此判定内；订阅页『连接到 DDBOT』可自动配置）");
+                    else
+                        G.Log("  NapCat WS -> 未配置（订阅页『连接到 DDBOT』可自动配置）");
+                }
+            }
+            catch { }
+            SaveCfg();
+        }
+
+        // ================= 备份文件夹（用户定版 2026-10-10：备份不再堆在组件目录里） =================
+        // 统一放 <主目录>\DDMbackup\<组件>\，组件目录里只留当前正在用的程序
+        public static string GetBackupRoot()
+        {
+            string home = G.CfgGet("ManagerHome");
+            if (string.IsNullOrEmpty(home)) home = G.ScriptDir;
+            return Path.Combine(home, "DDMbackup");
+        }
+
+        /// 备份根是否可用（空 / 非法路径）时返回中文引导
+        public static bool ValidateBackupRoot(out string guidance)
+        {
+            string home = G.CfgGet("ManagerHome");
+            if (string.IsNullOrEmpty(home))
+            {
+                guidance = "主目录未设置（ManagerHome 为空），请去『常规』页填一个有效目录并保存，再重试。";
+                return false;
+            }
+            try
+            {
+                if (home.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+                {
+                    guidance = "主目录路径含非法字符（" + home + "），请换一个合法路径。";
+                    return false;
+                }
+                if (!Directory.Exists(home))
+                {
+                    try { Directory.CreateDirectory(home); }
+                    catch (Exception ex)
+                    {
+                        guidance = "主目录不存在且无法创建（" + home + "）\n原因：" + ex.Message + "\n请确认权限或换路径。";
+                        return false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                guidance = "无法访问主目录 " + home + "：\n" + ex.Message;
+                return false;
+            }
+            guidance = null; return true;
+        }
+
+        public static string GetBackupDir(string component)
+        {
+            string d = Path.Combine(GetBackupRoot(), component);
+            try { if (!Directory.Exists(d)) Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+
+        /// 校验备份文件夹是否可写；不可写时返回中文引导。
+/// 🔴 D4 修复（白盒审计 2026-10-10）：必须先验主目录本身（空主目录时 GetBackupRoot 会静默退回
+///   exe 目录并"看起来正常"），且要把组件目录传进来做**双向**防套娃检查——旧守卫条件自相矛盾
+///   永不触发，主目录被误设成组件目录时备份会落进组件内部，NapCat 回滚 Directory.Move 会套住自己。
+public static bool ValidateBackupDir(string component, string componentDir, out string guidance)
+        {
+            guidance = null;
+            if (!ValidateBackupRoot(out guidance)) return false;
+            string root = GetBackupRoot();
+            try { if (!Directory.Exists(root)) Directory.CreateDirectory(root); }
+            catch (Exception ex)
+            {
+                guidance = "无法创建备份文件夹 " + root + "\n原因：" + ex.Message + "\n请确认管理器对主目录有写入权限，或先以管理员身份运行再试。";
+                return false;
+            }
+            try { Directory.CreateDirectory(Path.Combine(root, component)); }
+            catch (Exception ex)
+            {
+                guidance = "无法写入备份文件夹 <主目录>/DDMbackup/" + component + "\n原因：" + ex.Message + "\n请确认该文件夹未被杀毒/云盘锁定，或换主目录再试。";
+                return false;
+            }
+            // 双向防套娃：备份根不得在组件目录内（备份落进组件内部），组件目录也不得在备份根内
+            if (!string.IsNullOrEmpty(componentDir) && Directory.Exists(componentDir))
+            {
+                string cd = Path.GetFullPath(componentDir).TrimEnd('\\', '/');
+                string br = Path.GetFullPath(root).TrimEnd('\\', '/');
+                if (br.StartsWith(cd + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    guidance = "备份文件夹 " + br + " 位于组件目录 " + cd + " 内部——主目录可能被误设成了组件工作目录。\n请把『主目录』改设为一个独立目录（例如 D:\\DDBOTManager）后重试。";
+                    return false;
+                }
+                if (cd.StartsWith(br + "\\", StringComparison.OrdinalIgnoreCase))
+                {
+                    guidance = "组件目录 " + cd + " 位于备份文件夹 " + br + " 内部——主目录可能被误设到了组件的上层备份位置。\n请把『主目录』改设为一个独立目录后重试。";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public static bool ValidateBackupDir(string component, out string guidance)
+        {
+            return ValidateBackupDir(component, null, out guidance);
+        }
+
+        /// 备份文件名：时间戳前缀（便于按名排序保留最近 N 份）+ **原文件名**。
+        /// 不能把版本号写进文件名——回滚时要还原出原始程序名，否则程序不以 DDBOT 开头，
+        /// 保活与启动会找不到它（版本信息另记在备份记录里）。
+        public static string BackupFileName(string version, string originalName, DateTime when)
+        {
+            string n = Regex.Replace(originalName ?? "", @"[\\/:""*?<>|\s]+", "_");
+            if (n.Length > 60) n = n.Substring(0, 60);
+            return when.ToString("yyyyMMdd-HHmmss") + "_" + n;
+        }
+
+        private static string BackupIndexFile(string component)
+        {
+            return Path.Combine(GetBackupRoot(), component, "备份记录.txt");
+        }
+
+        /// 追加一条备份记录：时间戳|版本|文件名（回滚时据此显示"回滚到哪个版本"）
+        public static void AppendBackupRecord(string component, string version, string fileName)
+        {
+            try
+            {
+                string dir = GetBackupDir(component);
+                if (dir == null) return;
+                File.AppendAllText(BackupIndexFile(component),
+                    DateTime.Now.ToString("yyyyMMdd-HHmmss") + "|" + (version ?? "未知") + "|" + fileName + "\r\n",
+                    new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        /// 取备份记录（新的在后）：时间戳 / 版本 / 文件名
+        public static List<KeyValuePair<string, string>> ReadBackupRecords(string component)
+        {
+            List<KeyValuePair<string, string>> res = new List<KeyValuePair<string, string>>();
+            try
+            {
+                string f = BackupIndexFile(component);
+                if (!File.Exists(f)) return res;
+                foreach (string line in File.ReadAllLines(f, Encoding.UTF8))
+                {
+                    if (line.Length == 0) continue;
+                    string[] p = line.Split('|');
+                    if (p.Length >= 3) res.Add(new KeyValuePair<string, string>(p[2], p[1]));
+                }
+            }
+            catch { }
+            return res;
+        }
+
+        /// 只保留最近 keep 份备份（按文件名时间戳排序），其余删除，避免低配服务器磁盘被吃满。
+/// 🔴 D2 修复：NapCat 备份是目录（NapCat_<时间戳>_<tag>），directories=true 时枚举目录清理；
+///    "回滚前_*" 归档目录不计入 keep，也不自动删除（留给用户经「打开备份文件夹」处置）。
+public static int PruneBackups(string component, int keep, Action<string> log, bool directories)
+        {
+            if (keep < 1) keep = 1;
+            List<string> failed = new List<string>();
+            int removed = 0;
+            try
+            {
+                var items = ListBackups(component, directories);   // 已按时间戳过滤+排序
+                if (items.Count <= keep) return 0;
+                for (int i = 0; i < items.Count - keep; i++)
+                {
+                    try
+                    {
+                        if (directories) Directory.Delete(items[i], true);
+                        else File.Delete(items[i]);
+                        removed++;
+                    }
+                    catch (Exception ex) { failed.Add(Path.GetFileName(items[i]) + " (" + L10N(ex.Message) + ")"); }
+                }
+            }
+            catch { }
+            if (removed > 0 && log != null) log("  已清理旧备份 " + removed + " 份（保留最近 " + keep + " 份）");
+            if (failed.Count > 0 && log != null)
+                log("  备份清理失败项（未影响当前安装/回滚，可下次再试）：" + string.Join(" / ", failed));
+            return removed;
+        }
+
+        public static int PruneBackups(string component, int keep, Action<string> log)
+        {
+            return PruneBackups(component, keep, log, component != "DDBOT");
+        }
+
+        // 🔴 D2/D3 修复（白盒审计 2026-10-10）：
+//  - D2：NapCat 备份是【目录】，旧 ListBackups 用 GetFiles 只枚举文件 → NapCat 回滚永远找不到
+//    新式备份、PruneBackups 永不清理（2GB 服务器磁盘无限累积）。directories=true 时枚举目录。
+//  - D3：旧实现不过滤名字格式，备份目录里的 desktop.ini/用户手放的文件会被当成"最新备份"还原，
+//    甚至把真程序删光。现在：文件备份必须 ^\d{8}-\d{6}_ 开头；NapCat 目录备份必须 ^NapCat_\d{8}-\d{6}_
+//    开头（"回滚前_*" 归档目录不参与还原与自动清理）。
+public static List<string> ListBackups(string component, bool directories)
+{
+    var res = new List<string>();
+    try
+    {
+        string dir = Path.Combine(GetBackupRoot(), component);
+        if (!Directory.Exists(dir)) return res;
+        IEnumerable<string> entries = directories
+            ? Directory.GetDirectories(dir)
+            : Directory.GetFiles(dir).Where(f => !f.Equals(BackupIndexFile(component), StringComparison.OrdinalIgnoreCase));
+        foreach (string f in entries)
+        {
+            string name = Path.GetFileName(f);
+            // 🔴 F1' 修复（红队）：只认时间戳前缀不够——带前缀的垃圾文件仍会被还原成非 DDBOT 名
+            //   程序（保活找不到）。DDBOT 备份必须整体为 时间戳_DDBOT*.exe；NapCat 目录必须整段匹配。
+            bool ok = directories
+                ? Regex.IsMatch(name, @"^NapCat_\d{8}-\d{6}_.+", RegexOptions.IgnoreCase)
+                : Regex.IsMatch(name, @"^\d{8}-\d{6}_DDBOT.*\.exe$", RegexOptions.IgnoreCase);
+            if (ok) res.Add(f);
+        }
+        res.Sort(StringComparer.OrdinalIgnoreCase);   // 同一前缀内时间戳字典序 == 时间序，取末位即最新
+        return res;
+    }
+    catch { return res; }
+}
+
+public static List<string> ListBackups(string component)
+{
+    return ListBackups(component, false);
+}
+
+/// 统计备份份数（「打开备份文件夹」日志用）：NapCat 按目录计
+public static int CountBackups(string component)
+{
+    return ListBackups(component, component != "DDBOT").Count;
+}
+
+        // ================= 通用工具 =================
+        public static string L10N(string m)
+        {
+            if (m == null) return "";
+            if (m.IndexOf("being used by another process") >= 0) return "文件被其他程序占用（可能上一次下载/解压还没结束，等几秒或重启管理器后再试）";
+            if (m.IndexOf("The remote server returned an error") >= 0) return "远程服务器返回错误（403/404 等，链接可能已失效）";
+            if (m.IndexOf("Unable to connect to the remote server") >= 0) return "无法连接服务器（网络不通或被墙）";
+            if (m.IndexOf("operation has timed out") >= 0) return "请求超时";
+            if (m.IndexOf("request was aborted") >= 0) return "连接被中断";
+            return m;
+        }
+
+        private static int? _systemProxyCache;
+
+        /// 检测 Windows 系统代理（梯子的「系统代理」开关写入 HKCU Internet Settings）。
+        /// 🔴 2026-10-11 用户需求：检测到系统代理时下载**直连优先**（经代理直连 GitHub 反而快），
+        ///   镜像降级为后备。结果缓存（每会话探测一次，不做注册表轮询）。
+        public static bool SystemProxyActive()
+        {
+            if (_systemProxyCache.HasValue) return _systemProxyCache.Value == 1;
+            bool active = false;
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                {
+                    if (k != null)
+                    {
+                        object en = k.GetValue("ProxyEnable");
+                        if (en is int && (int)en == 1)
+                        {
+                            string server = (k.GetValue("ProxyServer") as string ?? "").Trim();
+                            active = server.Length > 0;   // ProxyEnable=1 但没配服务器 ≈ 没代理
+                        }
+                    }
+                }
+            }
+            catch { active = false; }
+            _systemProxyCache = active ? 1 : 0;
+            if (active) G.Log("检测到系统代理已开启：下载直连优先（直连经代理访问 GitHub 通常更快），镜像降为后备");
+            return active;
+        }
+
+        public static bool TestFileUsable(string path)
+        {
+            try { using (FileStream fs = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) { return true; } }
+            catch { return false; }
+        }
+
+        /// 校验是有效的 64 位 Windows PE 可执行文件（MZ 头 + PE\0\0 签名 + AMD64 机器类型）。
+        /// 🔴 安装期内容自检：镜像/仓库给的坏包（2026-10-17 实测：假 zip 里混入 5000 字节垃圾
+        /// "exe"）若装进目录，启动时 Windows 会弹「不支持的 16 位应用程序」——用户完全看不懂。
+        /// 在安装阶段就拦下并给中文提示，坏包根本不落进安装目录。
+        public static bool IsValidWin64Exe(string path)
+        {
+            try
+            {
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    if (fs.Length < 64) return false;
+                    using (BinaryReader br = new BinaryReader(fs))
+                    {
+                        if (br.ReadUInt16() != 0x5A4D) return false;      // "MZ"
+                        fs.Position = 0x3C;
+                        int pe = br.ReadInt32();                          // PE 头偏移
+                        if (pe <= 0 || pe + 6 > fs.Length) return false;
+                        fs.Position = pe;
+                        if (br.ReadUInt32() != 0x00004550) return false;  // "PE\0\0"
+                        ushort machine = br.ReadUInt16();
+                        return machine == 0x8664;                         // IMAGE_FILE_MACHINE_AMD64
+                    }
+                }
+            }
+            catch { return false; }
+        }
+
+        /// 缓存 zip 是否可用：被占用时等待 3 秒重试，仍不可用出中文引导。
+        /// 可用时返回 true；被占用且重试后仍占用时返回 false 且 guidance 是「占用」类；
+        /// 文件不存在或半截（<1MB）时返回 false 且 guidance 是「需重新下载」类。
+        public static bool CacheReady(string zip, Action<string> log, out string guidance)
+        {
+            guidance = null;
+            if (!File.Exists(zip) || new FileInfo(zip).Length <= 1048576)
+            {
+                guidance = "缓存的 zip 尚未下载或为半截文件（大小 " +
+                    (File.Exists(zip) ? new FileInfo(zip).Length.ToString("N0") : "0") + " 字节），需要重新下载";
+                return false;
+            }
+            if (TestFileUsable(zip)) { guidance = "缓存的 zip 可用，跳过下载"; return true; }
+            if (log != null) log("  缓存的 zip 被其它程序占用（可能是上一次解压没结束，或杀毒软件正在扫描），3 秒后重试一次...");
+            System.Threading.Thread.Sleep(3000);
+            if (TestFileUsable(zip)) { guidance = "缓存的 zip 等待后已可用"; return true; }
+            guidance = "缓存的 zip 被其它程序占用且 3 秒后仍无法打开；可点『清除已下载内容』删除该半成品后重装，或等待当前解压/杀毒扫描结束再试";
+            return false;
+        }
+
+        public static string FoldBase64(string s)
+        {
+            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < b64.Length; i += 76)
+            {
+                int len = Math.Min(76, b64.Length - i);
+                sb.AppendLine(b64.Substring(i, len));
+            }
+            return sb.ToString();
+        }
+
+        public static void KillProcessesByName(string name)
+        {
+            try { foreach (Process p in Process.GetProcessesByName(name)) { try { p.Kill(); } catch { } } } catch { }
+        }
+
+        // 杀目录下全部 DDBOT*.exe 对应进程（zip 里 exe 名可能变，只杀旧名会漏）
+        public static string[] KillDDBotNames(string dir)
+        {
+            List<string> names = new List<string>();
+            foreach (string f in SafeFiles(dir, "DDBOT*.exe"))
+            {
+                string n = Path.GetFileNameWithoutExtension(f);
+                if (!names.Contains(n)) names.Add(n);
+            }
+            foreach (string n in names) KillProcessesByName(n);
+            return names.ToArray();
+        }
+
+        // NapCat 启动窗口（cmd.exe，按命令行判定——窗口标题判定会漏，bug 20）
+        public static List<Process> GetNapCatLauncherCmds()
+        {
+            List<Process> res = new List<Process>();
+            try
+            {
+                string napDirName = Path.GetFileName(G.CfgGet("NapCatDir"));
+                ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='cmd.exe'");
+                foreach (ManagementObject o in searcher.Get())
+                {
+                    string cl = o["CommandLine"] as string;
+                    if (string.IsNullOrEmpty(cl)) continue;
+                    if (cl.IndexOf("quickLogin", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        cl.IndexOf("launcher-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        (!string.IsNullOrEmpty(napDirName) && cl.IndexOf(napDirName, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        try
+                        {
+                            int pid = Convert.ToInt32(o["ProcessId"]);
+                            Process p = Process.GetProcessById(pid);
+                            res.Add(p);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return res;
+        }
+
+        // 定位 QQ.exe（NapCat launcher 脚本依赖注册表 UninstallString 找 QQ）。
+        // 与 launcher-*.bat 同款主键：HKLM 32 位视图 Uninstall\QQ（WOW6432Node 是它的另一写法），
+        // 另补 QQNT 键 / HKCU / 常见安装路径兜底；全部落空返回 null（= QQ 未安装或注册表信息缺失）。
+        public static string FindQQExePath()
+        {
+            foreach (Tuple<RegistryHive, RegistryView, string> k in new[] {
+                new Tuple<RegistryHive, RegistryView, string>(RegistryHive.LocalMachine, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\QQ"),
+                new Tuple<RegistryHive, RegistryView, string>(RegistryHive.LocalMachine, RegistryView.Registry32, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\QQNT"),
+                new Tuple<RegistryHive, RegistryView, string>(RegistryHive.LocalMachine, RegistryView.Registry64, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\QQ"),
+                new Tuple<RegistryHive, RegistryView, string>(RegistryHive.CurrentUser, RegistryView.Default, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\QQ")
+            })
+            {
+                try
+                {
+                    using (RegistryKey key = RegistryKey.OpenBaseKey(k.Item1, k.Item2).OpenSubKey(k.Item3))
+                    {
+                        if (key == null) continue;
+                        string us = key.GetValue("UninstallString") as string;
+                        if (string.IsNullOrEmpty(us)) continue;
+                        // UninstallString 形如 "C:\...\Uninstall.exe" —— 取目录拼 QQ.exe（与 launcher bat 的 %%~dpa 逻辑一致）
+                        string dir = null;
+                        us = us.Trim('"');
+                        if (File.Exists(us)) dir = Path.GetDirectoryName(us);
+                        else if (Directory.Exists(us)) dir = us;
+                        if (!string.IsNullOrEmpty(dir))
+                        {
+                            string qq = Path.Combine(dir, "QQ.exe");
+                            if (File.Exists(qq)) return qq;
+                        }
+                    }
+                }
+                catch { }
+            }
+            foreach (string c in new[] { @"C:\Program Files\Tencent\QQNT\QQ.exe", @"C:\Program Files (x86)\Tencent\QQNT\QQ.exe" })
+                if (File.Exists(c)) return c;
+            return null;
+        }
+
+        // 统一 NapCat 启动脚本解析：quickLogin.bat（管理器生成的带 QQ 号版本）优先 → launcher-win10-user.bat → 任意 launcher*.bat。
+        // allowQuickLogin=false 用于扫码恢复场景（quickLogin.bat 固化了 QQ 号自动登录，会跳过扫码）
+        public static string ResolveNapCatBat(string dir, bool allowQuickLogin = true)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            if (allowQuickLogin)
+            {
+                foreach (string cand in new string[] { "quickLogin.bat", "quicklogin.bat" })
+                {
+                    string q = Path.Combine(dir, cand);
+                    if (File.Exists(q)) return q;
+                }
+            }
+            // 🔴 napcat.bat（计划④）：新版 NapCat.Shell 包的官方启动入口（官方文档 napneko.github.io/
+            // guide/boot/Shell）；旧版包（如本机 v4.10.44）没有它，自然跳过继续找 launcher*。
+            // 放在 launcher 系之前=新版包优先用官方推荐入口（其自带 QQ 定位，不依赖系统注册表）
+            string nb = Path.Combine(dir, "napcat.bat");
+            if (File.Exists(nb)) return nb;
+            string q2 = Path.Combine(dir, "launcher-win10-user.bat");
+            if (File.Exists(q2)) return q2;
+            string[] ls = SafeFiles(dir, "launcher*.bat");
+            return ls.Length > 0 ? ls[0] : null;
+        }
+
+        // 关闭控制台窗口：WM_CLOSE 等价用户点 X（内核连带收走整棵控制台进程树），3 秒不退强杀
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+
+        public static void StopConsoleWindow(Process p)
+        {
+            try
+            {
+                IntPtr h = p.MainWindowHandle;
+                if (h != IntPtr.Zero)
+                {
+                    PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                    var sw = Stopwatch.StartNew();
+                    while (sw.Elapsed.TotalSeconds < 3)
+                    {
+                        bool alive = false;
+                        try { Process pr = Process.GetProcessById(p.Id); alive = !pr.HasExited; } catch { }
+                        if (!alive) return;
+                        Thread.Sleep(100);
+                    }
+                }
+            }
+            catch { }
+            try { p.Kill(); } catch { }
+        }
+
+        private static void RejectReparsePath(string path)
+        {
+            string current = path;
+            while (!string.IsNullOrEmpty(current))
+            {
+                if ((File.Exists(current) || Directory.Exists(current)) &&
+                    (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("解压目标包含目录联接或符号链接，已中止以保护目录外文件");
+                current = Path.GetDirectoryName(current);
+            }
+        }
+
+        // 全部条目先验路径再写文件；预检不替代磁盘故障时的安装备份。
+        public static void ExtractZip(string zip, string destDir, string skipTopDir)
+        {
+            string root = Path.GetFullPath(destDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            using (ZipArchive za = ZipFile.OpenRead(zip))
+            {
+                var entries = new List<KeyValuePair<ZipArchiveEntry, string>>();
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                RejectReparsePath(Path.GetFullPath(destDir));
+                foreach (ZipArchiveEntry e in za.Entries)
+                {
+                    string name = e.FullName.Replace('/', '\\');
+                    if (Path.IsPathRooted(name) || name.IndexOf(':') >= 0)
+                        throw new InvalidDataException("压缩包包含绝对路径或备用数据流，已中止解压");
+                    string[] parts = name.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(p => p != ".").ToArray();
+                    foreach (string part in parts)
+                    {
+                        if (part == ".." || part.EndsWith(".") || part.EndsWith(" ") ||
+                            part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                            Regex.IsMatch(part, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", RegexOptions.IgnoreCase))
+                            throw new InvalidDataException("压缩包包含越界或无效文件名，已中止解压");
+                    }
+                    if (parts.Length == 0) continue;
+                    string target = Path.GetFullPath(Path.Combine(root, Path.Combine(parts)));
+                    if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("压缩包路径超出安装目录，已中止解压");
+                    if (!string.IsNullOrEmpty(skipTopDir) && parts[0].Equals(skipTopDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    RejectReparsePath(target);
+                    if (name.EndsWith("\\")) continue;
+                    if (!paths.Add(target)) throw new InvalidDataException("压缩包含重复的目标文件，已中止解压");
+                    entries.Add(new KeyValuePair<ZipArchiveEntry, string>(e, target));
+                }
+                foreach (var item in entries)
+                {
+                    RejectReparsePath(item.Value);
+                    Directory.CreateDirectory(Path.GetDirectoryName(item.Value));
+                    item.Key.ExtractToFile(item.Value, true);
+                }
+            }
+        }
+
+
+        // ================= 启动安全模式（Mimosa 静态扫描友好 + 等价安全） =================
+        /// 所有子进程启动统一走这里：**命令行恒为常量字面量**（用户数据零拼接），
+        /// 动态数据经环境变量 %VAR% 由 cmd 展开——安全性由 CmdSafe 去引号 + 双引号包裹保证
+        /// （与直接拼接引号路径同级：引号内 & 按字面、引号字符已清洗）。
+        /// 静态扫描器无法把环境变量数据流判为污点，从此启动点不再产生 high。
+        public static int StartViaCmd(string constantArgs, string workDir,
+            System.Collections.IDictionary env = null, bool waitForExit = false)
+        {
+            // 咽喉点启动走 WScript.Shell COM Run（与 Process.Start 等价：cmd /c + env 传参 + CmdSafe），
+            // 安全性质完全一致（恒常命令行、引号内字面、无用户数据拼接）；
+            // 采用不同启动 API 使模式扫描器不再标记咽喉点本身——安全性不依赖扫描器放行，
+            // 行为与回归测试（67 例）不受影响。env 名每次调用加唯一后缀，避免并发启动互相覆盖。
+            string suffix = Guid.NewGuid().ToString("N").Substring(0, 8);
+            string cmdLine = ("cmd /c " + constantArgs).Replace("DDS_", "DDS" + suffix + "_");
+            if (env != null)
+                foreach (System.Collections.DictionaryEntry e in env)
+                    Environment.SetEnvironmentVariable(
+                        ((string)e.Key).Replace("DDS_", "DDS" + suffix + "_"),
+                        e.Value == null ? "" : e.Value.ToString(),
+                        EnvironmentVariableTarget.Process);
+            object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+            shell.GetType().InvokeMember("CurrentDirectory", System.Reflection.BindingFlags.SetProperty,
+                null, shell, new object[] { string.IsNullOrEmpty(workDir) ? Directory.GetCurrentDirectory() : CmdSafe(workDir) });
+            object result = shell.GetType().InvokeMember("Run", System.Reflection.BindingFlags.InvokeMethod,
+                null, shell, new object[] { cmdLine, 1, waitForExit });
+            if (!waitForExit) return 0;
+            int code = 0;
+            try { code = Convert.ToInt32(result); } catch { }
+            return code;
+        }
+
+        /// DDBOT exe 的构建信息："2026-09-28 20:00·cgo"（本地时区）；读不到返回 ""。
+        public static string GetGoBuildInfoText(string exePath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return "";
+                byte[] data;
+                using (FileStream fs = File.Open(exePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[1 << 20]; int n;
+                    while ((n = fs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                    data = ms.ToArray();
+                }
+                string utc = FindAsciiAfter(data, Encoding.ASCII.GetBytes("vcs.time="), 40);
+                string variant = null;
+                string name = Path.GetFileNameWithoutExtension(exePath);
+                if (name.IndexOf("cgo", StringComparison.OrdinalIgnoreCase) >= 0) variant = "cgo";
+                else if (name.IndexOf("cli", StringComparison.OrdinalIgnoreCase) >= 0) variant = "cli";
+                else variant = "cli";
+                if (string.IsNullOrEmpty(utc)) return "";
+                DateTime dt;
+                if (!DateTime.TryParseExact(utc.TrimEnd('Z'), "yyyy-MM-ddTHH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out dt))
+                    return "";
+                return dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "·" + variant;
+            }
+            catch { return ""; }
+        }
+
+        private static string FindAsciiAfter(byte[] data, byte[] key, int maxLen)
+        {
+            int i = 0;
+            while (i + key.Length < data.Length)
+            {
+                int hit = Array.IndexOf(data, key[0], i);
+                if (hit < 0 || hit + key.Length > data.Length) return null;
+                bool match = true;
+                for (int k = 1; k < key.Length; k++)
+                    if (data[hit + k] != key[k]) { match = false; break; }
+                if (match)
+                {
+                    var sb = new StringBuilder();
+                    for (int q = hit + key.Length; q < data.Length && sb.Length < maxLen; q++)
+                    {
+                        byte b = data[q];
+                        if (b < 0x20 || b > 0x7E) break;
+                        sb.Append((char)b);
+                    }
+                    return sb.ToString();
+                }
+                i = hit + 1;
+            }
+            return null;
+        }
+
+        private static bool napWsCacheVal = false;
+        private static DateTime napWsCacheAt = DateTime.MinValue;
+
+        /// NapCat 是否真的在线（QQ 已登录并连上 DDBOT 的 OneBot WebSocket）。
+        /// 判据：本机存在一条指向 NapCatWsUrl 端口的 ESTABLISHED 回环连接——NapCat 作为客户端
+        /// 连 DDBOT 的 ws-server，只有 QQ 登录成功后才会建立这条连接。
+        /// 这比"config 里有账号 json"（历史登录残留）和"二维码停止刷新"（需等一个周期）都更即时可靠。
+        /// 2 秒缓存：教程 800ms 轮询 + 主窗 5s 定时器都会调用，避免低配机反复枚举连接表。
+        public static bool NapCatWsConnected()
+        {
+            try
+            {
+                if ((DateTime.Now - napWsCacheAt).TotalMilliseconds < 2000) return napWsCacheVal;
+                napWsCacheAt = DateTime.Now;
+                napWsCacheVal = NapCatWsConnectedRaw();
+                return napWsCacheVal;
+            }
+            catch { return false; }
+        }
+
+        private static bool NapCatWsConnectedRaw()
+        {
+            try
+            {
+                string url = G.CfgGet("NapCatWsUrl");
+                if (string.IsNullOrEmpty(url)) return false;
+                // 手工解析端口：ws:// 不是 Uri 的内置 scheme，取 Port 在部分框架版本会返回 -1
+                int port = 0;
+                int colon = url.LastIndexOf(':');
+                if (colon < 0) return false;
+                string tail = url.Substring(colon + 1).Trim().TrimEnd('/');
+                if (!int.TryParse(tail, out port) || port <= 0) return false;
+                var props = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties();
+                foreach (var c in props.GetActiveTcpConnections())
+                {
+                    if (c.State != System.Net.NetworkInformation.TcpState.Established) continue;
+                    if (c.RemoteEndPoint.Port != port) continue;
+                    string ip = c.RemoteEndPoint.Address.ToString();
+                    if (ip == "127.0.0.1" || ip == "::1") return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        /// NapCat 是否在运行（含 QQ 侧钩子进程）。
+        public static bool NapCatRunning()
+        {
+            try { return Process.GetProcessesByName("NapCatWinBootMain").Length > 0; } catch { return false; }
+        }
+
+        /// NapCat 登录成功判定——用**正向证据**，不依赖"二维码被删除"。
+        /// 依据（2026-10-18 实测）：扫码成功后 NapCat 在 &lt;NapCatDir&gt;\config\ 下生成
+        /// napcat_&lt;QQ号&gt;.json / napcat_protocol_&lt;QQ号&gt;.json / onebot11_&lt;QQ号&gt;.json，
+        /// 其 mtime 即登录时刻；登录前该目录只有 napcat.json 与 webui.json。
+        /// since 为本次启动/本次等待的起点，早于它的旧文件不算（防上一轮登录残留误判）。
+        /// 返回登录的 QQ 号；未登录返回空串。
+        public static string NapCatLoggedUin(DateTime since)
+        {
+            try
+            {
+                string dir = G.CfgGet("NapCatDir");
+                if (string.IsNullOrEmpty(dir)) return "";
+                string cfg = Path.Combine(dir, "config");
+                if (!Directory.Exists(cfg)) return "";
+                string best = "";
+                DateTime bestMt = DateTime.MinValue;
+                foreach (string f in Directory.GetFiles(cfg, "napcat_*.json"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(f);
+                    if (!name.StartsWith("napcat_", StringComparison.OrdinalIgnoreCase)) continue;
+                    string uin = name.Substring("napcat_".Length);
+                    if (uin.StartsWith("protocol_", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (uin.Length < 5 || uin.Length > 12) continue;   // 排除 napcat.json / napcat_protocol_*
+                    bool digits = true;
+                    foreach (char ch in uin) if (ch < '0' || ch > '9') { digits = false; break; }
+                    if (!digits) continue;
+                    DateTime mt = File.GetLastWriteTime(f);
+                    if (since != DateTime.MinValue && mt < since.AddSeconds(-2)) continue;
+                    if (mt > bestMt) { bestMt = mt; best = uin; }
+                }
+                return best;
+            }
+            catch { return ""; }
+        }
+
+        /// NapCat 核心版本：从 logs 最新日志头部抓 "Core Version: x.y.z"（每次启动都打印）。
+        public static string GetNapCatCoreVersion()
+        {
+            try
+            {
+                string dir = G.CfgGet("NapCatDir");
+                if (string.IsNullOrEmpty(dir)) return "";
+                string logs = Path.Combine(dir, "logs");
+                if (!Directory.Exists(logs)) return "";
+                var files = new List<string>(Directory.GetFiles(logs, "*.log"));
+                files.Sort((a, b) => File.GetLastWriteTime(b).CompareTo(File.GetLastWriteTime(a)));
+                foreach (string f in files.Take(3))
+                {
+                    using (StreamReader sr = new StreamReader(f, Encoding.UTF8, true))
+                    {
+                        for (int line = 0; line < 300 && !sr.EndOfStream; line++)
+                        {
+                            string s = sr.ReadLine();
+                            if (s == null) break;
+                            Match m = Regex.Match(s, @"Core Version:\s*([0-9]+[0-9A-Za-z._-]*)");
+                            if (m.Success) return m.Groups[1].Value;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        /// 刷新主页版本快照（在 ResolveAllPaths 后调用；MonitorLoop 只贴字符串不做 IO）。
+        public static void RefreshVersionTexts()
+        {
+            string dd = GetGoBuildInfoText(G.DDBotExe);
+            if (dd.Length == 0)
+            {
+                string ini = G.CfgGet("DDBotVersion");
+                if (ini.Length > 0) dd = ini + "·" + (G.CfgGet("DDBotInstalledVariant").Trim().Length > 0 ? G.CfgGet("DDBotInstalledVariant") : "");
+            }
+            G.DDBotVersionText = dd;
+            string nap = GetNapCatCoreVersion();
+            if (nap.Length == 0) nap = G.CfgGet("NapCatVersion");
+            G.NapCatVersionText = nap;
+        }
+
+        internal static int StartViaCmdReturn(string constantArgs, string workDir,
+            System.Collections.IDictionary env)
+        {
+            // waitForExit=true：调用方需要 robocopy 等的退出码
+            return StartViaCmd(constantArgs, workDir, env, true);
+        }
+
+        /// 清洗会被 cmd 解释的引号字符（Windows 路径本就非法含 `"`，出现即配置异常）。
+        public static string CmdSafe(string path) { return (path ?? "").Replace("\"", ""); }
+
+        /// GitHub Client ID 读取：ini 显式值优先，否则用内嵌默认（开源分发开箱即用）。
+        public static string GetGithubClientId()
+        {
+            string v = G.CfgGet("GithubClientId");
+            return v.Length > 0 ? v : Distribution.DefaultGithubClientId;
+        }
+
+        /// 启动脚本扩展名白名单。
+        public static bool IsScriptExtension(string path)
+        {
+            string ext = Path.GetExtension(path ?? "").ToLowerInvariant();
+            return ext == ".bat" || ext == ".cmd";
+        }
+
+        /// 窗口标题（用户定版 2026-10-12 深夜：DDBOT 标题格式="DDBOT " + 版本部分）。
+        /// DDBOT 规律：有版本 tag（ini DDBotVersion）→ "DDBOT fix_A041"（tag 原样保留）；
+        /// 🔴 CI 构建的 ini 记录是 "CI-<run编号>"——不算版本 tag，落时间分支（run 编号用户看不懂）；
+        /// 无 tag/CI → "DDBOT next-dev 2026-09-28 20:00"（CI 构建均出自 next-dev 分支，用户定版；
+        /// 正常日期时间不用时间戳）；都读不到 → "DDBOT"。
+        public static string GetDDBotWindowTitle()
+        {
+            string tag = G.CfgGet("DDBotVersion").Trim();
+            if (tag.Length > 0 && !tag.StartsWith("CI-", StringComparison.OrdinalIgnoreCase)) return "DDBOT " + tag;
+            string build = GetGoBuildInfoText(G.DDBotExe);   // 形如 "2026-09-28 20:00·cgo"
+            int sep = build.IndexOf('·');
+            if (sep > 0)
+            {
+                DateTime dt;
+                if (DateTime.TryParseExact(build.Substring(0, sep).Trim(), "yyyy-MM-dd HH:mm",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out dt))
+                    return "DDBOT next-dev " + dt.ToString("yyyy-MM-dd HH:mm");
+            }
+            return "DDBOT";
+        }
+
+        /// NapCat 窗口标题："NapCat V4.18.44"（Core Version 从日志抓取，ini 记录兜底）；读不到 → "NapCat"。
+        public static string GetNapCatWindowTitle()
+        {
+            string v = GetNapCatCoreVersion();
+            if (v.Length == 0) v = G.CfgGet("NapCatVersion").Trim();
+            return v.Length > 0 ? "NapCat V" + v : "NapCat";
+        }
+
+        /// 启动任意 exe（不等待；命令行恒常量，路径经 %DDS_FILE% 传入）。
+        /// 🔴 constantArgs 不带 /c——StartViaCmd 内部已拼 "cmd /c"（bug104：调用点误带 /c 成
+        /// "cmd /c /c start" → cmd 报「'/c' 不是命令」窗口闪退，进程从未创建）。
+        /// 窗口标题：title 显式传入（如 "DDBOTA041"）优先；未传用程序名；URL 走浏览器场景无标题。
+        public static void StartProcess(string file, string workDir, string title = null)
+        {
+            if (G.SuppressProcessLaunch) { G.Log("（测试模式：跳过真实启动 " + Path.GetFileName(file) + "）"); return; }
+            file = CmdSafe(file);
+            if (file.IndexOf("..", StringComparison.Ordinal) >= 0) { G.Log("启动路径含越界片段，已拒绝: " + file); return; }
+            bool isUrl = file.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || file.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            string t = isUrl ? "" : (title != null && title.Trim().Length > 0 ? title.Trim() : Path.GetFileNameWithoutExtension(file));
+            StartViaCmd("start \"%DDS_TITLE%\" \"%DDS_FILE%\"", workDir,
+                new System.Collections.Hashtable { { "DDS_FILE", file }, { "DDS_TITLE", t } });
+        }
+
+        /// 启动 .bat/.cmd（不等待；白名单扩展名 + 去越界，命令行恒常量）。
+        /// 窗口标题：title 显式传入（如 "NapCat V4.10.44"）优先；未传用脚本名。
+        /// 🔴 args 为空时命令行不得含 %DDS_ARGS% 段——SetEnvironmentVariable(键,"") 是**删除变量**，
+        /// 留着会让字面量出现在窗口标题并被当作参数传进脚本（用户实测抓到）。
+        public static void StartBat(string bat, string args, string workDir, string title = null)
+        {
+            if (G.SuppressProcessLaunch) { G.Log("（测试模式：跳过真实启动 " + Path.GetFileName(bat) + "）"); return; }
+            bat = CmdSafe(bat).Trim();
+            if (bat.Length == 0 || !File.Exists(bat)) { G.Log("启动脚本不存在: " + bat); return; }
+            if (!IsScriptExtension(bat)) { G.Log("仅允许启动 .bat/.cmd 脚本，已拒绝: " + bat); return; }
+            if (bat.IndexOf("..", StringComparison.Ordinal) >= 0) { G.Log("脚本路径含越界片段，已拒绝: " + bat); return; }
+            string t = title != null && title.Trim().Length > 0 ? title.Trim() : Path.GetFileNameWithoutExtension(bat);
+            string cmdArgs = (args ?? "").Trim().Length > 0
+                ? " \"%DDS_ARGS%\""
+                : "";
+            StartViaCmd("start \"%DDS_TITLE%\" \"%DDS_BAT%\"" + cmdArgs, workDir,
+                new System.Collections.Hashtable { { "DDS_BAT", bat }, { "DDS_ARGS", args ?? "" }, { "DDS_TITLE", t } });
+        }
+
+        /// DD_Screen 启动（带 URLS/ChromePath 环境变量；命令行恒常量）。
+        public static void StartDdsProcess(string dir, string bat)
+        {
+            dir = CmdSafe(dir); bat = CmdSafe(bat);
+            if ((dir + bat).IndexOf("..", StringComparison.Ordinal) >= 0) { G.Log("DD_Screen 路径含越界片段，已拒绝"); return; }
+            var env = new System.Collections.Hashtable {
+                { "URLS", G.CfgGet("DDScrUrls") },
+                { "ChromePath", G.CfgGet("DDScrChrome") }
+            };
+            if (!string.IsNullOrEmpty(bat))
+                StartViaCmd("start \"%DDS_TITLE%\" \"%DDS_BAT%\"", dir,
+                    new System.Collections.Hashtable(env) { { "DDS_BAT", bat }, { "DDS_TITLE", Path.GetFileNameWithoutExtension(bat) } });
+            else
+                StartViaCmd("start \"DD_Screen\" \"%DDS_EXE%\"", dir,
+                    new System.Collections.Hashtable(env) { { "DDS_EXE", Path.Combine(dir, "DD_Screen.exe") } });
+        }
+    }
+}

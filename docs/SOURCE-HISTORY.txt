@@ -1,0 +1,35 @@
+dee7fbc | Codex (GPT-6) | Codex | GPT-6
+efa3585 | Codex (GPT-6) | Codex | GPT-6
+cdf5670 | WorkBuddy (DeepSeek-V4.1-Flash) | WorkBuddy | DeepSeek-V4.1-Flash
+8a93c16 | WorkBuddy Executor | WorkBuddy | DeepSeek-V4.1-Flash
+2122fc4 | WorkBuddy Executor | WorkBuddy | DeepSeek-V4.1-Flash
+5ea4234 | WorkBuddy Executor | WorkBuddy | DeepSeek-V4.1-Flash
+78ec42f | Codex Reviewer | Codex | unknown
+ab3ac3b | Codex Reviewer | Codex | unknown
+452d1fd | Codex Reviewer | Codex | unknown (runtime model not exposed)
+0347f70 | Codex Reviewer | Codex | unknown (runtime model not exposed)
+ff14267 | Codex Reviewer | Baseline | unknown
+6985866 | Zcode Executor | Zcode | minimax/MiniMax-M3.1-Flash-Preview
+d6ffae4 | WorkBuddy Executor | WorkBuddy | deepseek-v4.1-flash
+f9c7143 | Codex Coordinator |  | 
+4b4b2d2 | WorkBuddy Executor | WorkBuddy | deepseek-v4.1-flash
+4bf96fa | WorkBuddy Executor | WorkBuddy | deepseek-v4.1-flash
+c42338a | Codex Coordinator |  | 
+234a166 | Codex Coordinator |  | 
+2b1d5fe | Codex Coordinator |  | 
+f4ecec4 | Zcode Executor | Zcode | MiniMax-M3.1-Flash-Preview
+02c5af2 | Zcode Executor | Zcode | MiniMax-M3.1-Flash-Preview
+cdc8a50 | Codex Coordinator |  | 
+3a8b475 | Codex Coordinator |  | 
+e58d9b4 | Codex Coordinator |  | 
+8acbb74 | Codex Coordinator |  | 
+582c04d | Codex Coordinator |  | 
+db927a3 | Codex Coordinator |  | 
+c92131e | Historical Mixed Baseline |  | 
+ca94d6e | Codex Coordinator |  | 
+ff41152 | 星奇Xinky |  | 
+e07707a | 星奇Xinky |  | 
+d4f47cc | 星奇Xinky |  | 
+7923dd2 | 星奇Xinky |  | 
+4a0425b | 星奇Xinky |  | 
+829eace | 星奇Xinky |  | 
