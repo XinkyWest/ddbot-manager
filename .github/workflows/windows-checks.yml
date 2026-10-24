@@ -31,8 +31,15 @@ jobs:
         if: success() || failure()
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP "ddbot-regression-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/tests/run-tests.ps1 -OutputDirectory $evidence
-          $code = $LASTEXITCODE
+          $runnerLog = Join-Path $env:RUNNER_TEMP "ddbot-regression-runner-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
+          $previousPreference = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          try {
+            $runnerOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/tests/run-tests.ps1 -OutputDirectory $evidence 2>&1)
+            $code = $LASTEXITCODE
+          } finally { $ErrorActionPreference = $previousPreference }
+          [IO.File]::WriteAllLines($runnerLog, [string[]]$runnerOutput)
+          $runnerOutput | ForEach-Object { Write-Output $_ }
           if ($code -ne 0) { exit $code }
           $result = Get-Content -Raw (Join-Path $evidence 'results.json') | ConvertFrom-Json
           if ($result.total -le 0 -or $result.failed -ne 0 -or $result.passed -ne $result.total) {
@@ -43,9 +50,21 @@ jobs:
         if: success() || failure()
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP "ddbot-probes-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/windows-probes.ps1 -OutputDirectory $evidence
-          $code = $LASTEXITCODE
+          $runnerLog = Join-Path $env:RUNNER_TEMP "ddbot-probes-runner-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt"
+          $previousPreference = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          try {
+            $runnerOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/windows-probes.ps1 -OutputDirectory $evidence 2>&1)
+            $code = $LASTEXITCODE
+          } finally { $ErrorActionPreference = $previousPreference }
+          [IO.File]::WriteAllLines($runnerLog, [string[]]$runnerOutput)
+          $runnerOutput | ForEach-Object { Write-Output $_ }
           exit $code
+
+      - name: Publish concise test diagnostics
+        if: always()
+        run: |
+          & tools/windows-report.ps1 -EvidenceRoot $env:RUNNER_TEMP -RunLabel "$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -56,6 +75,8 @@ jobs:
           path: |
             ${{ runner.temp }}/ddbot-regression-${{ github.run_id }}-${{ github.run_attempt }}
             ${{ runner.temp }}/ddbot-probes-${{ github.run_id }}-${{ github.run_attempt }}
+            ${{ runner.temp }}/ddbot-regression-runner-${{ github.run_id }}-${{ github.run_attempt }}.txt
+            ${{ runner.temp }}/ddbot-probes-runner-${{ github.run_id }}-${{ github.run_attempt }}.txt
             src/DDBOTManagerBeta.exe
 
   export-tool:
