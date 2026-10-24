@@ -46,6 +46,9 @@ foreach ($name in @('InstallLandingProbe', 'DlGuardProbe')) {
     $process = Start-Process -FilePath $exe -ArgumentList $probeArgs -WorkingDirectory $directory `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
     try {
+        # Cache the native handle before waiting. Windows PowerShell otherwise
+        # can return a null ExitCode for a completed Start-Process instance.
+        $null = $process.Handle
         if (-not $process.WaitForExit(120000)) {
             $process.Kill()
             $process.WaitForExit()
@@ -54,6 +57,7 @@ foreach ($name in @('InstallLandingProbe', 'DlGuardProbe')) {
             # Drain redirected output after the bounded wait.
             $process.WaitForExit()
             $probeExit = $process.ExitCode
+            if ($null -eq $probeExit) { throw "$name completed without an available native exit code." }
         }
     } finally {
         $process.Dispose()

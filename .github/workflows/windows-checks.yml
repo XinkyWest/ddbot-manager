@@ -41,7 +41,7 @@ jobs:
           [IO.File]::WriteAllLines($runnerLog, [string[]]$runnerOutput)
           $runnerOutput | ForEach-Object { Write-Output $_ }
           if ($code -ne 0) { exit $code }
-          $result = Get-Content -Raw (Join-Path $evidence 'results.json') | ConvertFrom-Json
+          $result = Get-Content -Raw -Encoding UTF8 (Join-Path $evidence 'results.json') | ConvertFrom-Json
           if ($result.total -le 0 -or $result.failed -ne 0 -or $result.passed -ne $result.total) {
             throw 'The regression suite did not complete with nonzero passing tests.'
           }

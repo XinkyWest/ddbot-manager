@@ -10,7 +10,7 @@ function Annotation([string]$level, [string]$title, [string]$message) {
 $regression = Join-Path $EvidenceRoot "ddbot-regression-$RunLabel"
 $resultFile = Join-Path $regression 'results.json'
 if (Test-Path -LiteralPath $resultFile) {
-    $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath $resultFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Annotation 'notice' 'Regression totals' "TOTAL=$($result.total) PASS=$($result.passed) FAIL=$($result.failed)"
     foreach ($case in $result.cases) {
         if ($case.status -eq 'FAIL') { Annotation 'error' $case.id $case.detail }
@@ -26,7 +26,7 @@ foreach ($name in @('InstallLandingProbe', 'DlGuardProbe')) {
     foreach ($filename in @('execution.txt', 'stderr.txt', 'compile.txt')) {
         $file = Join-Path $directory $filename
         if (Test-Path -LiteralPath $file) {
-            $errors = @(Get-Content -LiteralPath $file | Where-Object { $_ -match '^FAIL|RESULT: FAIL|Exception|error CS|ERROR' } | Select-Object -First 12)
+            $errors = @(Get-Content -LiteralPath $file -Encoding UTF8 | Where-Object { $_ -match '^FAIL\s|^FAIL=[1-9][0-9]*\s*$|RESULT: FAIL|Exception|error CS|ERROR' } | Select-Object -First 12)
             foreach ($line in $errors) { Annotation 'error' $name ([string]$line) }
         }
     }
@@ -36,7 +36,7 @@ foreach ($name in @('InstallLandingProbe', 'DlGuardProbe')) {
 foreach ($kind in @('regression', 'probes')) {
     $runner = Join-Path $EvidenceRoot "ddbot-$kind-runner-$RunLabel.txt"
     if (Test-Path -LiteralPath $runner) {
-        $errors = @(Get-Content -LiteralPath $runner | Where-Object { $_ -match 'Exception|error CS|Cannot |not found|At .+:[0-9]+' } | Select-Object -First 12)
+        $errors = @(Get-Content -LiteralPath $runner -Encoding UTF8 | Where-Object { $_ -match 'Exception|error CS|Cannot |not found|At .+:[0-9]+' } | Select-Object -First 12)
         foreach ($line in $errors) { Annotation 'error' "$kind runner" ([string]$line) }
     }
 }
