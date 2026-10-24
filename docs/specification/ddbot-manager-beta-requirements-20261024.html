@@ -1,0 +1,930 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>DDBOT 管理器 Beta 需求书 2026-10-24 v2.2</title>
+<style>
+body{font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;color:#1c2128;max-width:1160px;margin:0 auto;padding:14px;background:#fbfbfd;line-height:1.65}
+h1{font-size:25px} h2{border-bottom:2px solid #7a77bb;padding-bottom:4px;margin-top:30px} h3{margin-top:20px;color:#3b3f6e}
+code{background:#eef0f6;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;font-size:13px}
+.cid{background:#f0edfa;color:#4a4680;padding:0 3px;border-radius:3px;font-family:Consolas,monospace;font-size:12.5px}
+pre{background:#292b30;color:#c9d1d9;padding:12px;border-radius:8px;overflow:auto;font-size:12.5px}
+.tw{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:12.5px}
+th{background:#eceef8;text-align:left} th,td{border:1px solid #cfd3e4;padding:4px 8px;vertical-align:top}
+li{margin:3px 0}
+#toc{position:sticky;top:0;background:#f4f4fa;border:1px solid #d8daea;padding:10px;border-radius:8px;max-height:46vh;overflow:auto;z-index:9}
+#q{width:60%;padding:4px 8px;border:1px solid #b9bdd6;border-radius:5px}
+.t1{font-weight:bold;margin-top:6px} .t2{margin-left:1.2em} .t3{margin-left:2.4em;font-size:12.5px}
+mark{background:#ffe28a}
+#cnt{color:#666;font-size:12px;margin-left:6px}
+@media print{#toc{display:none;position:static} body{background:#fff;max-width:none} pre{white-space:pre-wrap} .tw{overflow:visible}}
+</style></head><body><aside style="padding:16px;border:2px solid #c78b22">Codex 独立复审补记（2026-10-24 03:35）：本文是产品需求与逐控件实现规格，不是全部产品功能已通过的证明。文档源提交 7be58a5；文档结构与配置/布局自检 24 PASS，260 控件、20 必填字段、97 验收条目。最新产品精确候选 854fbc5 已独立回归 179/179、安装/回滚通过；R13 离线无码不推进和在线推进双向专项通过。正文保留 bd0/95 等带日期历史候选证据以便追溯，当前结论以 beta-delivery-20261024.md 为准。完整原生教程全路径、真人平台扫码与真实邮件仍有未验项，未宣称无 bug。</aside>
+<div id="toc"><b>目录</b><input id="q" type="search" placeholder="搜索本文（高亮匹配）…"><button onclick="clearHi()">清除高亮</button><span id="cnt"></span>
+<div class="t1"><a href="#s0">DDBOT 管理器 Beta — 完整产品需求书（v2.2）</a></div>
+<div class="t2"><a href="#s9">1. 产品定位与约束</a></div>
+<div class="t3"><a href="#s11">1.1 一句话定位</a></div>
+<div class="t3"><a href="#s15">1.2 用户画像【已定】</a></div>
+<div class="t3"><a href="#s22">1.3 硬约束【已定】</a></div>
+<div class="t3"><a href="#s29">1.4 范围</a></div>
+<div class="t3"><a href="#s33">1.5 全局导航图</a></div>
+<div class="t3"><a href="#s55">1.6 全生命周期主线【已定 R01-R12】</a></div>
+<div class="t3"><a href="#s72">1.7 模块职责（agent 从零复建的分工表）</a></div>
+<div class="t2"><a href="#s86">2. 全局设计基准【现状】</a></div>
+<div class="t3"><a href="#s88">2.1 窗体与 DPI</a></div>
+<div class="t3"><a href="#s95">2.2 色板（ALAS 真值，Main.cs:216-227）</a></div>
+<div class="t3"><a href="#s112">2.3 字体【现状】</a></div>
+<div class="t3"><a href="#s116">2.4 主题实现【现状】</a></div>
+<div class="t3"><a href="#s123">2.5 配置文件</a></div>
+<div class="t3"><a href="#s129">2.6 全局运行时纪律</a></div>
+<div class="t2"><a href="#s137">3. 标题栏（C-MW）</a></div>
+<div class="t2"><a href="#s167">4. 侧栏与导航（C-NAV）</a></div>
+<div class="t2"><a href="#s185">5. 主页（C-HOME）与托盘（C-TRAY）</a></div>
+<div class="t3"><a href="#s224">5.1 托盘（C-TRAY）</a></div>
+<div class="t2"><a href="#s237">6. 设置页通用规则（嵌入模式）</a></div>
+<div class="t2"><a href="#s260">7. 组件路径页（C-TP1）</a></div>
+<div class="t2"><a href="#s303">8. 邮件凭据页（C-TP2）</a></div>
+<div class="t2"><a href="#s318">9. 备用通道与模板页（C-TP3）</a></div>
+<div class="t2"><a href="#s332">10. 机器人订阅页（C-SUB）</a></div>
+<div class="t3"><a href="#s351">10.1 WS 连接区控件</a></div>
+<div class="t3"><a href="#s368">10.2 平台卡实例（7 卡×4 子控件=28 个，全部展开）</a></div>
+<div class="t2"><a href="#s413">11. 版本更新页（C-TP4）</a></div>
+<div class="t2"><a href="#s464">12. 新手教程状态机（Onboarding）</a></div>
+<div class="t3"><a href="#s466">12.1 职责划分【已定 R07】</a></div>
+<div class="t3"><a href="#s470">12.2 StepFlag 数字表【已定，源码 FlagOf/StepOfFlag，Onboarding.cs:227-260】</a></div>
+<div class="t3"><a href="#s487">12.3 进入与恢复</a></div>
+<div class="t3"><a href="#s495">12.4 每步气泡文案（字面，ApplyStepCore）</a></div>
+<div class="t3"><a href="#s506">12.5 V_Detect 检测与停止【已定 R9/R10】</a></div>
+<div class="t3"><a href="#s510">12.6 N_Qr 三态与收尾</a></div>
+<div class="t3"><a href="#s517">12.7 点击拦截（BlockFilter）与错页提示【已定 R04】</a></div>
+<div class="t3"><a href="#s524">12.8 遮罩（ShroudForm）与气泡（BubbleTip）</a></div>
+<div class="t3"><a href="#s531">12.9 R01–R12 追踪表（需求源=docs/superpowers/plans/2026-10-21-beta-onboarding-qr.md）</a></div>
+<div class="t2"><a href="#s548">13. 弹窗目录（C-DLG）</a></div>
+<div class="t3"><a href="#s552">13.1 流程窗（固定布局逐控件）</a></div>
+<div class="t3"><a href="#s622">13.2 推特系合并对话框（C-DLG-070..089，560×430&quot;推特订阅配置（Twitter / TwitCasting）&quot;）</a></div>
+<div class="t3"><a href="#s649">13.3 询问/结果框（MessageBox 规格表）</a></div>
+<div class="t2"><a href="#s668">14. 登录与在线判定语义【已定 R07/R09】</a></div>
+<div class="t3"><a href="#s670">14.1 三种证据严格分开（不得混写）</a></div>
+<div class="t3"><a href="#s680">14.2 机器人 QQ 回填（R09）</a></div>
+<div class="t3"><a href="#s684">14.3 平台扫码闭环（R6/R7/R8/R11）</a></div>
+<div class="t3"><a href="#s693">14.4 快速登录</a></div>
+<div class="t2"><a href="#s697">15. 配置键目录</a></div>
+<div class="t3"><a href="#s699">15.1 ini 键（ddbot-manager.ini）</a></div>
+<div class="t3"><a href="#s729">15.2 DDBOT application.yaml（只写已知段，段落存在即启用）</a></div>
+<div class="t3"><a href="#s736">15.3 notify.conf（DDBOT 根目录=进程 CWD，管理器生成）</a></div>
+<div class="t3"><a href="#s740">15.4 NapCat 侧文件（只读或文本级替换）</a></div>
+<div class="t2"><a href="#s745">16. 后台行为与通知</a></div>
+<div class="t3"><a href="#s747">16.1 线程与定时器</a></div>
+<div class="t3"><a href="#s758">16.2 保活门控（botTimer DDBOT 分支顺序）</a></div>
+<div class="t3"><a href="#s762">16.3 崩溃与扫码通知（两组独立冷却）</a></div>
+<div class="t3"><a href="#s769">16.4 掉线通知链路与 GitHub 网络</a></div>
+<div class="t3"><a href="#s776">16.5 下载管线（Net.FastDownload + Versions.DownloadResilient）</a></div>
+<div class="t3"><a href="#s782">16.6 测试注入掉线事件（主页按钮，用户主动功能）</a></div>
+<div class="t2"><a href="#s786">17. 进程归属与停止安全【已定 R9/R10】</a></div>
+<div class="t3"><a href="#s788">17.1 唯一定罪入口</a></div>
+<div class="t3"><a href="#s792">17.2 身份核验与优雅停止</a></div>
+<div class="t3"><a href="#s799">17.3 YAML 启动/写入闸门（R10）</a></div>
+<div class="t3"><a href="#s803">17.4 UI 线程纪律与会话代次</a></div>
+<div class="t2"><a href="#s807">18. 安装 / 回滚 / 备份体系</a></div>
+<div class="t2"><a href="#s815">19. 非功能需求</a></div>
+<div class="t2"><a href="#s823">20. 验收矩阵</a></div>
+<div class="t2"><a href="#s927">21. 待人工 / 未验收 / 真正未知项</a></div>
+<div class="t2"><a href="#s938">22. Agent 从零复建顺序（完成定义）</a></div>
+<div class="t2"><a href="#s949">附录 A：控件目录 JSON 说明</a></div>
+<div class="t2"><a href="#s955">附录 C：按用户任务索引（人读导航，正文不删）</a></div>
+<div class="t2"><a href="#s966">附录 B：本文与 v1.0 初稿的差异（Codex 审查修正对照）</a></div>
+</div>
+<h1 id="s0">DDBOT 管理器 Beta — 完整产品需求书（v2.2）</h1>
+<ul><li>文档版本：2026-10-24 <b>v2.2</b>（最终内容更正版；实际时间以本机时钟为准，本日截止时点不变）。起草：Zcode / GLM-5.3-Flash；Task：beta-complete-requirements-docs-session；需求结构与复审：Codex。v2.0（0060e76）按 9 个产品源文件逐行重写；v2.1 依复审意见修正二维码独立性/非模态引导；v2.2 依 <code>D:/Desktop/DDManager/docs/zcode-beta-docs-final-corrections-20261024.md</code> 修正&quot;无码快速登录&quot;规范错误（必须当前 ONLINE）、撤销无授权的&quot;现状即定版&quot;、同步候选 bd0c08a（外部看图窗自动关闭整体移除/气泡收尾已修 3PASS）、必填字段数按实际清点为 20。</li>
+<li>证据基线：worktree <code>C:/Users/Xinky/.codex/worktrees/beta-requirements/DDManager</code>，文档提交链 0060e76→db448db（正文行号引用基线=产品码 8b59516）；<b>只读</b>核对原调试候选：<code>95ede33</code>（176/176）→ <code>bd0c08a</code>（气泡收尾看门狗已修+受控原生 3PASS、外部看图窗自动关闭<b>整体移除</b>；套件 177/177 见转发摘要 <code>C:/Users/Xinky/.codex/worktrees/ddmanager-zcode/DDManager/docs/product-change-summary-20261025.md</code>）。<b>R13（无码不推进）修复进行中</b>：exact bd0 实测 1 FAIL（OnlineOverride=false 仍 N_Qr→Connect，证据 <code>D:/Desktop/DDManager/docs/evidence/20261024-codex-noqr-offline-0314/results.json</code>）——本文按规范目标书写，不把该 bug 当已定实现。本会话只修改本文档三件套与自检脚本/报告，不改产品代码/构建脚本，不运行用户程序，不推送。</li>
+<li>源码参考基线（9 个产品文件，全部逐行读取）：<code>DDBOT管理器Beta/</code> 下 <code>Main.cs</code>(2627 行)、<code>ConfigForm.cs</code>(1775)、<code>Onboarding.cs</code>(1489)、<code>Util.cs</code>(2710)、<code>Versions.cs</code>(1632)、<code>BotConfig.cs</code>(1326)、<code>SubsPage.cs</code>(752)、<code>Net.cs</code>(852)、<code>Templates.cs</code>(126)，另参照 <code>build.bat</code>、<code>avatars/</code>4 张 PNG、<code>tests/</code> 回归套件与需求源 <code>docs/superpowers/plans/2026-10-21-beta-onboarding-qr.md</code>（<span class="cid">R01</span>–<span class="cid">R12</span> 用户定版原文）。95ede33 新增语义按符号名定位（<code>Main.cs 95ede33: DemoteQrPopups</code> 等），行号以最终回执为准。JSON 每条记录的 <code>source</code> 字段给出文件与行号区间。</li>
+<li>证据分级（贯穿全文）：<b>【已定】</b>=用户明确定版（<span class="cid">R01</span>–<span class="cid">R12</span>、历轮反馈，含 2026-10-24 二维码独立性/非模态引导定版）；<b>【现状】</b>=基线源码实际行为（附行号）；<b>【当前候选】</b>=95ede33 已实现待回执确认；<b>【当前候选·未验缺陷】</b>=候选已写但审查未通过/回执未证，规范目标单列；<b>【建议】</b>=合理设计待确认；<b>【待人工】</b>=需真人/真机验证；<b>【缺陷未验收】</b>=已知问题不得当需求。</li>
+<li>配套文件：<code>ddbot-manager-beta-controls-20261024.json</code>（逐控件机器可读目录，与本文件控件编号一一对应）、<code>ddbot-manager-beta-requirements-20261024.html</code>（同内容可读版，含目录/搜索/打印）。自检报告与可复现自检脚本：<code>ddbot-manager-beta-requirements-20261024-selfcheck.md</code> / <code>.py</code>（随文档交付，仅读源码与三份交付物）。</li>
+<li>阅读说明：正文面向两类读者——<b>人类第一次阅读</b>（按章节顺序即是产品全貌）与 <b>agent 无源码重建</b>（每章给出可执行坐标/公式/文案/验收，关键决定不依赖&quot;看源码补齐&quot;）。终端用户流程不含任何研发工具规则；代码引用只出现在溯源标注与附录。</li></ul>
+<h2 id="s9">1. 产品定位与约束</h2>
+<h3 id="s11">1.1 一句话定位</h3>
+<p>面向&quot;零编程经验小白用户&quot;的 DDBOT（QQ 直播订阅机器人）保活管理器：托盘常驻、掉线邮件通知、组件一键安装/回滚/保活、扫码登录引导、平台订阅配置，全部使用 Windows 内置依赖，单 exe 便携运行。</p>
+<h3 id="s15">1.2 用户画像【已定】</h3>
+<ul><li>Windows 小白：不懂命令行，看到英文报错会慌；要求每个弹窗都对应真实原因、全中文。</li>
+<li>可能同时安装多套 DDBOT/NapCat（管理器绝不能按进程名误杀另一套安装）。</li>
+<li>QQ 大号自己聊天用、机器人小号挂机；扫码登录一律引导用小号。</li>
+<li>目标生产机：Windows Server 2022、2GB 内存、磁盘余量约 20G；不允许任何需安装的依赖。</li></ul>
+<h3 id="s22">1.3 硬约束【已定】</h3>
+<p>1. 零额外运行依赖：.NET Framework 4.x（系统内置 csc 可重建）+ Windows 内置组件；构建命令 <code>build.bat</code>（csc.exe /target:winexe，嵌入 4 张头像资源，输出 <code>DDBOTManagerBeta.exe</code>）。 2. C#5 语法（不换技术栈）；单 exe；UTF-8（带 BOM）源码 <code>/codepage:65001</code> 编译。 3. 全中文界面与报错；英文异常经 <code>Util.L10N</code> 映射（Util.cs:1739-1748）。 4. 隐私红线：不含任何真实凭据；ini/Token/Cookie 不入 Git、不打印日志、不发未知服务；发布版 Client ID 可内嵌（非机密，Util.cs:18-25 Distribution.DefaultGithubClientId）。</p>
+<h3 id="s29">1.4 范围</h3>
+<p>本文档仅覆盖 <b>Beta</b>（<code>DDBOT管理器Beta/</code>，ALAS 式一体深色窗）。正式版（<code>DDbot管理器/</code> 旧式窗体）与桌面旧安装不作为本产品设计依据。与正式版的布局差异点：Beta 无边框自绘标题栏 + 左侧导航 + ConfigForm 整窗嵌入（页签头隐藏）；旧版顶部 TabControl 头在 Beta 中不可见。</p>
+<h3 id="s33">1.5 全局导航图</h3>
+<p>主窗 = 标题栏（48px）+ 左侧导航（172px）+ 内容区（主页或嵌入的设置页）。导航项与目标（Main.cs:212-213）：</p>
+<pre>┌──────────────────────────────────────────────────────────────┐
+│ 标题栏 48px：[头像42] DDBOT 管理器 ●状态文字   [─][□][✕]      │
+├──────────┬───────────────────────────────────────────────────┤
+│ 侧栏172px│  内容区 788×652（960×700 客户区基准）              │
+│ 主页     │  ├ 主页 homePanel（卡片式：状态/服务器/日志/按钮）  │
+│ 组件路径 │  └ 设置嵌入 cfgPanel：ConfigForm 整窗，页签头隐藏   │
+│ 邮件凭据 │     页签顺序=组件路径/邮件凭据/备用通道与模板/       │
+│ 备用通道 │       机器人订阅/版本更新（ConfigForm.cs:82-86）    │
+│ 机器人订阅│                                                   │
+│ 版本更新 │                                                   │
+│ …底部：  │                                                   │
+│ 返回教程 │                                                   │
+│ 退出教程 │                                                   │
+│ 退出管理器│                                                  │
+└──────────┴───────────────────────────────────────────────────┘</pre>
+<h3 id="s55">1.6 全生命周期主线【已定 <span class="cid">R01</span>-<span class="cid">R12</span>】</h3>
+<pre>首次启动（ini 无 Onboarded）
+  → 首启询问「你是否为第一次使用」：是 / 否 / 切换到文字描述版
+    ├ 是 → 追问「是否已拥有 DDBOT 和 NapCat」
+    │    ├ 是（已有组件）→ 教程 V_Detect（组件路径页重新检测）
+    │    └ 否（没有组件）→ 教程 N_Login → N_Check → N_InstallDD → N_InstallNap → N_Qr
+    ├ 否 → 手动配置提示（仅路径缺失时；SMTP 永远可选，不参与判断）
+    ├ 切换到文字描述版 → 部署教程窗（Guide.Show）→ 询问结束（不进交互教程）
+    └ X/Esc → 仅结束询问（不进教程、不弹配置提示）
+交互教程（Step 状态机，flag 数字表见 §12.2）
+  V_Detect → Connect → Owner → 最终指令窗（完成 flag=0）
+  N_Login → N_Check → N_InstallDD → N_InstallNap → N_Qr → Connect → Owner → 完成
+日常运行：托盘常驻 + 保活（自动拉起可配，默认全关）+ 掉线/扫码邮件 + 版本更新（备份/回滚）</pre>
+<h3 id="s72">1.7 模块职责（agent 从零复建的分工表）</h3>
+<div class="tw"><table>
+<tr><th>模块</th><th>文件</th><th>职责</th></tr>
+<tr><td>入口/主窗</td><td>Main.cs</td><td>单实例 Mutex、crash.log、主窗构建、托盘、监控线程、保活定时器、重启入口、通知、测试注入、Device Flow 用户码窗、二维码弹窗调度</td></tr>
+<tr><td>设置页</td><td>ConfigForm.cs</td><td>五个页签内容、保存链路、镜像测速、版本下拉自绘、Device Flow 向导、下载进度面板、教程气泡/遮罩挖洞</td></tr>
+<tr><td>教程</td><td>Onboarding.cs</td><td>Step 状态机、StepFlag 持久化、点击拦截、分层遮罩、每步气泡、轮询推进、认主/最终指令窗</td></tr>
+<tr><td>配置读写</td><td>BotConfig.cs</td><td>application.yaml 段落读写/预检/修复/备份、NapCat onebot11 json 写入、QrPopup 二维码窗</td></tr>
+<tr><td>订阅页</td><td>SubsPage.cs</td><td>WS 连接配置、7 平台卡、平台对话框、命令速查窗、部署教程窗</td></tr>
+<tr><td>版本</td><td>Versions.cs</td><td>检查更新（DDBOT/NapCat/QQ 多源）、下载、安装、回滚、QQ 兼容探针、FFmpeg 检查</td></tr>
+<tr><td>网络</td><td>Net.cs</td><td>流式下载、GitHub API 容错、镜像测速、SMTP 465/587/25 中继、WS 注入、Device Flow</td></tr>
+<tr><td>工具</td><td>Util.cs</td><td>ini、路径发现、自启、快捷方式、日志、备份、进程归属停止、启动安全</td></tr>
+<tr><td>模板</td><td>Templates.cs</td><td>内嵌掉线(v6.1)/上线(v1) Go 模板常量</td></tr>
+</table></div>
+<h2 id="s86">2. 全局设计基准【现状】</h2>
+<h3 id="s88">2.1 窗体与 DPI</h3>
+<ul><li>设计基准 <b>100% DPI</b>；主窗 <code>ClientSize 960×700</code>、<code>MinimumSize 940×680</code>、无边框 <code>FormBorderStyle.None</code>、<code>MaximizedBounds=屏幕工作区</code>（最大化不盖任务栏）、<code>StartPosition=Manual (80,40)</code>（Main.cs:232-239）。</li>
+<li>未声明 PerMonitorV2；125% 以上 DPI 为系统位图放大【现状】【待人工：高 DPI 实机走查】。</li>
+<li>无边框窗边缘拉伸：WM_NCHITTEST 把 8px 边缘判成 HTLEFT/HTRIGHT/HTTOP/HTBOTTOM 及四角（Main.cs:663-684）。</li>
+<li>非前台首击直达控件：WM_MOUSEACTIVATE 返回 MA_ACTIVATE(1)，修复&quot;从其他窗口切回时侧栏要连点两下&quot;（Main.cs:658-662）。</li></ul>
+<h3 id="s95">2.2 色板（ALAS 真值，Main.cs:216-227）</h3>
+<div class="tw"><table>
+<tr><th>Token</th><th>值</th><th>用途</th></tr>
+<tr><td>Back</td><td>#36393F</td><td>主内容区</td></tr>
+<tr><td>NavBack</td><td>#202225</td><td>标题栏/侧栏</td></tr>
+<tr><td>NavHover</td><td>#40444B</td><td>hover 与分隔线</td></tr>
+<tr><td>Card</td><td>#2F3136</td><td>卡片/菜单/按钮底</td></tr>
+<tr><td>Deep</td><td>#292B30</td><td>输入框/日志底</td></tr>
+<tr><td>Line</td><td>#40444B</td><td>按钮描边</td></tr>
+<tr><td>Border</td><td>#21262D</td><td>细边界</td></tr>
+<tr><td>Accent</td><td>#7A77BB</td><td>识别紫（主按钮/气泡描边/进度条）</td></tr>
+<tr><td>AccentSoft</td><td>#9A97D0</td><td>浅紫（导航选中文字/日期）</td></tr>
+<tr><td>Fg</td><td>#C9D1D9</td><td>正文</td></tr>
+<tr><td>FgDim</td><td>#ADB5BD</td><td>次级文字</td></tr>
+<tr><td>Danger</td><td>#D6645A</td><td>危险动作（✕/停止下载/退出管理器）</td></tr>
+</table></div>
+<h3 id="s112">2.3 字体【现状】</h3>
+<p>标题 Logo &quot;Microsoft YaHei UI&quot; 11 Bold；导航/退出按钮 YaHei UI 10；卡片标题 YaHei UI 10.5（正常字重）；主页按钮/状态文本 YaHei UI 9.5/9.75；全部输入框 Consolas 9；设置页小按钮与提示 &quot;Microsoft Sans Serif&quot; 8。</p>
+<h3 id="s116">2.4 主题实现【现状】</h3>
+<ul><li>窗口级：DwmSetWindowAttribute(20/19) 声明暗色（Util.cs:354-363）。</li>
+<li>控件级：<code>G.ApplyDarkThemeRecursive</code> 对每个已建句柄 SetWindowTheme(&quot;DarkMode_Explorer&quot;)，TextBox/NumericUpDown 追加 &quot;DarkScrollbar&quot;（滚动条/上下箭头暗色，Util.cs:387-407）。Shown 后补一轮；logBox 挂 HandleCreated 每次句柄重建后重应用（Main.cs:454）。</li>
+<li>ConfigForm 嵌入时执行 <code>Darkify</code>：TabPage/Panel/GroupBox/Form→Card；TextBox→Deep+无边框；Button→Card+Line 描边（SaveConfigButton 保持 Accent）；ComboBox→Deep+Flat；CheckBox→Flat；NumericUpDown→Deep 并给内部 UpDownEdit 上色；Label→Card 底（ConfigForm.cs:446-504）。</li>
+<li>下拉弹出列表（ComboLBox）按 owner 句柄定位后 SetWindowTheme 暗色（Util.cs:371-384）。</li></ul>
+<h3 id="s123">2.5 配置文件</h3>
+<ul><li><code>ddbot-manager.ini</code> 与 exe 同目录（G.IniPath=ScriptDir，Util.cs:1016-1020）；UTF-8 <b>带 BOM</b> 写入（Util.cs:1049-1059），文件头 3 行注释（含&quot;请勿提交到代码仓库&quot;警示）。</li>
+<li>读取：按 <code>键=值</code> 行解析；忽略空行与 <code>#</code>/<code>;</code> 注释；<b>值含 U+FFFD 乱码字符的键一律丢弃</b>（防毒化 ini 污染文件系统，Util.cs:1022-1047）。</li>
+<li>首启无 ini：自动生成含占位符的默认文件并记日志（Main.cs:150-155）。</li></ul>
+<h3 id="s129">2.6 全局运行时纪律</h3>
+<ul><li>单实例：命名 Mutex <code>Global\DDBOTManagerBeta_SingleInstance</code>（被拒环境回退 <code>Local\</code>），被占时 WaitOne(500ms) 后弹&quot;DDBOT 管理器已在运行。&quot;退出（Main.cs:22-36）。</li>
+<li>全局异常落 <code>crash.log</code>（exe 目录，ThreadException/Unhandled 两通道，Main.cs:39-53）。</li>
+<li>启动显式 <code>ServicePointManager.SecurityProtocol = Tls12|Tls11|Tls</code>，DefaultConnectionLimit=16（Main.cs:54-63）。</li>
+<li>UI 线程纪律：一切耗时操作（停止/启动/下载/SMTP/WMI）后台线程化；UI 定时器只贴字符串与消费投递结果（G.Pending* 队列 + ResLock）。</li>
+<li>日志：内存环形队列（默认 200 条，键 LogLines）+ 同步落盘 <code>manager.log</code>（Beta 优先 exe 目录，与正式版隔离；&gt;2MB 轮转 .old；写失败只提示一次，Util.cs:152-227）。</li></ul>
+<h2 id="s137">3. 标题栏（<span class="cid">C-MW</span>）</h2>
+<p>标题栏 Panel <code>titleBar</code>：Dock 语义上占顶部，实际显式坐标 (0,0,960,48)，锚 Top+Left+Right，背景 NavBack（Main.cs:243-248）。布局图（编号=控件 ID）：</p>
+<pre>┌────────────────────────────────────────────────────────────────────┐
+│ [C-MW-001头像] C-MW-007&quot;DDBOT 管理器&quot;  C-MW-008●C-MW-009状态文字    │
+│   (8,3,42×42)     (58,13,Autosize)      (230,20)(246,16,148×22)    │
+│              [C-MW-002更换形象▾(400,8,110×30)]      [─][□][✕]      │
+│                              C-MW-010(W-120) C-MW-011(W-80) C-MW-012(W-40) │
+└────────────────────────────────────────────────────────────────────┘</pre>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>位置尺寸</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-MW-001</span></td><td>头像 PictureBox（Name=TitleAvatar，AccessibilityName=&quot;当前形象，点击更换&quot;）</td><td>(8,3,42×42)，Zoom，Cursor=Hand</td><td>点击在头像下方弹出形象菜单（<span class="cid">C-MW-003</span>..006）；当前形象随 ini AvatarStyle 恢复</td></tr>
+<tr><td><span class="cid">C-MW-002</span></td><td>按钮&quot;更换形象 ▾&quot;（Name=ChangeAvatar）</td><td>(400,8,110×30)，Flat 无边框，Card 底</td><td>点击弹出同一形象菜单</td></tr>
+<tr><td><span class="cid">C-MW-003</span></td><td>形象菜单项&quot;04 白发 · 正常&quot;</td><td>ContextMenuStrip</td><td>选择→ApplyAvatar(&quot;04-normal&quot;,save=true)：载入内嵌资源 DDBOTManager.Avatars.04-normal.png 缩放 80×80，写 ini AvatarStyle 并落盘；落盘失败弹&quot;形象未更换：请检查配置是否可写，或重新获取完整的 Beta 程序。&quot;并回滚显示</td></tr>
+<tr><td><span class="cid">C-MW-004</span></td><td>形象菜单项&quot;04 白发 · 睡眠&quot;</td><td>同上</td><td>同上，值 04-night（夜间形态=视觉&quot;休息状态&quot;）</td></tr>
+<tr><td><span class="cid">C-MW-005</span></td><td>形象菜单项&quot;06 红发 · 正常&quot;</td><td>同上</td><td>同上，值 06-normal</td></tr>
+<tr><td><span class="cid">C-MW-006</span></td><td>形象菜单项&quot;06 红发 · 睡眠&quot;</td><td>同上</td><td>同上，值 06-night</td></tr>
+<tr><td><span class="cid">C-MW-007</span></td><td>标题文字 &quot;DDBOT 管理器&quot;</td><td>(58,13)，AutoSize，YaHei UI 11 Bold</td><td>纯展示</td></tr>
+<tr><td><span class="cid">C-MW-008</span></td><td>状态圆点 stateDot</td><td>(230,20,10×10)</td><td>双组件（DDBOT+NapCat）进程均在跑→绿 #28C878；否则灰 #788291（Main.cs:2567-2574）</td></tr>
+<tr><td><span class="cid">C-MW-009</span></td><td>状态文字 stateText</td><td>(246,16,148×22)，YaHei UI 9</td><td>文案三态：&quot;检测组件状态…&quot;（首拍未落）/ &quot;DDBOT / NapCat 进程运行中&quot;（绿）/ &quot;部分组件进程未运行&quot;或&quot;组件未运行&quot;（灰）。数据源=监控线程快照，UI 只贴字符串</td></tr>
+<tr><td><span class="cid">C-MW-010</span></td><td>最小化钮 &quot;─&quot;</td><td>(W−120,0,40×48)，AccessibleName=&quot;最小化&quot;</td><td>WindowState=Minimized；hover NavHover</td></tr>
+<tr><td><span class="cid">C-MW-011</span></td><td>最大化/还原钮 &quot;□&quot;</td><td>(W−80,0,40×48)，AccessibleName=&quot;最大化或还原&quot;</td><td>Normal↔Maximized 切换（受 MaximizedBounds 约束）</td></tr>
+<tr><td><span class="cid">C-MW-012</span></td><td>关闭钮 &quot;✕&quot;</td><td>(W−40,0,40×48)，ForeColor=Danger，AccessibleName=&quot;关闭窗口&quot;</td><td>弹&quot;退出 DDBOT 管理器&quot;确认窗（<span class="cid">C-DLG-040</span>）：选退出→SafeExit()（关 Device Flow 窗/停中继/停注入 WS/清托盘/刷新托盘区/Application.Exit）；选最小化→Hide()；关掉确认框→不关不藏。三钮锚 Top+Right 随窗缩放</td></tr>
+</table></div>
+<p>行为区 <span class="cid">C-MW-013</span>：标题栏空白处（Avatar 与 ─□✕ 之外）MouseDown → ReleaseCapture + SendMessage(WM_NCLBUTTONDOWN, HTCAPTION) 拖动窗口；最大化时禁用拖动；拖动<b>不得</b>挂在 ─□✕ 按钮上（否则按钮 Click 被吞，Main.cs:291-304）。Avatar 与其他非按钮子控件同样响应拖动（Picture 除外）。</p>
+<h2 id="s167">4. 侧栏与导航（<span class="cid">C-NAV</span>）</h2>
+<p>导航面板 <code>navPanel</code> (0,48,172,652)，锚 Top+Bottom+Left，背景 NavBack。6 个导航钮 + 3 个底部功能钮：</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>位置尺寸</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-NAV-001</span></td><td>导航钮&quot;主页&quot;</td><td>(0,12,172×44)，左对齐，内边距 22，YaHei UI 10</td><td>NavSelect(0)：显示 homePanel、隐藏 cfgPanel；通知教程 OnNavigate(&quot;主页&quot;)</td></tr>
+<tr><td><span class="cid">C-NAV-002</span></td><td>导航钮&quot;组件路径&quot;</td><td>(0,58,172×44)</td><td>切到嵌入页签&quot;组件路径&quot;（NavPages 映射，ConfigForm.SelectTab）</td></tr>
+<tr><td><span class="cid">C-NAV-003</span></td><td>导航钮&quot;邮件凭据&quot;</td><td>(0,104,172×44)</td><td>切到&quot;邮件凭据&quot;</td></tr>
+<tr><td><span class="cid">C-NAV-004</span></td><td>导航钮&quot;备用通道&quot;</td><td>(0,150,172×44)</td><td>切到&quot;备用通道与模板&quot;（注意：导航文案与页签名不同，映射表 NavPages）</td></tr>
+<tr><td><span class="cid">C-NAV-005</span></td><td>导航钮&quot;机器人订阅&quot;</td><td>(0,196,172×44)</td><td>切到&quot;机器人订阅&quot;</td></tr>
+<tr><td><span class="cid">C-NAV-006</span></td><td>导航钮&quot;版本更新&quot;</td><td>(0,242,172×44)</td><td>切到&quot;版本更新&quot;</td></tr>
+<tr><td><span class="cid">C-NAV-101</span></td><td>按钮&quot;退出教程&quot;</td><td>(0,H−88,172×44)，锚 Bottom+Left</td><td>仅教程进行中可见（Onboarding.Active）；点击 Onboarding.ExitTutorial()（flag 置 0、清遮罩/拦截/轮询、Onboarded=1）并回主页。<b>永不屏蔽</b>（BlockFilter 白名单）</td></tr>
+<tr><td><span class="cid">C-NAV-102</span></td><td>按钮&quot;返回教程&quot;</td><td>(0,H−132,172×44)，锚 Bottom+Left</td><td>仅 ini TutorialStep≠0 时可见（<span class="cid">R07</span>）；点击 Onboarding.ResumeTutorial()：flag=0→兜底提示&quot;当前没有已启动的教程。可点主页【新手教程】重新开始。&quot;；非法值→警告并回落起始步；合法→EnterStep 恢复对应步骤与气泡</td></tr>
+<tr><td><span class="cid">C-NAV-103</span></td><td>按钮&quot;退出管理器&quot;</td><td>(0,H−44,172×44)，ForeColor=Danger</td><td>确认框&quot;确定退出？中继和保活都会停止！&quot;（Yes/No）→SafeExit()</td></tr>
+</table></div>
+<p>导航交互样式【现状】：底色恒 NavBack，hover→NavHover；选中项文字 AccentSoft 且左侧绘制 3px 紫条（按钮 Paint）；AccessibleDescription=&quot;当前页面&quot;/&quot;切换到X&quot;。教程期间导航点击受 BlockFilter 约束（N_Qr/Owner 两步自由导航，其余步骤拦截并 toast 提示，见 §12.7）。</p>
+<h2 id="s185">5. 主页（<span class="cid">C-HOME</span>）与托盘（<span class="cid">C-TRAY</span>）</h2>
+<p>主页 homePanel Dock Fill（内容区 788×652 基准）。三张卡片 + 两排功能按钮 + 一排小按钮；窗口缩放由 layoutHome 重排（Main.cs:554-570）：卡片高 200；按钮区 actionY=ClientHeight−104；两排按钮各高 36、行距 44，每排 4 个等宽 (width−36)/4、第 4 个拉伸占余宽。</p>
+<pre>┌─组件状态卡 C-HOME-001(16,14,376×200)─┐ ┌─服务器卡 C-HOME-003(400,14,372×200)┐
+│ 标题&quot;组件状态&quot; + 分隔线               │ │ 标题&quot;服务器&quot; + 分隔线               │
+│ C-HOME-002 状态多行文本(18,60)        │ │ C-HOME-004 CPU/内存/磁盘(18,60)     │
+└──────────────────────────────────────┘ └────────────────────────────────────┘
+┌─运行日志卡 C-HOME-005(16,226,756×310)──────────────────────────────────────┐
+│ 标题&quot;运行日志&quot;  [C-HOME-015新手教程][C-HOME-016刷新状态][C-HOME-017回到底部] │
+│ C-HOME-006 日志框(14,60,728×196，四向锚)            [C-HOME-018测试注入]     │
+└────────────────────────────────────────────────────────────────────────────┘
+[C-HOME-007 重启DDBOT][C-HOME-008 重启NapCat][C-HOME-009 重启DD_Screen][C-HOME-010 一键重启全部]   ←actionY=548
+[C-HOME-011 发测试邮件][C-HOME-012 SMTP诊断][C-HOME-013 关闭/开启中继][C-HOME-014 停止下载]        ←592</pre>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>位置/样式</th><th>行为契约（成功/失败/取消）</th></tr>
+<tr><td><span class="cid">C-HOME-001</span></td><td>组件状态卡（Name=ComponentCard）</td><td>(16,14,376×200)，Card 底</td><td>容器：标题&quot;组件状态&quot;(16,14) + 分隔线 (16,48,1px Line)</td></tr>
+<tr><td><span class="cid">C-HOME-002</span></td><td>状态多行文本 statusLabel</td><td>卡内 (18,60)，随卡宽-36、高 128，YaHei UI 9.75</td><td>内容 6 行：DDBOT/NapCat/DD_Screen 三行状态（&quot;[OK] DDBOT (PID n)&quot; / &quot;[..] DDBOT 未运行&quot;，DDBOT 行尾附加构建信息&quot;yyyy-MM-dd HH:mm·cgo/cli&quot;，NapCat 行尾附加&quot;v版本号&quot;）；&quot;[中继] OK 8787 已发N封&quot;或&quot;[中继] X 已关闭&quot;；&quot;拉起: N次 距上次: X天X时X分&quot;；&quot;更新: HH:mm:ss&quot;。数据=监控线程 5s 快照；状态定时器 2s 贴字符串</td></tr>
+<tr><td><span class="cid">C-HOME-003</span></td><td>服务器卡（Name=ServerCard）</td><td>(400,14,372×200)</td><td>容器：标题&quot;服务器&quot;+分隔线</td></tr>
+<tr><td><span class="cid">C-HOME-004</span></td><td>服务器信息 serverLabel</td><td>卡内 (18,60,336×128)</td><td>CPU%（Win32_Processor.LoadPercentage）、内存&quot;已用/总 GB (百分比)&quot;、各固定磁盘&quot;已用/总 GB (百分比)&quot;；获取失败行显示&quot;CPU: 获取失败&quot;等；数据源=监控线程 WMI（后台），UI 零查询</td></tr>
+<tr><td><span class="cid">C-HOME-005</span></td><td>日志卡（Name=LogCard）</td><td>(16,226,756×310)（layoutHome 动态=max(180,actionY−238)）</td><td>容器</td></tr>
+<tr><td><span class="cid">C-HOME-006</span></td><td>日志框 logBox</td><td>卡内 (14,60,728×196)，锚四向，Consolas 9，WordWrap，只读，Deep 底</td><td>增量渲染：贴底跟随（EM_LINESCROLL 大值钳底）、中间视口钉住（绝对滚动=回顶+下滚 first 行，二次兜底）、队列裁剪位移按逻辑行校正（Main.cs:766-851）；UI 队列 LogLines(默认200) 条；完整日志落 manager.log</td></tr>
+<tr><td><span class="cid">C-HOME-007</span></td><td>按钮&quot;重启 DDBOT&quot;</td><td>FlatBtn，(16,548,180×36)（行1第1），Card 底+Line 描边</td><td>RestartDDBotSafe()：Busy 单飞（重复点击记日志忽略）；Hold 解除；后台停止本目录确知归属实例（跳过数记日志）→睡 2s→StartDDBot()（YAML 预检→启动→3s 验证）；完成后刷新托盘区</td></tr>
+<tr><td><span class="cid">C-HOME-008</span></td><td>按钮&quot;重启 NapCat&quot;</td><td>(208,548,180×36)</td><td>RestartNapCatSafe()：隔离模式直接跳过；未配置目录记日志；Busy 单飞；静默 240s（防误报崩溃邮件）；Net.StopOfflineWS→停止归属启动窗→睡 3s→清理孤儿 boot→睡 1s→StartNapCatChecked（QQ 前置检测/quickLogin.bat 生成/启动/30s 轮询验证，14s 时提示&quot;QQ 冷启动可能需要 30 秒以上&quot;）</td></tr>
+<tr><td><span class="cid">C-HOME-009</span></td><td>按钮&quot;重启 DD_Screen&quot;</td><td>(400,548,180×36)</td><td>RestartDDScreenSafe()：未配置跳过；Busy 单飞；后台清归属残留 cmd→睡 1s→找启动脚本（DD_Screen.bat/start.bat/run.bat/启动.bat，否则直接 exe）→StartDdsProcess（带 URLS/ChromePath 环境变量）→3s 验证</td></tr>
+<tr><td><span class="cid">C-HOME-010</span></td><td>按钮&quot;一键重启全部&quot;</td><td>(592,548,180×36)（拉伸占余宽）</td><td>确认框&quot;确定重启全部组件？(DDBOT + DD_Screen + NapCat)&quot;→依序 RestartDDBotSafe+RestartDDScreenSafe+RestartNapCatSafe+刷新托盘区；取消=无动作</td></tr>
+<tr><td><span class="cid">C-HOME-011</span></td><td>按钮&quot;发测试邮件&quot;</td><td>(16,592,180×36)</td><td>后台经中继发&quot;【测试】DDBOT 通知测试&quot;（GET /send?title=…&amp;text=…，40s 超时）；成功日志&quot;[测试] 结果: {ok:true,port:N} (耗时 X s)&quot;；失败&quot;[测试] 失败 (耗时…): 原因&quot;。用户主动测试功能，测试沙箱内禁发【约束】</td></tr>
+<tr><td><span class="cid">C-HOME-012</span></td><td>按钮&quot;SMTP 诊断&quot;</td><td>(208,592,180×36)</td><td>后台逐端口（SmtpPorts 解析，缺省 465,587,25）真实发诊断邮件：465 走 SslStream 手写会话、其余走 SmtpClient（587=STARTTLS、25=明文）；逐行日志&quot;[诊断] 端口 N : 成功/失败（原因）&quot;；未配置收件人→&quot;[诊断] 未配置收件人，无法发送诊断邮件&quot;</td></tr>
+<tr><td><span class="cid">C-HOME-013</span></td><td>按钮&quot;关闭中继/开启中继&quot; relayBtn</td><td>(400,592,180×36)</td><td>ToggleRelay：运行中→RelayStop+&quot;邮件中继已手动关闭（模板将自动降级到备用通道）&quot;；未运行→RelayStart(false)，失败&quot;邮件中继开启失败，详见日志&quot;。文案与颜色随状态刷新（运行=Firebrick 文字&quot;关闭中继&quot;，停止=Green&quot;开启中继&quot;）</td></tr>
+<tr><td><span class="cid">C-HOME-014</span></td><td>按钮&quot;停止下载&quot; stopBtn，ForeColor=Danger</td><td>(592,592,180×36)</td><td>无进行中下载→日志&quot;当前没有进行中的下载&quot;；否则 G.DlCancel=true+&quot;已请求停止下载，正在等待后台取消并清理临时文件&quot;；下载线程检测后抛&quot;下载已取消&quot;，清理 .part，安装中止</td></tr>
+<tr><td><span class="cid">C-HOME-015</span></td><td>按钮&quot;新手教程&quot;（即 topBtn 槽位）</td><td>日志卡内 (14,264,96×26)</td><td>Onboarding.ResumeOrRestart()：Owner 步且用户曾关认主框→重新弹认主；否则完整重走（清状态/Onboarded 清空/MaybeStart）。教程进行中也可点=重头开始</td></tr>
+<tr><td><span class="cid">C-HOME-016</span></td><td>按钮&quot;刷新状态&quot;</td><td>(118,264,96×26)</td><td>UpdateComponentStatus()+UpdateServerStatsNow()（CPU 立即刷新异步）</td></tr>
+<tr><td><span class="cid">C-HOME-017</span></td><td>按钮&quot;回到底部&quot;</td><td>(222,264,96×26)</td><td>日志框 SelectionStart=TextLength+ScrollToCaret</td></tr>
+<tr><td><span class="cid">C-HOME-018</span></td><td>按钮&quot;测试注入&quot;</td><td>(646,264,96×26)，锚 Bottom+Right</td><td>TestInjectOffline()（§16.6：写 test_mode=1→临时 InjectOffline=1→WS 注入 bot_offline→轮询 offline_notify.log 15s→成功/失败弹窗→finally 恢复 conf+断开注入 WS）</td></tr>
+<tr><td><span class="cid">C-HOME-019</span></td><td>Toast 浮层 toastLbl</td><td>底部居中（动态宽 min(560,文本+44)，高 34，y=ClientHeight−132），底 #3A3C44 白字</td><td>教程拦截/错页提示的可见反馈；2200ms 自动消失；仅主窗内</td></tr>
+</table></div>
+<h3 id="s224">5.1 托盘（<span class="cid">C-TRAY</span>）</h3>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-TRAY-001</span></td><td>NotifyIcon（Icon=系统应用图标，Text=&quot;DDBOT 管理器&quot;，动态前缀&quot;… - DDBOT 掉线/已更新，等待手动启动/未配置&quot;≤60 字符）</td><td>双击=ShowStatusWindow（Show+Normal+Activate）；卸载时 Visible=false+Dispose+RefreshTrayArea（WM_PAINT 链清残影）</td></tr>
+<tr><td><span class="cid">C-TRAY-002</span></td><td>菜单&quot;打开主窗口&quot;</td><td>同双击</td></tr>
+<tr><td><span class="cid">C-TRAY-003</span></td><td>菜单&quot;重启 DDBOT&quot;</td><td>同 <span class="cid">C-HOME-007</span></td></tr>
+<tr><td><span class="cid">C-TRAY-004</span></td><td>菜单&quot;重启 NapCat&quot;</td><td>同 <span class="cid">C-HOME-008</span></td></tr>
+<tr><td><span class="cid">C-TRAY-005</span></td><td>菜单&quot;一键重启全部&quot;</td><td>同 <span class="cid">C-HOME-010</span>（无二次确认，直接执行）</td></tr>
+<tr><td><span class="cid">C-TRAY-006</span></td><td>菜单&quot;测试邮件&quot;</td><td>同 <span class="cid">C-HOME-011</span></td></tr>
+<tr><td><span class="cid">C-TRAY-007</span></td><td>菜单&quot;退出管理器&quot;</td><td>SafeExit()（无确认，托盘语境视为明确意图）</td></tr>
+</table></div>
+<p>（菜单另含两条分隔线：打开主窗口之后、一键重启全部之后。）</p>
+<h2 id="s237">6. 设置页通用规则（嵌入模式）</h2>
+<p>设置内容由 ConfigForm 整窗嵌入主窗（cfgPanel Dock Fill，ConfigForm.TopLevel=false；Main.cs:572-588）。嵌入时（ConfigForm.EmbedMode，ConfigForm.cs:415-438）：</p>
+<ul><li>清除 MinimumSize（原 656×640 会撑爆宿主，裁掉底部保存钮）；TabControl 改 FlatButtons+ItemSize(0,1) 彻底隐藏页签头；整窗 Darkify 深色化；SubsPage.RefreshAll；启动 500ms 下载进度刷新定时器。</li>
+<li>页签顺序（构造序，即导航映射目标）：<b>组件路径 → 邮件凭据 → 备用通道与模板 → 机器人订阅 → 版本更新</b>（ConfigForm.cs:82-86；tp5 在 tp4 之前创建）。</li></ul>
+<p>通用规则（全页适用）：</p>
+<p>1. <b>保存模型</b>：输入框编辑只改内存显示；点页底【保存并同步】才落盘。Save() 流程（ConfigForm.cs:737-770）：收集全部字段 Trim → 必填缺失确认（MailFrom/SmtpUser/SmtpPass/NotifyTo 缺失时弹&quot;以下项未填写，邮件将无法发送：…仍要保存吗？&quot;，选否=中止不落任何键）→ AutoStart/镜像映射/ManagerHome 写入 → Util.SaveCfg()（失败即返回，日志&quot;配置写入失败: 原因&quot;）→ WriteNotifyConf 同步（成功&quot;已同步配置到 &lt;路径&gt;&quot;，失败&quot;notify.conf 同步失败（请确认 DDBOT 目录已配置）&quot;）→ ResolveAllPaths → SetAutoStart → 若中继在运行则重建。 2. <b>浏览钮</b>：目录字段弹 FolderBrowserDialog（&quot;选择目录&quot;，允许新建；当前文本存在则定位）；png 字段弹 OpenFileDialog（Filter=&quot;PNG 图片|*.png|所有文件|*.*&quot;）。选完写回输入框（未保存状态），<b>不</b>触发落盘。模态 owner 必须取顶层窗（FindForm()，嵌入模式修复）。 3. <b>字段栅格</b>（AddFields，ConfigForm.cs:646-694）：首行 y=20，行距 32；标签 (20,y,145×24)；输入框 (170,y)：路径类字段（DDBotDir/NapCatDir/DDScrDir/QrPngPath/DDScrUrls）宽 372，其余 300，高 24，Consolas 9；浏览钮 (输入框右+8, y+1, 62×24) 文字&quot;浏览...&quot;。 4. <b>教程遮罩挖洞</b>：ctrls 字典登记可作气泡目标的控件（DetectBtn/TokenLoginBtn/CheckUpdateBtn/DdVerCombo/DdVariantChk/InstallDDBotBtn/NapVerCombo/InstallNapCatBtn/ApplyWsBtn）；版本下拉的箭头覆盖件以 Tag=combo 归属，点击拦截时随目标放行。 5. 页底公共件（跨页共享，属设置窗体不属单页）：见 <span class="cid">C-CFG-003</span>/004/005。</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>位置（设置窗 640×600 客户区基准）</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-CFG-001</span></td><td>设置窗容器（嵌入 cfgPanel）</td><td>Dock Fill</td><td>承载 TabControl(8,8,624×512) 与页底公共件；深色化入口</td></tr>
+<tr><td><span class="cid">C-CFG-002</span></td><td>TabControl（页签头隐藏）</td><td>(8,8,624×512)，锚四向</td><td>页切换仅由导航驱动（SelectTab 按 TabPage.Text 匹配；切换后对当前页重应用暗色主题）</td></tr>
+<tr><td><span class="cid">C-CFG-003</span></td><td>按钮&quot;保存并同步&quot;（Name=SaveConfigButton）</td><td>(12,558,150×32)，锚 Bottom+Left，Accent 底白字</td><td>执行 §6 规则 1 全链；成功日志&quot;配置已保存到 &lt;ini 路径&gt;&quot;→&quot;保存并同步完成&quot;</td></tr>
+<tr><td><span class="cid">C-CFG-004</span></td><td>复选框&quot;开机自动启动管理器（计划任务）&quot; autoStartChk</td><td>(12,528,300×24)，锚 Bottom+Left</td><td>回填=AutoStart=1；保存时写 AutoStart 并调用 Util.SetAutoStart（Task Scheduler COM：任务名 DDBOTManager，当前用户登录触发，普通权限即可；未勾选且任务不存在=零动作零报错；失败日志含权限引导&quot;请右键以管理员身份运行管理器后再勾选保存&quot;）</td></tr>
+<tr><td><span class="cid">C-CFG-005</span></td><td>提示&quot;保存后立即生效：写入同目录 ddbot-manager.ini，并同步 DDBOT 的掉线通知配置&quot;</td><td>(172,558,452×34)，8pt，锚 Bottom+Left</td><td>静态说明</td></tr>
+</table></div>
+<h2 id="s260">7. 组件路径页（<span class="cid">C-TP1</span>）</h2>
+<p>页容器=TabPage&quot;组件路径&quot;（页内坐标基准，宽约 608、高约 480；100%DPI）。字段 11 行（AddFields 第一组，ConfigForm.cs:89-101，顺序=源码字面）+ 检测钮 + 提示 + 3 个快捷方式钮（循环展开）。</p>
+<pre>y=20  [DDBOT 目录        ][输入框372][浏览]
+y=52  [NapCat 目录       ][输入框372][浏览]
+y=84  [DD_Screen 目录    ][输入框372][浏览]
+y=116 [二维码文件路径    ][输入框372][浏览(png)]
+y=148 [NapCat QQ号       ][输入框300]
+y=180 [NapCat自动拉起(1=开)][输入框300]
+y=212 [自动重试上限      ][输入框300]
+y=244 [DDBOT自动拉起(1=开)][输入框300]
+y=276 [DD_Screen拉起(1=开)][输入框300]
+y=308 [注入掉线事件(1=开)][输入框300]
+y=340 [DD_Screen URLS   ][输入框372]
+y=372 [重新检测路径(20,378,150×30)]  [提示(326,378,274×34)]
+y=414 [DDBOT 桌面快捷方式][NapCat 桌面快捷方式][DD_Screen 桌面快捷方式]</pre>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>键</th><th>默认/校验</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-TP1-001</span></td><td>字段&quot;DDBOT 目录&quot;（标签+输入框 372 宽）</td><td>DDBotDir</td><td>默认空；目录判据=含 DDBOT*.exe 且有 application.yaml（TestDDBotDir）</td><td>保存后 ResolveAllPaths 刷新 DDBotExe/ExeName/MonitorDDBotName 与主页版本文本；日志&quot;DDBOT -&gt; &lt;目录&gt;&quot;或&quot;未找到（需在设置中手动指定）&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-002</span></td><td>字段&quot;NapCat 目录&quot;</td><td>NapCatDir</td><td>默认空；识别 NapCatWinBootMain.exe</td><td>同上；未找到时提示&quot;掉线监控不可用&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-003</span></td><td>字段&quot;DD_Screen 目录&quot;</td><td>DDScrDir</td><td>默认空；识别 DD_Screen.exe</td><td>未找到提示&quot;不启用保活&quot;；另自动补 DDScrChrome=&lt;目录&gt;\chrome-win64\chrome.exe（存在时）</td></tr>
+<tr><td><span class="cid">C-TP1-004</span></td><td>字段&quot;二维码文件路径&quot;</td><td>QrPngPath</td><td>默认空；png 浏览</td><td>为空且 NapCat 目录就绪时自动补 &lt;NapCatDir&gt;\cache\qrcode.png；掉线扫码监控的观察文件</td></tr>
+<tr><td><span class="cid">C-TP1-005</span></td><td>字段&quot;NapCat QQ号&quot;</td><td>NapCatQQ</td><td>默认空；5-12 位纯数字（回填校验同）</td><td>quickLogin.bat 固化用；登录成功后 <span class="cid">R09</span> 自动回填并同步本框</td></tr>
+<tr><td><span class="cid">C-TP1-006</span></td><td>字段&quot;NapCat自动拉起(1=开)&quot;</td><td>NapCatAutoRestart</td><td>默认 0【<span class="cid">R12</span>】</td><td>1=进程消失退避恢复（10/30/60/120s，上限见下）+扫码恢复（180s 冷却）；读值≠&quot;1&quot;即视为关</td></tr>
+<tr><td><span class="cid">C-TP1-007</span></td><td>字段&quot;自动重试上限&quot;</td><td>NapCatMaxRecover</td><td>默认 5；解析失败或 ≤0 回落 5</td><td>自动恢复连续失败达到上限→&quot;暂停自动重试，请手动检查&quot;；恢复运行即清零</td></tr>
+<tr><td><span class="cid">C-TP1-008</span></td><td>字段&quot;DDBOT自动拉起(1=开)&quot;</td><td>DDBotAutoPull</td><td>默认 0【<span class="cid">R12</span>】</td><td>1=保活拉起（受 InstallInProgress/Hold 门控）；0=仅提示一次&quot;DDBOT 未运行：自动拉起已关闭…&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-009</span></td><td>字段&quot;DD_Screen拉起(1=开)&quot;</td><td>DDScrAutoPull</td><td>默认 0【<span class="cid">R12</span>】（标签为短名：原名 145px 列内截断，UIA 实证后改）</td><td>1=保活清理残留窗口并拉起</td></tr>
+<tr><td><span class="cid">C-TP1-010</span></td><td>字段&quot;注入掉线事件(1=开)&quot;</td><td>InjectOffline</td><td>默认 0</td><td><b>生产掉线通知功能</b>：置 1 后 Net.SendOfflineEventViaWS 允许抢占 DDBOT 的 15630 WS 并发 bot_offline 帧（DDBOT 服务端只保留最后一条连接）。非&quot;测试专用开关&quot;【已定，Codex 审查修正】</td></tr>
+<tr><td><span class="cid">C-TP1-011</span></td><td>字段&quot;DD_Screen URLS&quot;</td><td>DDScrUrls</td><td>默认 http://127.0.0.1:5000</td><td>启动 DD_Screen 时经环境变量 URLS 传入</td></tr>
+<tr><td><span class="cid">C-TP1-101</span></td><td>浏览钮（DDBOT 目录行右）</td><td>—</td><td>—</td><td>FolderBrowserDialog&quot;选择目录&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-102</span></td><td>浏览钮（NapCat 目录行右）</td><td>—</td><td>—</td><td>同上</td></tr>
+<tr><td><span class="cid">C-TP1-103</span></td><td>浏览钮（DD_Screen 目录行右）</td><td>—</td><td>—</td><td>同上</td></tr>
+<tr><td><span class="cid">C-TP1-104</span></td><td>浏览钮（二维码路径行右，png）</td><td>—</td><td>—</td><td>OpenFileDialog，Filter=&quot;PNG 图片|*.png|所有文件|*.*&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-201</span></td><td>按钮&quot;重新检测路径&quot;（ctrls[DetectBtn]，20,378,150×30）</td><td>—</td><td>—</td><td>三段式检测：运行进程→有限目录扫描→手动值兜底；Detect 主目录子目录也参与；成功后回填输入框+记日志+QrPngPath/DDScrChrome 自动补全+SaveCfg；教程 V_Detect 步触发 Onboarding.NotifyDetect()（§12.5）；普通模式=纯刷新</td></tr>
+<tr><td><span class="cid">C-TP1-202</span></td><td>提示&quot;检测顺序：进程 → 目录 → 手动填写\n找不到先启动程序再点重新检测&quot;</td><td>—</td><td>—</td><td>(326,378,274×34) 8pt 静态</td></tr>
+<tr><td><span class="cid">C-TP1-301</span></td><td>按钮&quot;DDBOT 桌面快捷方式&quot;（20,414,150×30，8pt）</td><td>—</td><td>—</td><td>读<b>输入框实时值</b>（不要求先保存）：目标=GetDDBotExe(输入值)；找不到弹&quot;找不到 DDBOT 的可执行文件/启动脚本，请先在设置里确认路径。&quot;；成功经 WScript.Shell 生成桌面 &lt;名&gt;.lnk 并弹&quot;已创建桌面快捷方式：&lt;路径&gt;&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-302</span></td><td>按钮&quot;NapCat 桌面快捷方式&quot;（178,414,150×30）</td><td>—</td><td>—</td><td>目标=quickLogin.bat（点按时由 EnsureQuickLoginBat 生成：call 官方 launcher + 位置参数 QQ 号；QQ 号为空则生成无号版=双击弹二维码）；无任何启动脚本→退回 launcher*.bat；生成失败弹&quot;生成 quickLogin.bat 失败，详见日志。&quot;</td></tr>
+<tr><td><span class="cid">C-TP1-303</span></td><td>按钮&quot;DD_Screen 桌面快捷方式&quot;（336,414,150×30）</td><td>—</td><td>—</td><td>目标=&lt;输入值&gt;\DD_Screen.exe</td></tr>
+</table></div>
+<h2 id="s303">8. 邮件凭据页（<span class="cid">C-TP2</span>）</h2>
+<p>7 个字段（ConfigForm.cs:119-127）+ 底部警示。凭据仅存 ini 与 notify.conf，模板正文不含凭据。</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>键</th><th>默认/校验</th><th>说明</th></tr>
+<tr><td><span class="cid">C-TP2-001</span></td><td>字段&quot;发件邮箱&quot;</td><td>MailFrom</td><td>默认空；<b>保存必填</b>（缺失走&quot;配置不完整&quot;确认）</td><td>SMTP 信封 MAIL FROM</td></tr>
+<tr><td><span class="cid">C-TP2-002</span></td><td>字段&quot;发件人名称&quot;</td><td>MailFromName</td><td>默认 &quot;DDBOT 通知&quot;</td><td>显示名，465 通道按 UTF-8 B 编码</td></tr>
+<tr><td><span class="cid">C-TP2-003</span></td><td>字段&quot;SMTP 服务器&quot;</td><td>SmtpHost</td><td>默认 smtp.163.com</td><td>主机名</td></tr>
+<tr><td><span class="cid">C-TP2-004</span></td><td>字段&quot;SMTP 账号&quot;</td><td>SmtpUser</td><td>默认空；保存必填</td><td>AUTH LOGIN 用户</td></tr>
+<tr><td><span class="cid">C-TP2-005</span></td><td>字段&quot;SMTP 授权码&quot;</td><td>SmtpPass</td><td>默认空；保存必填</td><td><b>明文存 ini</b>（页底警示）；不打印日志</td></tr>
+<tr><td><span class="cid">C-TP2-006</span></td><td>字段&quot;SMTP 端口容错&quot;</td><td>SmtpPorts</td><td>默认 &quot;465,587,25&quot;；逗号分隔整数</td><td>依次尝试：465=隐式 SSL（SslStream 手写会话）；587=STARTTLS；25=明文（不 EnableSsl）</td></tr>
+<tr><td><span class="cid">C-TP2-007</span></td><td>字段&quot;通知收件人&quot;</td><td>NotifyTo</td><td>默认空；保存必填</td><td>中继/备用通道收件地址</td></tr>
+<tr><td><span class="cid">C-TP2-101</span></td><td>警示提示（20,250,560×34，8pt）</td><td>—</td><td>—</td><td>字面：&quot;注意：授权码是明文保存在同目录 ddbot-manager.ini，请勿分享该文件。\n端口容错示例 465,587,25 —— 云服务器出站 25 常用被封，建议保留 465 在首位。&quot;</td></tr>
+</table></div>
+<h2 id="s318">9. 备用通道与模板页（<span class="cid">C-TP3</span>）</h2>
+<p>3 个字段 + 4 个模板按钮 + 提示（ConfigForm.cs:133-148）。y3=20+3×32=116。</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>位置</th><th>键</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-TP3-001</span></td><td>字段&quot;luckycola uid&quot;（170,20,300×24）</td><td>—</td><td>ColaUid</td><td>备用通道账号；保存后随 notify.conf 写 cola_uid=</td></tr>
+<tr><td><span class="cid">C-TP3-002</span></td><td>字段&quot;luckycola appKey&quot;</td><td>—</td><td>ColaAppKey</td><td>备用通道密钥；写 cola_appkey=</td></tr>
+<tr><td><span class="cid">C-TP3-003</span></td><td>字段&quot;掉线通知冷却&quot;</td><td>—</td><td>OfflineCoolMin</td><td>Go duration 形态（如 15m/30m/1h）；<b>写入 notify.conf 前校验</b> ^(\d+(ms|s|m|h))+$，坏值回落 15m（Util.cs:1074-1099）；模板冷却 cd_offline</td></tr>
+<tr><td><span class="cid">C-TP3-101</span></td><td>按钮&quot;安装 offline 模板&quot;（20,122,178×30）</td><td>—</td><td>—</td><td>把内嵌 Templates.cs 的 v6.1 offline 模板写到 &lt;DDBotDir&gt;\template\notify.bot.offline.tmpl（UTF-8 无 BOM）；目标已存在→覆盖确认&quot;…如果你之前手工修改过该模板，这些修改会全部丢失！确定覆盖吗？&quot;（否=保留并记日志）；DDBOT fsnotify 热加载无需重启；成功弹&quot;已安装到:&lt;路径&gt;…DDBOT 会自动热加载&quot;</td></tr>
+<tr><td><span class="cid">C-TP3-102</span></td><td>按钮&quot;安装 online 模板&quot;（206,122,178×30）</td><td>—</td><td>—</td><td>同上写 notify.bot.online.tmpl（v1，上线即清 offline 冷却）</td></tr>
+<tr><td><span class="cid">C-TP3-103</span></td><td>按钮&quot;打开 offline 模板&quot;（392,122,178×30）</td><td>—</td><td>—</td><td>文件存在→notepad 打开；不存在→询问&quot;模板尚未安装到 DDBOT 的 template 目录。现在从管理器内置模板安装吗？（安装后即可打开编辑）&quot;（是=先安装再开）</td></tr>
+<tr><td><span class="cid">C-TP3-104</span></td><td>按钮&quot;打开 online 模板&quot;（20,158,178×30）</td><td>—</td><td>—</td><td>同上</td></tr>
+<tr><td><span class="cid">C-TP3-105</span></td><td>提示（206,158,364×34，8pt）</td><td>—</td><td>—</td><td>字面：&quot;模板已内置于本程序，『安装』写入 DDBOT\template（已存在会先确认是否覆盖）。\n掉线通知冷却：两次掉线邮件的最小间隔，格式如 15m / 30m / 1h，保存后写入 notify.conf。&quot;</td></tr>
+</table></div>
+<h2 id="s332">10. 机器人订阅页（<span class="cid">C-SUB</span>）</h2>
+<p>页容器=TabPage&quot;机器人订阅&quot;，内容由 SubsPage.Build 构建（SubsPage.cs:19-298）。布局图（页内坐标，y 为行首）：</p>
+<pre>(10,6,596×34) C-SUB-001 两行引导
+y=46   ① NapCat WS 地址 [wsBox 240]         ●C-SUB-003 状态灯  C-SUB-004 灯文字
+y=73   ② DDBOT WS 地址 [addrBox 240]
+y=100  ③ DDBOT WS 令牌 [tokBox 240]         (400,100)&quot;留空=不校验&quot;
+y=127  ④ NapCat 令牌   [napTokBox 240]      (400,127)&quot;NapCat 自身校验&quot;
+y=157  [C-SUB-010 连接到 DDBOT（自动配置 NapCat）244×28][C-SUB-011 恢复默认配置 120×28]
+(10,191,596×250) C-SUB-012 GroupBox&quot;平台订阅（DDBOT 命令均以 / 开头，私聊机器人或群内 @机器人 发送）&quot;
+  卡片栅格 4 列×2 行：bx=12+col×145, by=26+row×52（卡内坐标）
+  每卡：[名称 80×20][状态灯 8×8 (bx+84,by+5)][灯文字 48×20 (bx+96,by)]
+        [按钮 130×22 (bx,by+22)；推特卡 138×22]
+  行1：B站(col0) 微博(col1) 推特(col2) YouTube(col3)   行2：虎牙 斗鱼 acfun
+(10,449,150×30) C-SUB-300&quot;部署教程（小白引导）&quot;（Accent 底）</pre>
+<h3 id="s351">10.1 WS 连接区控件</h3>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>键</th><th>默认/校验</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-SUB-001</span></td><td>引导文本</td><td>—</td><td>—</td><td>字面：&quot;① 连接 NapCat 与 DDBOT：同机保持默认地址，端口须一致。\n② 选择直播平台，按提示登录并在 QQ 中发送订阅指令。&quot;</td></tr>
+<tr><td><span class="cid">C-SUB-002</span></td><td>输入&quot;① NapCat WS 地址&quot;（155,46,240×22）</td><td>NapCatWsUrl</td><td>默认 ws://127.0.0.1:15630（为空时回填默认）；<b>必须以 ws:// 或 wss:// 开头</b>（点击连接时校验）</td><td>NapCat 侧要连的目标；Text 改变即刷新状态灯</td></tr>
+<tr><td><span class="cid">C-SUB-003</span></td><td>状态灯 dot（405,50,14×14 Panel）</td><td>—</td><td>—</td><td>判定=NapCatConfig.IsWsConfigured(①的地址, ③或④的令牌)：onebot11_*.json 里存在 enable=true 且 url 匹配（忽略大小写、去尾 /）且 token 匹配的客户端。绿 LimeGreen=&quot;已配置&quot; / 红 Crimson=&quot;未配置&quot;。<b>只回答&quot;指向①地址的 DDBOT 连接配了没有&quot;</b>——NapCat 可同时挂其他 bot 的连接，不参与判定、不做&quot;地址不同&quot;提示（用户定版，无金色态）</td></tr>
+<tr><td><span class="cid">C-SUB-004</span></td><td>灯文字 dotLbl（423,46,70×22）</td><td>—</td><td>—</td><td>&quot;已配置&quot;（浅绿 #61D39C）/&quot;未配置&quot;（浅红 #FF8C82）</td></tr>
+<tr><td><span class="cid">C-SUB-005</span></td><td>输入&quot;② DDBOT WS 地址&quot;</td><td>DDBotWsAddr</td><td>默认 127.0.0.1:15630</td><td>DDBOT 监听地址；写入 yaml websocket.ws-server；无冒号自动补 :15630</td></tr>
+<tr><td><span class="cid">C-SUB-006</span></td><td>输入&quot;③ DDBOT WS 令牌&quot;</td><td>DDBotWsToken</td><td>默认空</td><td>DDBOT 侧校验令牌</td></tr>
+<tr><td><span class="cid">C-SUB-007</span></td><td>提示&quot;留空=不校验&quot;（400,100,100×22，8pt）</td><td>—</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-SUB-008</span></td><td>输入&quot;④ NapCat 令牌&quot;</td><td>NapCatWsToken</td><td>默认空</td><td>NapCat 侧 OneBot 鉴权令牌，与③独立</td></tr>
+<tr><td><span class="cid">C-SUB-009</span></td><td>提示&quot;NapCat 自身校验&quot;（400,127,100×22，8pt）</td><td>—</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-SUB-010</span></td><td>按钮&quot;连接到 DDBOT（自动配置 NapCat）&quot;（10,157,244×28，8.5pt；ctrls[ApplyWsBtn]）</td><td>NapCatWsUrl/DDBotWsAddr/DDBotWsToken/NapCatWsToken</td><td>ws:// 前缀校验（不符弹&quot;① NapCat WS 地址应以 ws:// 开头，例如 ws://127.0.0.1:15630&quot;，标题&quot;地址格式不对&quot;）</td><td>成功链：④键写 ini+SaveCfg → NapCatConfig.WriteWsClient（文本级定位替换 onebot11_*.json 的 network.websocketClients：name=DDBOT、enable=true、url、token、messagePostFormat=array、reconnectInterval=5000、heartInterval=30000；找不到 DDBOT 项则插入首位；保其余字段；写前 JSON 复验）→ Util.SetDDBotWsServer（yaml websocket.mode=ws-server + ws-server=②；端口一致性检查，不一致日志&quot;⚠ 端口不一致：NapCat 连的是 N，DDBOT 监听的是 M&quot;）→ RefreshAll+状态灯。<b>双写都成功</b>才算成功：教程中→自动 RestartNapCatSafe+RestartDDBotSafe+Onboarding.NotifyConnect()；非教程→确认框（§13 <span class="cid">C-DLG-137</span> 语义）&quot;是否马上重启相关组件？&quot;。失败：按失败侧提示&quot;写入NapCat失败：…&quot;/&quot;写入DDBOT失败：…&quot;/&quot;写入NapCat 与 DDBOT 两边都失败：…&quot;（标题&quot;配置失败&quot;），不推进教程</td></tr>
+<tr><td><span class="cid">C-SUB-011</span></td><td>按钮&quot;恢复默认配置&quot;（264,157,120×28）</td><td>四键清空</td><td>—</td><td>确认框列出四项默认值（①=ws://127.0.0.1:15630 ②=127.0.0.1:15630 ③④=空）→Yes 才执行：四框重置+四键写 ini+SaveCfg+状态灯刷新+日志&quot;已恢复默认 WS 配置&quot;；取消=无动作</td></tr>
+<tr><td><span class="cid">C-SUB-012</span></td><td>GroupBox&quot;平台订阅（DDBOT 命令均以 / 开头，私聊机器人或群内 @机器人 发送）&quot;</td><td>—</td><td>—</td><td>容器 (10,191,596×250)</td></tr>
+</table></div>
+<h3 id="s368">10.2 平台卡实例（7 卡×4 子控件=28 个，全部展开）</h3>
+<p>每卡 4 个子控件：名称 Label / 状态灯 Panel（Name=PlatformIndicator_&lt;平台&gt;）/ 灯文字 Label / 按钮 Button。公共判定与行为：</p>
+<ul><li>灯颜色：已配置=#61D39C；未配置=IndianRed。灯文字四态：虎牙/斗鱼/acfun=「可订阅」；其余平台=「已配置」/「待配置」/「已停用」（IsSectionDisabled）。</li>
+<li>配置状态判定：B站=BiliConfigured（SESSDATA+bili_jct 双字段有效值，兼容 account/password）；微博=WeiboConfigured（sub 有效）；推特=HasSection(&quot;twitter&quot;)；YouTube=ProxyConfigured（proxy.type 非空且非 off）。</li>
+<li><b>灯可点击</b>（B站/微博/推特三卡）：停用/恢复确认（<span class="cid">C-DLG-136</span>）→BotConfig.SetSectionEnabled（整段注释包裹/还原，边界标记 # ddmanager-disabled: &lt;段&gt; / # end-ddmanager-disabled: &lt;段&gt;）；失败弹&quot;配置写入失败，请检查 application.yaml 是否可写或被占用。&quot;；语义=本地配置停用，<b>不保证</b>现有订阅停止推送（提示文案明示用 all off 命令）。YouTube 的 proxy 段是全局代理不在此列；虎牙/斗鱼/acfun 灯不可点。</li>
+<li>按钮文字：B站/微博=「配置 / 登录管理」；其余已配置=「查看用法」、未配置=「配置」。点击 ShowPlatform 分发（SubsPage.cs:461-486）。</li></ul>
+<p>28 个子控件逐条（卡内坐标；row1 by=26、row2 by=78；bx=12/157/302/447）：</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>平台</th><th>子控件</th><th>位置（卡内）</th><th>尺寸</th><th>显示/行为</th></tr>
+<tr><td><span class="cid">C-SUB-101</span></td><td>B站</td><td>名称</td><td>(12,26)</td><td>80×20</td><td>&quot;B站&quot; 加粗</td></tr>
+<tr><td><span class="cid">C-SUB-102</span></td><td>B站</td><td>状态灯 PlatformIndicator_B站</td><td>(96,31)</td><td>8×8</td><td>BiliConfigured→绿 #61D39C / 否则 IndianRed；Cursor=Hand；点击=停用/恢复确认</td></tr>
+<tr><td><span class="cid">C-SUB-103</span></td><td>B站</td><td>灯文字</td><td>(108,26)</td><td>48×20</td><td>已配置/待配置/已停用</td></tr>
+<tr><td><span class="cid">C-SUB-104</span></td><td>B站</td><td>按钮</td><td>(12,48)</td><td>130×22</td><td>&quot;配置 / 登录管理&quot;→ShowBili（登录管理窗）</td></tr>
+<tr><td><span class="cid">C-SUB-201</span></td><td>微博</td><td>名称</td><td>(157,26)</td><td>80×20</td><td>&quot;微博&quot; 加粗</td></tr>
+<tr><td><span class="cid">C-SUB-202</span></td><td>微博</td><td>状态灯 PlatformIndicator_微博</td><td>(241,31)</td><td>8×8</td><td>WeiboConfigured→绿；点击=停用/恢复</td></tr>
+<tr><td><span class="cid">C-SUB-203</span></td><td>微博</td><td>灯文字</td><td>(253,26)</td><td>48×20</td><td>已配置/待配置/已停用</td></tr>
+<tr><td><span class="cid">C-SUB-204</span></td><td>微博</td><td>按钮</td><td>(157,48)</td><td>130×22</td><td>&quot;配置 / 登录管理&quot;→ShowWeibo</td></tr>
+<tr><td><span class="cid">C-SUB-301</span></td><td>推特</td><td>名称</td><td>(302,26)</td><td>80×20</td><td>&quot;推特&quot; 加粗（卡合并 TwitCasting）</td></tr>
+<tr><td><span class="cid">C-SUB-302</span></td><td>推特</td><td>状态灯 PlatformIndicator_推特(Twitter)</td><td>(386,31)</td><td>8×8</td><td>HasSection(twitter)→绿；点击=停用/恢复</td></tr>
+<tr><td><span class="cid">C-SUB-303</span></td><td>推特</td><td>灯文字</td><td>(398,26)</td><td>48×20</td><td>已配置/待配置/已停用</td></tr>
+<tr><td><span class="cid">C-SUB-304</span></td><td>推特</td><td>按钮</td><td>(302,48)</td><td>138×22</td><td>&quot;配置&quot;/&quot;查看用法&quot;→ShowTwitterAndTC</td></tr>
+<tr><td><span class="cid">C-SUB-401</span></td><td>YouTube</td><td>名称</td><td>(447,26)</td><td>80×20</td><td>&quot;YouTube&quot; 加粗</td></tr>
+<tr><td><span class="cid">C-SUB-402</span></td><td>YouTube</td><td>状态灯 PlatformIndicator_YouTube</td><td>(531,31)</td><td>8×8</td><td>ProxyConfigured→绿；<b>不可点击</b>（proxy 是全局代理）</td></tr>
+<tr><td><span class="cid">C-SUB-403</span></td><td>YouTube</td><td>灯文字</td><td>(543,26)</td><td>48×20</td><td>已配置/待配置（无停用态）</td></tr>
+<tr><td><span class="cid">C-SUB-404</span></td><td>YouTube</td><td>按钮</td><td>(447,48)</td><td>130×22</td><td>&quot;配置&quot;/&quot;查看用法&quot;→代理提示+命令窗</td></tr>
+<tr><td><span class="cid">C-SUB-501</span></td><td>虎牙</td><td>名称</td><td>(12,78)</td><td>80×20</td><td>&quot;虎牙&quot; 加粗</td></tr>
+<tr><td><span class="cid">C-SUB-502</span></td><td>虎牙</td><td>状态灯 PlatformIndicator_虎牙</td><td>(96,83)</td><td>8×8</td><td>恒绿（无需配置）；不可点击</td></tr>
+<tr><td><span class="cid">C-SUB-503</span></td><td>虎牙</td><td>灯文字</td><td>(108,78)</td><td>48×20</td><td>恒&quot;可订阅&quot;</td></tr>
+<tr><td><span class="cid">C-SUB-504</span></td><td>虎牙</td><td>按钮</td><td>(12,100)</td><td>130×22</td><td>&quot;查看用法&quot;→ShowCmd（/huya …）</td></tr>
+<tr><td><span class="cid">C-SUB-601</span></td><td>斗鱼</td><td>名称</td><td>(157,78)</td><td>80×20</td><td>&quot;斗鱼&quot; 加粗</td></tr>
+<tr><td><span class="cid">C-SUB-602</span></td><td>斗鱼</td><td>状态灯 PlatformIndicator_斗鱼</td><td>(241,83)</td><td>8×8</td><td>恒绿；不可点击</td></tr>
+<tr><td><span class="cid">C-SUB-603</span></td><td>斗鱼</td><td>灯文字</td><td>(253,78)</td><td>48×20</td><td>恒&quot;可订阅&quot;</td></tr>
+<tr><td><span class="cid">C-SUB-604</span></td><td>斗鱼</td><td>按钮</td><td>(157,100)</td><td>130×22</td><td>&quot;查看用法&quot;→ShowCmd（/douyu …）</td></tr>
+<tr><td><span class="cid">C-SUB-701</span></td><td>acfun</td><td>名称</td><td>(302,78)</td><td>80×20</td><td>&quot;acfun&quot; 加粗</td></tr>
+<tr><td><span class="cid">C-SUB-702</span></td><td>acfun</td><td>状态灯 PlatformIndicator_acfun</td><td>(386,83)</td><td>8×8</td><td>恒绿；不可点击</td></tr>
+<tr><td><span class="cid">C-SUB-703</span></td><td>acfun</td><td>灯文字</td><td>(398,78)</td><td>48×20</td><td>恒&quot;可订阅&quot;</td></tr>
+<tr><td><span class="cid">C-SUB-704</span></td><td>acfun</td><td>按钮</td><td>(302,100)</td><td>130×22</td><td>&quot;查看用法&quot;→ShowCmd（/acfun …）</td></tr>
+<tr><td><span class="cid">C-SUB-300</span></td><td>按钮&quot;部署教程（小白引导）&quot;（10,449,150×30）</td><td>—</td><td>Guide.Show() 五步教程窗（<span class="cid">C-DLG-110</span>..114）</td></tr>
+</table></div>
+<p>推特启用尾部挂 FFmpeg 检查（Versions.CheckFfmpegForTwitter，Versions.cs:753-785）：InstalledIsCgo（exe 名带 cgo，或 DDBotInstalledVariant=cgo 且 exe 存在）或 FfmpegAvailable（DDBOT 目录旁/PATH 有 ffmpeg.exe）任一成立→忽略；否则询问&quot;是否改用 CGO 版重新安装？&quot;→用 DDBotVersion 检索同版本 ZipUrlCgo：找到→SetDDBotVariant(true)+选中+StartDDBotInstall()；找不到→提示去版本更新页（SelectVerPage）。🔴 <code>DDBotVariant</code>=安装偏好、<code>DDBotInstalledVariant</code>=实际已装，两个键不得混用。</p>
+<h2 id="s413">11. 版本更新页（<span class="cid">C-TP4</span>）</h2>
+<p>页容器=TabPage&quot;版本更新&quot;。AddFields 4 行（y=20..116）+ 专属区（y4 自 148 起）。布局图：</p>
+<pre>y=20  [DDBOT 仓库][输入框300]        y=52 [NapCat 仓库][300]
+y=84  [QQ 版本镜像仓库][300]          y=116 [GitHub Token(可选)][300][C-TP4-101 登录获取(476,115,68×24)]
+y=148 [安装主目录][upHomeDir 360][浏览(537,147,62×24)]
+y=175 [GitHub 镜像][combo(170,175,276×24)][测速(437,174,76×24)][自动选择(517,174,76×24)]
+y=202 [检查更新(20,202,150×28)] [提示(178,206,428×22)]
+(10,236,584×88) C-TP4-109 检查结果 verLabel（宽随页=Parent.Width−24，最少 300）
+y=328 [DDBOT 版本][combo(170,328,224×24)][C-TP4-111 变体复选(400,329,150×22)][条数NUD(552,329,56×22)]
+y=355 [NapCat 版本][combo(170,355,376×24)][条数NUD(552,356,56×22)]
+y=382 [QQ 版本][combo(170,382,280×24)][忽略过滤(458,384,92×22)][条数NUD(552,383,56×22)]
+y=415 [安装 DDBOT 更新][回滚 DDBOT][安装 NapCat 更新][回滚 NapCat][安装 QQ]  各114×30 @20/138/256/374/492
+y=451 [清除已下载内容(20,150×26)][打开备份文件夹(178,130×26)][提示(316,451,290×48)]
+(20,485,584×60) C-TP4-126 下载进度面板（锚 Bottom+Left+Right）</pre>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>键</th><th>默认/校验</th><th>行为契约</th></tr>
+<tr><td><span class="cid">C-TP4-001</span></td><td>字段&quot;DDBOT 仓库&quot;</td><td>DDBotRepo</td><td>默认 cnxysoft/DDBOT-WSa</td><td>releases/CI runs 的仓库源</td></tr>
+<tr><td><span class="cid">C-TP4-002</span></td><td>字段&quot;NapCat 仓库&quot;</td><td>NapCatRepo</td><td>默认 NapNeko/NapCatQQ</td><td>同上（含 qqnt.json 探针 raw 源）</td></tr>
+<tr><td><span class="cid">C-TP4-003</span></td><td>字段&quot;QQ 版本镜像仓库&quot;</td><td>QQRepo</td><td>默认 Rodert/qq-versions</td><td>QQ 历史包归档源</td></tr>
+<tr><td><span class="cid">C-TP4-004</span></td><td>字段&quot;GitHub Token(可选)&quot;</td><td>GithubToken</td><td>默认空</td><td>提高匿名 60 次/时限额至 5000；CI artifact 下载必需；401 自动清除并触发重新登录（§16.4）</td></tr>
+<tr><td><span class="cid">C-TP4-101</span></td><td>按钮&quot;登录获取&quot;（476,115,68×24，8pt；ctrls[TokenLoginBtn]）</td><td>GithubClientId</td><td>—</td><td>DevFlowBusy 时询问&quot;正在等待浏览器授权中。取消当前流程并重新开始？&quot;（是=置 G.DevFlowCancel）→取消报&quot;已取消。重新点击「登录获取」可再次发起。&quot;；无 Client ID 先弹向导（<span class="cid">C-DLG-030</span>..036，确定即写 ini）；随后 Net.StartDeviceFlow(cid)（§16.4）。Token/用户码不入日志正文以外的文件</td></tr>
+<tr><td><span class="cid">C-TP4-102</span></td><td>字段&quot;安装主目录&quot;（label 145+输入 360，Consolas 9）</td><td>ManagerHome</td><td>默认空</td><td>下载缓存 &lt;主目录&gt;\DDMdownload、备份 &lt;主目录&gt;\DDMbackup、主目录模型安装目标 &lt;主目录&gt;\DDBOT|NapCat；四入口（装 DDBOT/NapCat/QQ/清缓存）空时强引导 EnsureManagerHome（提示+FolderBrowserDialog 允许新建，取消=中止安装）；输入框实时值优先（有效即视为已设置）</td></tr>
+<tr><td><span class="cid">C-TP4-103</span></td><td>主目录浏览钮（537,147,62×24）</td><td>—</td><td>—</td><td>FolderBrowserDialog&quot;选择或新建主目录文件夹（组件安装到其子目录）&quot;，ShowNewFolderButton=true</td></tr>
+<tr><td><span class="cid">C-TP4-104</span></td><td>下拉&quot;GitHub 镜像&quot;（170,175,276×24，OwnerDrawFixed 条目高 20）</td><td>GithubMirror</td><td>默认 https://gh-proxy.com/</td><td>条目=「自动（测速延迟最低）」「直连（不使用镜像）」+15 个预设（gh-proxy.com/ghproxy.net/gh-proxy.net/ghfast.top/ghproxy.cn/ghproxy.link/gitproxy.click/ghps.cc/gh.llkk.cc/gh.ddlc.top/ghproxy.homeboyc.cn/github.ur1.fun/gh.api.99988866.xyz/ghproxy.cc/cf.ghproxy.cc）；自绘右侧延迟标注：绿&lt;800ms/黄&lt;2500ms/红=更高或&quot;失败&quot;；保存映射：自动→&quot;auto&quot;、直连→&quot;&quot;、http(s)://→原样补尾/、纯域名→补 https:// 前缀、不识别→日志&quot;镜像配置未识别…保留原值&quot;（不静默改 auto）</td></tr>
+<tr><td><span class="cid">C-TP4-105</span></td><td>按钮&quot;测速&quot;（437,174,76×24）</td><td>—</td><td>—</td><td><b>无条件全测</b>（直连+全部 15 预设，与当前选择无关，bug43 定版）；后台执行，日志逐行&quot;镜像测速 &lt;名&gt; : Nms/失败（HTTP xxx）&quot;；结果标注到下拉条目</td></tr>
+<tr><td><span class="cid">C-TP4-106</span></td><td>按钮&quot;自动选择&quot;（517,174,76×24）</td><td>—</td><td>—</td><td>测全部后把延迟最低者回填下拉与 ini（PendingMirrorPick）；全失败→&quot;所有镜像均测速失败，请检查网络（已保留当前选择）&quot;</td></tr>
+<tr><td><span class="cid">C-TP4-107</span></td><td>按钮&quot;检查更新&quot;（20,202,150×28；ctrls[CheckUpdateBtn]）</td><td>—</td><td>—</td><td>Onboarding.NotifyCheckClicked()（教程 N_Check 步等待起点）+ Versions.StartUpdateCheck()（后台）：拉取 DDBOT releases+CI runs/artifacts、NapCat releases(100)+Link 头真实总数、QQ 官方 rainbow+镜像仓库+NapCat body 直链；结果经 PendingVerLists/PendingVerLabel 投递：填充三下拉+verLabel 多行文本（CRLF）。失败原因逐项可见（403 限流提示配 Token/404 仓库名/网络原文），CI 失败追加&quot;🔴 CI 构建未加载：&lt;原因&gt;（配置 GitHub Token 可提高限额）&quot;</td></tr>
+<tr><td><span class="cid">C-TP4-108</span></td><td>提示&quot;拉取最新版本，填充下方三个下拉（下拉里可直接输入筛选）&quot;（178,206,428×22，8pt）</td><td>—</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-TP4-109</span></td><td>结果框 verLabel（10,236,584×88，多行只读，Consolas 9，Deep 底，垂直滚动，WordWrap）</td><td>—</td><td>—</td><td>初始&quot;（尚未检查更新）&quot;；检查后三行：DDBOT 当前/最新/已列出 N 条目（+CI 说明）、NapCat 当前/最新/已列出 N（+仓库实有约 M）、QQ 官方最新/已列出 N（+过滤说明+&quot;不是官方全量版本数&quot;）；数字口径=「已列出」绝不谎称总数</td></tr>
+<tr><td><span class="cid">C-TP4-110</span></td><td>下拉&quot;DDBOT 版本&quot;（170,328,224×24，OwnerDrawVariable，DropDownWidth 540，IntegralHeight=false）</td><td>—（选中存内存 Versions.DDBotSel）</td><td>—</td><td>列表=最新 2 个 release（每版一条，条内 ZipUrlCli/ZipUrlCgo 并存）+CI 构建（Label=&quot;CI 构建· &lt;commit 标题&gt;&quot;，无 Token 加&quot;·需Token&quot;）按日期降序混排；条目统一 3 行高（实测行高+12），描述超 3 行以 … 截断（VerClipText 测绘同函数）；日期右列紫色右对齐；输入模糊检索（Text 陈包含过滤；与条目完全一致=恢复全量并选中）；弹出面板高=内容总高与 min(总高+8, 工作区−120) 取小（装不下走滚动条，绝不裁条目）；选中变化置 Versions.DDBotSel；下拉箭头由覆盖件接管（CB_SHOWDROPDOWN 消息，教程拦截随 Tag 放行）</td></tr>
+<tr><td><span class="cid">C-TP4-111</span></td><td>复选框&quot;CGO 版(内置FFmpeg)/CLI 版(需自备ffmpeg)&quot;（400,329,150×22，8pt）</td><td>DDBotVariant</td><td>默认勾选（=cgo）；文案随勾选切换</td><td>CheckedChanged 即时写 DDBotVariant+SaveCfg（<b>保存偏好非安装</b>）；安装时据此选 ZipUrlCgo/Cli；单包条目按包内 exe 名挑选期望变体，缺变体自动退另一包并记日志（&quot;安装包内只有 CLI 版…已改装该版本&quot;）</td></tr>
+<tr><td><span class="cid">C-TP4-112</span></td><td>数字框&quot;DDBOT 版本下拉显示条数&quot;（552,329,56×22，min2/max100）</td><td>DDBotShowCount</td><td>默认 5（=稳定1+预览1+CI 补余）</td><td>ValueChanged 即时落盘；ToolTip 完整说明；显示截断 LimitForDisplay（推荐直链条目置顶不占名额）</td></tr>
+<tr><td><span class="cid">C-TP4-113</span></td><td>下拉&quot;NapCat 版本&quot;（170,355,376×24）</td><td>—（NapCatSel）</td><td>—</td><td>最近 100 个 release 里含 NapCat.Shell.zip 的条目，按日期降序取前 N；旧版带网盘的标注&quot;·网盘备用&quot;、最新&quot;·最新&quot;；选中变化触发 StartNapQQProbe(tag)（后台拉 qqnt.json 最低 QQ + release body 推荐直链，直链 Range 探测 404=不展示并日志引导迅雷）</td></tr>
+<tr><td><span class="cid">C-TP4-114</span></td><td>数字框&quot;NapCat 显示条数&quot;（552,356,56×22，min1）</td><td>NapCatShowCount</td><td>默认 5</td><td>同 <span class="cid">C-TP4-112</span> 语义</td></tr>
+<tr><td><span class="cid">C-TP4-115</span></td><td>下拉&quot;QQ 版本&quot;（170,382,280×24）</td><td>—（QQSel）</td><td>—</td><td>多源合并：官方最新（rainbow pcConfig ntDownloadX64Url，同版本合并直链排最前、Label&quot;（官方最新·直连·多渠道）&quot;）+qq-versions 镜像仓库历史包（支持现行与 9.9.30-260511 连字符两种资产名）+NapCat body 直链；默认按已装 NapCat 的 qqnt.json 最低版本过滤（VerGE），勾忽略过滤=全量；官方条目恒在首位、其余版本号降序</td></tr>
+<tr><td><span class="cid">C-TP4-116</span></td><td>复选框&quot;忽略过滤&quot;（458,384,92×22，8pt）</td><td>—</td><td>—</td><td>点击即以当前勾选重过滤 QQ 全量列表并回填下拉（保持原选中）；与 FilterQQList(showCount) 组合：ignore=不受显示条数限</td></tr>
+<tr><td><span class="cid">C-TP4-117</span></td><td>数字框&quot;QQ 显示条数&quot;（552,383,56×22，min1）</td><td>QQShowCount</td><td>默认 5</td><td>同上</td></tr>
+<tr><td><span class="cid">C-TP4-118</span></td><td>按钮&quot;安装 DDBOT 更新&quot;（20,415,114×30，8pt；ctrls[InstallDDBotBtn]）</td><td>—</td><td>—</td><td>RunWithButtonBusy（置灰+&quot;安装中…&quot;，G.InstallInProgress 结束或 15 分钟兜底恢复）→StartDDBotInstall：EnsureManagerHome→选中校验（列表空=自动检查更新+引导&quot;等日志出现版本信息后再选版本安装&quot;）→CI 条目无 Token 前置拦截（&quot;下载必须携带 GitHub Token&quot;）→安装目标解析（已有目录原地更新，否则 &lt;主目录&gt;\DDBOT，SaveInstallTarget 回填组件路径框）→确认框（全新/更新两版文案，§13 <span class="cid">C-DLG-130</span>）→BeginInstallJob(&quot;DDBOT&quot;)（重复任务拒绝&quot;安装或回滚尚未结束&quot;）→后台：EnsureAutoMirrorPicked（镜像=auto 时实测选源写回）→缓存/下载（DDBOT_&lt;tag&gt;_&lt;variant&gt;_&lt;sha8&gt;.zip，CacheReady≥1MB+占用重试 3s）→MD5 校验（失败中止&quot;本地文件未改动&quot;）→解压（安全检查）→挑 exe（期望变体）→PE 自检（非有效 64 位程序=中止+清坏缓存）→备份校验（双向防套娃）→StopOwnedDDBot→旧 exe 全部移入备份文件夹（时间戳_原名，记录 备份记录.txt）→PruneBackups(keep=DDBotBackupKeep 默认3)→复制新 exe→写 DDBotVersion/DDBotInstalledExe/DDBotInstalledVariant→<b>更新安装=Hold 保持关闭</b>（&quot;请手动点『重启 DDBOT』&quot;）；<b>全新安装=直接启动一次</b>。失败：日志+MarkInstallResult（教程据此不推进）；取消：清 .part+日志&quot;已取消（本地文件未改动）&quot;</td></tr>
+<tr><td><span class="cid">C-TP4-119</span></td><td>按钮&quot;回滚 DDBOT&quot;（138,415,114×30）</td><td>—</td><td>—</td><td>BeginInstallJob→后台取备份文件夹最新 DDBOT 备份（^\d{8}-\d{6}_DDBOT.*\.exe$，版本=备份记录）→日志明示&quot;当前版本 X → 备份版本 Y&quot;→StopOwnedDDBot→当前 exe 先移入备份（可再回滚）→还原原始程序名→删除组件目录内其它版本→PE 自检→<b>直接启动</b>+解除 Hold→版本号回退写 ini。无备份→&quot;回滚 DDBOT：没有可用备份——…&quot;</td></tr>
+<tr><td><span class="cid">C-TP4-120</span></td><td>按钮&quot;安装 NapCat 更新&quot;（256,415,114×30；ctrls[InstallNapCatBtn]）</td><td>—</td><td>—</td><td>同构 StartDDBotInstall（无 CI/Token 分支）；后台 NapInstallThread：整目录 robocopy 备份到 DDMbackup\NapCat\NapCat_&lt;时间戳&gt;_&lt;tag&gt;（退出码≥8=中止&quot;若 NapCat 在 Program Files 下，请以管理员身份运行&quot;）→静默 180s→StopOwnedNapCatLaunchers→解压（config/ 已存在则排除保留个人配置，全新安装带上默认 config）→PE 自检 NapCatWinBootMain.exe→找启动脚本重新拉起→写 NapCatVersion/NapCatBackupVersion。失败时若有网盘备用链接：日志列出并自动打开微云页</td></tr>
+<tr><td><span class="cid">C-TP4-121</span></td><td>按钮&quot;回滚 NapCat&quot;（374,415,114×30）</td><td>—</td><td>—</td><td>取最新 NapCat_* 目录备份→静默 180s→停启动窗→当前目录移到 备份文件夹\NapCat\回滚前_&lt;时间戳&gt;（失败=中止&quot;当前 NapCat 未改动&quot;）→robocopy 还原（失败=原目录移回）→PruneBackups(keep=NapCatBackupKeep 默认1)→<b>直接拉起</b>→版本回退写 ini</td></tr>
+<tr><td><span class="cid">C-TP4-122</span></td><td>按钮&quot;安装 QQ&quot;（492,415,114×30）</td><td>—</td><td>—</td><td>EnsureManagerHome→QQSel 校验→确认&quot;将下载官方安装包（约 300MB，存于 主目录\DDMdownload）并启动安装向导&quot;→后台多渠道顺序尝试（官方直链/推荐直链/历史直链/镜像仓库；腾讯域带浏览器 UA+Referer https://im.qq.com/，不走镜像）：缓存命中(&gt;30MB)直接重开安装向导；成功(≥10MB 防错误页)→启动官方安装程序；全失败→删半截+日志逐条列腾讯直链+剪贴板复制+弹窗引导迅雷（<span class="cid">C-DLG-133</span>）</td></tr>
+<tr><td><span class="cid">C-TP4-123</span></td><td>按钮&quot;清除已下载内容&quot;（20,451,150×26）</td><td>—</td><td>—</td><td>EnsureManagerHome→列 &lt;主目录&gt;\DDMdownload 条目：空→&quot;下载缓存目录为空：&lt;路径&gt;&quot;；确认框&quot;删除下载缓存目录中的 N 项（共 X MB）？…删除不影响已安装的组件。&quot;→逐项删除（含子目录）→弹&quot;已删除 N 项。&quot;；取消=无动作</td></tr>
+<tr><td><span class="cid">C-TP4-124</span></td><td>按钮&quot;打开备份文件夹&quot;（178,451,130×26）</td><td>—</td><td>—</td><td>ValidateBackupRoot（空/非法/不可创建给中文引导）；优先打开 DDMbackup\DDBOT（有内容时）；日志&quot;已打开备份文件夹 &lt;路径&gt;（DDBOT N 份 / NapCat M 份）&quot;；失败弹&quot;打开失败: 原因+路径&quot;</td></tr>
+<tr><td><span class="cid">C-TP4-125</span></td><td>提示&quot;安装包/压缩包在 主目录\DDMdownload（可清理）；被替换的旧程序在 主目录\DDMbackup（回滚用，自动保留最近几份）。&quot;（316,451,290×48，8pt）</td><td>—</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-TP4-126</span></td><td>下载进度面板 DlPanel（20,485,584×60，锚 Bottom+Left+Right，自绘双缓冲）</td><td>—</td><td>—</td><td>无任务灰字&quot;下载进度：暂无进行中的下载（安装/回滚时这里会显示实时进度）&quot;；每任务三行：[标签]+阶段(连接中/下载中/校验/落盘)+百分比；进度条（Accent）；&quot;已传/总量 · 速度 MB/s · 剩余 X 分 X 秒&quot;；多任务左右翻页（点击两侧 26px 或键盘 ←/→）+&quot;页/总&quot;；500ms 定时器刷新（教程期间主页日志不可见的替代反馈）</td></tr>
+</table></div>
+<h2 id="s464">12. 新手教程状态机（Onboarding）</h2>
+<h3 id="s466">12.1 职责划分【已定 <span class="cid">R07</span>】</h3>
+<p>三个 ini 键职责严格分开：<code>Onboarded</code>（老用户标记，=1 后首启不再询问）、<code>TutorialStep</code>（进度 flag，0=未运行/已结束）、<code>Active</code>（内存中的会话在途状态，step∉{Idle,Done}）。<b>任何一条都不能替代另一条</b>：Onboarded=1 不代表 flag 非 0；flag 非 0 不代表 Active。</p>
+<h3 id="s470">12.2 StepFlag 数字表【已定，源码 FlagOf/StepOfFlag，Onboarding.cs:227-260】</h3>
+<div class="tw"><table>
+<tr><th>flag</th><th>Step</th><th>含义</th><th>进入条件</th><th>完成条件（推进）</th></tr>
+<tr><td>0</td><td>Idle/Done</td><td>未运行；显式退出/正常完成写 0</td><td>—</td><td>—</td></tr>
+<tr><td>1</td><td>AskHave</td><td>首启追问「是否已拥有组件」弹出前即落盘（Onboarding.cs:204）</td><td>MaybeStart 选&quot;是&quot;或恢复到本步</td><td>是（已拥有）→flag7；否（没有）→flag9</td></tr>
+<tr><td>9</td><td>N_Login</td><td>第 1 步 GitHub 登录获取（独立 flag：恢复时能回到有气泡的步骤）</td><td>AskHave 答&quot;否&quot;</td><td>GithubToken 落盘且经 rate_limit 实测可用（已有旧 Token 也要重验，失效自动清除并回本步）</td></tr>
+<tr><td>2</td><td>N_Check</td><td>第 2 步 检查更新</td><td>N_Login 完成</td><td>DdComboReady（DDBOT 下拉有数据）；Token 被清空→退回 flag9；75s 无列表→提示重试（不自动跳）</td></tr>
+<tr><td>3</td><td>N_InstallDD</td><td>第 3 步 安装 DDBOT</td><td>N_Check 完成</td><td>双通道：ini DDBotVersion 或 DDBotInstalledExe 变化（缓存快装观测）；或安装任务出现→消失且 TakeInstallFailure=null（慢装观测；失败=气泡改&quot;安装失败——可重试&quot;）</td></tr>
+<tr><td>4</td><td>N_InstallNap</td><td>第 4 步 安装 NapCat</td><td>N_InstallDD 完成</td><td>双通道同上（只看 NapCatVersion；NapCat 无 InstalledExe 键）</td></tr>
+<tr><td>5</td><td>N_Qr</td><td>第 5 步 扫码登录机器人QQ</td><td>N_InstallNap 完成</td><td><b>唯一成功证据=当前会话 NapCatApi.OnlineAny()（真实登录：NapCat 直查 isLogin 且 coreReady 优先，回落 DDBOT 日志 Bot online）</b>。码文件消失/进程存在/码停止刷新/&quot;在跑且无码&quot;都只是现象或展示情况，不推进教程【<span class="cid">R09</span> 定版+2026-10-24 no-QR 更正】</td></tr>
+<tr><td>6</td><td>Connect</td><td>连接配置</td><td>N_Qr 完成（QrLoginDone 自动代点）或 V_Detect 完成</td><td>ApplyWsBtn 点击且双写成功（教程分支自动重启 NapCat+DDBOT 后 NotifyConnect→Owner）</td></tr>
+<tr><td>7</td><td>V_Detect</td><td>重新检测路径（&quot;已有组件&quot;链起点）</td><td>AskHave 答&quot;是&quot;</td><td>路径有效→单飞+会话代次下后台归属停止旧 DDBOT/NapCat→完成回调（BeginInvoke 回 UI 且代次/步骤复验）→Connect</td></tr>
+<tr><td>8</td><td>Owner</td><td>认主</td><td>Connect 完成</td><td>B 站凭据写入 yaml（BiliCredPresent）→弹认主框→用户点【我已完成认主】→最终指令窗→Finish（flag=0、Onboarded=1）。关 X=「稍后再说」（ownerDismissed，不自动再弹，可从主页【新手教程】重进）</td></tr>
+</table></div>
+<p>步骤→页面映射（PageOf）：N_Login/N_Check/N_InstallDD/N_InstallNap→版本更新；N_Qr→主页；Connect/Owner→机器人订阅；V_Detect→组件路径。气泡锚定控件：TokenLoginBtn / CheckUpdateBtn / [DdVerCombo,DdVariantChk,InstallDDBotBtn] / [NapVerCombo,InstallNapCatBtn]（below=气泡放目标下方）/ 无（N_Qr）/ ApplyWsBtn / DetectBtn / 无（Owner 用引导小窗）。</p>
+<h3 id="s487">12.3 进入与恢复</h3>
+<ul><li>MaybeStart（主窗 Shown 后）：Onboarded=1→不动。否则弹首启询问（<span class="cid">C-DLG-001</span>..005）：是→AskHave；否→Finish+手动配置提示（仅 DDBotDir/NapCatDir 缺失时，弹&quot;现在打开设置面板手动指定吗？&quot;，是=打开设置；<b>SMTP 不参与判断</b>）；切换到文字描述版→Guide.Show()+Finish；X/Esc→仅结束（日志&quot;首次询问被关闭，不进入教程也不弹配置提示&quot;）。</li>
+<li>ResumeTutorial（左栏&quot;返回教程&quot;）：见 <span class="cid">C-NAV-102</span>。</li>
+<li>ResumeOrRestart（主页&quot;新手教程&quot;钮）：Owner 步且 ownerDismissed→重弹认主（凭据在）；否则 Restart()=完全重置（清检测快照/气泡状态/Onboarded）→MaybeStart。</li>
+<li>EnterStep 统一动作：TutorialGen++（作废在途异步）→step 赋值→SaveStepFlag（写 TutorialStep，落盘失败日志&quot;教程进度保存失败：配置文件不可写&quot;）→SyncExitButton(true)→安装步拍快照（snapDDVer/snapDDVar/snapNapVer）→ApplyStep（导航到目标页+施气泡）→EnsurePoll（800ms）→EnsureFilter。</li>
+<li>设置窗重开/移动/缩放：ConfigForm.Reapply/Resize/LocationChanged→遮罩与气泡重算（BeginInvoke 延迟一拍等布局落定，修&quot;首次进教程点检查更新无效&quot;）。</li></ul>
+<h3 id="s495">12.4 每步气泡文案（字面，ApplyStepCore）</h3>
+<ul><li>N_Login：&quot;第 1 步：点【登录获取】，按引导完成 GitHub 授权（免费，用于提高查询限额）&quot;</li>
+<li>N_Check：&quot;第 2 步：点【检查更新】拉取可安装的版本列表&quot;；等待文案&quot;正在检查更新，请稍候…（通常 20~60 秒，超时会提示重试）&quot;；停滞&quot;检查更新耗时较长或未成功——可再点一次【检查更新】重试（详情见主窗口日志）&quot;</li>
+<li>N_InstallDD：&quot;第 3 步：在 DDBOT 版本下拉选一个版本（稳定版推荐），再点【安装 DDBOT 更新】&quot;；下载中实时&quot;正在下载 DDBOT：N%（x/y MB，N MB/s，剩余…）——请勿重复点击&quot;</li>
+<li>N_InstallNap：&quot;第 4 步：在 NapCat 版本下拉选最新版，再点【安装 NapCat 更新】&quot;</li>
+<li>N_Qr（引导小窗）：&quot;第 5 步：扫码登录机器人QQ…教程已自动为你启动 NapCat…扫码时在手机上勾选「快速登录」…出现【连接失败/拒绝】提示属正常…&quot;</li>
+<li>Connect：&quot;第 6 步：点【连接到 DDBOT】自动写入连接配置（完成后教程自动重启组件并打开 DDBOT）&quot;</li>
+<li>V_Detect：&quot;请先打开 DDBOT 和 NapCat 的程序，然后点【重新检测路径】&quot;</li>
+<li>Owner（引导小窗）：&quot;第 7 步：登录 B 站账号（最后一步）…1. 打开 设置→机器人订阅→B站，点【配置】 2. 用手机 B 站 App 扫码（推荐小号）…教程会自动检测：配置写入后自动重启 DDBOT 生成二维码；扫码成功后会弹出认主指引（私聊机器人 /whosyourdaddy）&quot;；已有凭据则直接日志&quot;可直接完成认主&quot;。</li></ul>
+<h3 id="s506">12.5 V_Detect 检测与停止【已定 R9/<span class="cid">R10</span>】</h3>
+<p>NotifyDetect（教程内）：判 ok=DDBotDir 存在+NapCatDir 存在+GetDDBotExe 非 null；失败→日志+重施气泡（留在本步）。成功→DetectBusy CAS 单飞（重复点击提示&quot;正在执行路径检测（含后台停止旧实例），请稍候&quot;）→拍 TutorialGen→ThreadPool：代次复验→StopOwnedDDBot→代次复验→StopOwnedNapCat→日志&quot;已关闭旧程序（归属确认停止 N 个，跳过 M 个…）&quot;→AdvanceDetectCompleted（代次+步骤复验；有存活主窗→BeginInvoke 回 UI 再验一次→EnterStep(Connect)；宿主已销毁→放弃（DetectCompletionForTest 仅回归显式置真））。finally 复位 DetectBusy。</p>
+<h3 id="s510">12.6 N_Qr 三态与收尾</h3>
+<ul><li>NapCat 未运行→教程代启动（RestartNapCatSafe，与主页同链路）；安装目录/启动文件缺失→只提示一次（napMissingWarned，进入本步重置）：日志&quot;当前找不到napcat，请安装napcat或者根据新手教程引导安装&quot;+模态&quot;当前找不到 NapCat。请先安装 NapCat（回到第 4 步）…&quot;【<span class="cid">R03</span>】。</li>
+<li>码基线：进入本步拍 NapCatDir 下 cache\qrcode.png 的 mtime（历史旧码不误报）；提示三态：&quot;等待 NapCat 启动…&quot;/&quot;二维码已就绪，请扫码…&quot;/&quot;请用手机QQ扫码登录机器人QQ（二维码已弹出…）&quot;/&quot;等待二维码生成…（曾勾选快速登录时会自动继续）&quot;。</li>
+<li>成功→QrLoginDone：napQrPop.NotifySuccess（✔ 扫码成功→900ms 自关）→EnterStep(Connect)→1500ms 后代点 ApplyWsBtn（写入+自动重启组件+启动 DDBOT）。&quot;知道了&quot;即时检测（GuideDismissed）：<b>仅当前 OnlineAny()（目标会话真实 ONLINE）才收尾</b>；&quot;NapCat 在跑且无码&quot;只是展示情况，不构成登录成功——OFFLINE/UNKNOWN/SCANNED 待确认/刚启动未出码/码在自定义路径一律不推进【已定 2026-10-24；exact bd0 实测 1 FAIL 证据 docs/evidence/20261024-codex-noqr-offline-0314/results.json，<span class="cid">R13</span> 修复进行中】。</li>
+<li>轮询期间允许自由导航（不拦截），主页可点【重启 NapCat】。</li></ul>
+<h3 id="s517">12.7 点击拦截（BlockFilter）与错页提示【已定 <span class="cid">R04</span>】</h3>
+<ul><li>只拦鼠标按下（0x201/0x204/0x207）；N_Qr/Owner 两步全放行（自由导航）。</li>
+<li>放行：当前步骤目标控件及其子、目标下拉的 Tag 归属覆盖件（箭头 Panel/擦除线）、气泡本体；主窗按钮中&quot;新手教程&quot;/&quot;退出教程&quot;恒放行；Owner 步放行&quot;重启 DDBOT&quot;。</li>
+<li>拦截反馈：日志（5s 或控件变化去重）+Toast&quot;教程进行中：请点气泡指引的按钮（『X』暂不可用）&quot;。</li>
+<li>错页提示（OnNavigate）：文案&quot;请回到「X」页继续完成新手教程，或点击左侧【退出教程】结束引导&quot;；同页去重键含页名（跨页切换必各提示一次，WrongPageHintCount 计数供测试）；回到正确页自动恢复气泡（ApplyStepNoNav 防递归）。错页不留错位遮罩（HideOverlay）。</li></ul>
+<h3 id="s524">12.8 遮罩（ShroudForm）与气泡（BubbleTip）</h3>
+<ul><li>遮罩=分层窗口 per-pixel alpha：整屏 45α 半透明黑，目标控件与气泡矩形 alpha=0（天然鼠标穿透）；WS_EX_NOACTIVATE 不抢焦点；无洞不遮罩（N_Qr/Owner 收起）；仅当前台是主窗时补置顶（弹窗在前台绝不抢）；退出教程 Hide，重开重新 Show（两次教程无差别【已定】）。GDI 函数必须 gdi32.dll（曾写错 user32 致遮罩变不透明全吞点击）。</li>
+<li>【已定 2026-10-24】引导窗与气泡改<b>非模态</b>：气泡与二维码窗并存（用户可一边看指引一边扫码，不需要点【知道了】才出现二维码）；新气泡顶替旧气泡（guideForm 关旧开新，过期气泡不悬挂等待）。旧 ShowDialog 模态气泡+TopMost 码窗实测互锁（连接步气泡+微博码窗谁也点不到），此互斥语义作废。</li>
+<li>气泡=白底圆角+紫描边+尾巴（漫画对话框式）；宽 ≤520；文本区底部一行跳步链接&quot;&lt; 上一步&quot;/&quot;下一步 &gt;&quot;（点击 Onboarding.StepSkip(±1)：固定链 N_Login→N_Check→N_InstallDD→N_InstallNap→N_Qr→Connect→Owner；V_Detect 前进→Connect；Owner 前进→Finish；跳入步骤的检测逻辑照常生效）。生产可见可点。</li>
+<li>气泡生命周期规范目标：随教程（退出教程/完成）/宿主（主窗销毁）/会话代次（步骤切换、TutorialGen 自增）收尾；收尾后旧按钮与回调一律无效。【当前候选 bd0c08a·已修】气泡看门狗 Timer（500ms）在宿主销毁/教程失活时自关孤儿气泡，按钮回调校验创建时会话代次与步骤——Codex 受控原生 3 PASS。</li></ul>
+<h3 id="s531">12.9 <span class="cid">R01</span>–<span class="cid">R12</span> 追踪表（需求源=docs/superpowers/plans/2026-10-21-beta-onboarding-qr.md）</h3>
+<div class="tw"><table>
+<tr><th>R</th><th>要求（摘要）</th><th>本版落点</th><th>状态</th></tr>
+<tr><td><span class="cid">R01</span></td><td>首启不弹 SMTP/旧配置框；只有明确答&quot;否&quot;才允许手动配置提示；SMTP 仍可选</td><td>§12.3/§12.2；ResolveAllPathsSilent 只记日志不弹框（Main.cs:2615-2625）</td><td>已实现；真实机全链【待人工】</td></tr>
+<tr><td><span class="cid">R02</span></td><td>Device Flow 成功后用户码窗自动关；迟到 code 不重弹；保存失败明示</td><td><span class="cid">C-DLG-020</span>..024；deviceFlowCompleted 代次；SetTokenAndSave 返回值消费</td><td>已实现</td></tr>
+<tr><td><span class="cid">R03</span></td><td>第 5 步缺 NapCat 只提示一次、不循环拉起</td><td>§12.6 napMissingWarned</td><td>已实现</td></tr>
+<tr><td><span class="cid">R04</span></td><td>错页双击：收气泡+提示回正确页；主页日志去重节流</td><td>§12.7</td><td>已实现</td></tr>
+<tr><td><span class="cid">R05</span></td><td>扫码窗&quot;刷新二维码&quot;+过期文案；去 NQRTICK 刷屏</td><td><span class="cid">C-DLG-055</span>；PollQr age≥120 文案</td><td>已实现</td></tr>
+<tr><td><span class="cid">R06</span></td><td>第 5 步标题&quot;扫码登录机器人QQ&quot;；账号称&quot;机器人QQ&quot;</td><td>全文案核对（弹窗标题/提示/过期文案）</td><td>已实现</td></tr>
+<tr><td><span class="cid">R07</span></td><td>成功自动关窗+返回教程+flag 数字化+退出/完成写 0+三键职责分立</td><td>§12.1-12.2、<span class="cid">C-NAV-101</span>/102</td><td>已实现</td></tr>
+<tr><td><span class="cid">R08</span></td><td>先调查官方刷新接口；优先接口，失败才受控重启一次；防连点/代次</td><td>NapCatApi.RefreshQr（POST /api/QQLogin/RefreshQRcode，15s 超时，restarting 哨兵不叠加重启）+qrRefreshGen</td><td>已实现；接口证据=docs/napcat-qr-refresh-research-20261021.md</td></tr>
+<tr><td><span class="cid">R09</span></td><td>登录成功取真实 QQ 号→校验→匹配→落盘+同步设置页；SCANNED/旧码/进程存在不算成功</td><td>§14.2 TickNapCatSession/ApplyNapCatQq（15s 退避、代次、写失败回滚）</td><td>已实现</td></tr>
+<tr><td><span class="cid">R10</span></td><td>YAML 保留缩进/注释/编码；启动前预检询问；原子写+备份；歧义拒绝</td><td>§15.2/§17.3 BotConfig 预检/修复</td><td>已实现</td></tr>
+<tr><td><span class="cid">R11</span></td><td>B 站成功先关码窗再认主；三窗不互锁；Esc/取消有效</td><td>§14.3 TickPlatformQrSuccess 三条件；EnterModal/ExitModal 抑制</td><td>已实现</td></tr>
+<tr><td><span class="cid">R12</span></td><td>最终指令窗两个独立自动拉起开关；新装默认全关；失败回滚显示</td><td><span class="cid">C-DLG-105</span>/106；ToggleAutoPull 回滚</td><td>已实现</td></tr>
+</table></div>
+<h2 id="s548">13. 弹窗目录（<span class="cid">C-DLG</span>）</h2>
+<p>通用约束【已定 2026-10-24，用户定版】：全部中文；模态归属明确（嵌入模式 owner 必须顶层窗）；<b>三个二维码窗（NapCat/B站/微博）各自独立</b>——任何窗都不因另一窗/引导窗出现而关闭：①教程引导窗（第 5/7 步气泡窗）为<b>非模态</b>，与码窗并存，不抑制不降置顶；②真模态窗（首启询问/AskHave/认主/最终指令/修复确认及各 MessageBox）显示期间仅抑制&quot;新弹码窗&quot;+<b>降置顶</b>（DemoteQrPopups：TopMost=false，窗保持打开、模态可点），关闭后还原置顶（RestoreQrTopMost）——ShowDialog 会禁用同线程全部窗，TopMost 码窗盖在模态上=互锁，故不关闭、只降置顶；③ExitModal 解除抑制并 AllowQrRepopup（允许立即重弹）；看门狗：QrPopSuppressed 且 HasModalOpen=false 时自动复位。扫码成功仍各自关对应码窗并推进。</p>
+<h3 id="s552">13.1 流程窗（固定布局逐控件）</h3>
+<div class="tw"><table>
+<tr><th>ID</th><th>窗体/控件</th><th>布局</th><th>行为</th></tr>
+<tr><td><span class="cid">C-DLG-001</span></td><td>首启询问窗&quot;新手教程&quot;（360×148，FixedDialog，CenterScreen，TopMost）</td><td>—</td><td>三按钮+一标签；X/Esc=仅结束</td></tr>
+<tr><td><span class="cid">C-DLG-002</span></td><td>文本&quot;你是否为第一次使用 DDBOT 管理器？&quot;</td><td>(20,16,320×24)</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-003</span></td><td>按钮&quot;是&quot;（20,52,110×32）</td><td>—</td><td>进 AskHave 追问（<span class="cid">C-DLG-011</span>）</td></tr>
+<tr><td><span class="cid">C-DLG-004</span></td><td>按钮&quot;否&quot;（150,52,110×32）</td><td>—</td><td>结束询问+手动配置提示（仅路径缺失）</td></tr>
+<tr><td><span class="cid">C-DLG-005</span></td><td>按钮&quot;切换到文字描述版&quot;（20,96,240×36）</td><td>—</td><td>Guide.Show() 部署教程窗+结束询问</td></tr>
+<tr><td><span class="cid">C-DLG-011</span></td><td>MessageBox&quot;请问你是否已经拥有 DDBOT 和 NapCat？&quot;（是/否，默认钮=否）</td><td>—</td><td>是→flag7 V_Detect；否→flag9 N_Login</td></tr>
+<tr><td><span class="cid">C-DLG-010</span></td><td>MessageBox&quot;检测到组件路径尚未配置。现在打开设置面板手动指定吗？（邮箱通知是可选项，可稍后再填）&quot;（是/否）</td><td>—</td><td>是→打开设置（组件路径页）</td></tr>
+<tr><td><span class="cid">C-DLG-020</span></td><td>Device Flow 用户码窗&quot;浏览器登录 GitHub&quot;（430×216，FixedDialog，CenterParent，<b>非阻塞 Show(owner)</b>，可持有引用）</td><td>—</td><td>成功自动关（ApplyDeviceFlowToken→CloseDeviceCodeWindow）；失败/取消也关；同轮重复弹=更新用户码并 Activate；<b>授权已结束的迟到 code 不再弹</b>（deviceFlowCompleted 代次）</td></tr>
+<tr><td><span class="cid">C-DLG-021</span></td><td>说明&quot;浏览器已打开 github.com/login/device。在页面输入下面的用户码，然后点 Authorize：&quot;</td><td>(18,14,394×42)</td><td>code 阶段同步：用户码复制到剪贴板（失败忽略）+仅 https://github.com/ 的授权页才允许 Process.Start（异常地址拒绝并记日志）</td></tr>
+<tr><td><span class="cid">C-DLG-022</span></td><td>用户码大字（Consolas 16 Bold 居中）</td><td>(18,62,394×36)</td><td>展示 user_code</td></tr>
+<tr><td><span class="cid">C-DLG-023</span></td><td>提示&quot;用户码已复制到剪贴板。授权成功后本窗口会自动关闭。&quot;</td><td>(18,104,394×24) 灰</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-024</span></td><td>按钮&quot;取消&quot;（163,152,104×30）</td><td>—</td><td>关窗（后台轮询读到 G.DevFlowCancel 后报&quot;已取消。重新点击「登录获取」可再次发起。&quot;）</td></tr>
+<tr><td><span class="cid">C-DLG-030</span></td><td>Client ID 向导&quot;GitHub 授权（首次使用需登录并创建应用）&quot;（470×300，FixedDialog，CenterParent）</td><td>—</td><td>4 步文案（先登录 GitHub→已创建过应用的去 Settings→Developer settings→OAuth Apps 复制；没创建过的填 name/Homepage https://github.com/Callback https://github.com/login/device→<b>勾选 Enable Device Flow</b> 并保存）；badclient 自动回弹本窗并附错误</td></tr>
+<tr><td><span class="cid">C-DLG-031</span></td><td>说明 tip（10,10,450×150，8pt）</td><td>—</td><td>字面见源码 ConfigForm.cs:1388</td></tr>
+<tr><td><span class="cid">C-DLG-032</span></td><td>错误行 err（10,166,450×34，Firebrick；仅 errMsg 非空时出现，后续控件 y+40）</td><td>—</td><td>badclient 文案+核对提示</td></tr>
+<tr><td><span class="cid">C-DLG-033</span></td><td>Client ID 输入框（10,yv,300×22，Consolas）</td><td>—</td><td>预填现有值（ini 或内嵌默认）</td></tr>
+<tr><td><span class="cid">C-DLG-034</span></td><td>按钮&quot;打开 GitHub&quot;（316,yv−1,114×24）</td><td>—</td><td>打开 https://github.com/settings/applications/new</td></tr>
+<tr><td><span class="cid">C-DLG-035</span></td><td>按钮&quot;确定&quot;（10,yv+34,150×30，AcceptButton）</td><td>—</td><td>空→提示&quot;请先粘贴 Client ID（创建应用后在页面顶部显示）。&quot;；非空→写 GithubClientId+SaveCfg+日志&quot;GitHub Client ID 已保存到 ini&quot;+返回触发登录</td></tr>
+<tr><td><span class="cid">C-DLG-036</span></td><td>按钮&quot;取消&quot;（166,yv+34,80×30，CancelButton）</td><td>—</td><td>中止（不发起登录）</td></tr>
+<tr><td><span class="cid">C-DLG-040</span></td><td>退出确认窗&quot;退出 DDBOT 管理器&quot;（380×158，FixedDialog，CenterParent）</td><td>—</td><td>✕ 关闭语义入口</td></tr>
+<tr><td><span class="cid">C-DLG-041</span></td><td>文本&quot;是否退出 DDBOT 管理器？退出会停止邮件中继与保活；最小化到托盘则后台继续运行。&quot;</td><td>(16,14,352×44)</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-042</span></td><td>复选框&quot;记住当前的选择&quot;（16,66,200×22）</td><td>CloseAction</td><td>勾选后写 ini（exit/min），下次不再询问</td></tr>
+<tr><td><span class="cid">C-DLG-043</span></td><td>按钮&quot;是&quot;（40,104,110×32）</td><td>—</td><td>（勾选则记 exit）→SafeExit</td></tr>
+<tr><td><span class="cid">C-DLG-044</span></td><td>按钮&quot;最小化到托盘&quot;（190,104,140×32）</td><td>—</td><td>（勾选则记 min）→Hide（FormClosing 必须 Cancel，否则窗体仍被关闭）</td></tr>
+<tr><td><span class="cid">C-DLG-050</span></td><td>NapCat 扫码窗（QrPopup 实例，标题&quot;扫码登录机器人QQ&quot;）</td><td>ClientSize 420×470（带刷新钮 508）</td><td>TopMost、FixedDialog、CenterScreen；1s 轮询文件内容指纹（FNV-1a）刷新图片；【已定 2026-10-24】与其他码窗各自独立，真模态期间仅降置顶不关窗（95ede33 DemoteQrPopups/RestoreQrTopMost）【当前候选】</td></tr>
+<tr><td><span class="cid">C-DLG-051</span></td><td>顶部提示（10,8,400×40，Firebrick Bold）</td><td>—</td><td>字面：&quot;用手机QQ扫描下方二维码，登录机器人QQ（建议勾选「默认登录」，之后的快速登录才免确认）。&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-052</span></td><td>二维码图片（40,54,340×340，Zoom，白底）</td><td>—</td><td>拷贝临时文件后读取（防半截文件）</td></tr>
+<tr><td><span class="cid">C-DLG-053</span></td><td>状态行（10,402,400×22，灰）</td><td>—</td><td>&quot;等待二维码生成…&quot;/&quot;等待扫码（二维码已就绪 Ns）&quot;/&quot;正在重新生成二维码…&quot;/&quot;已扫码，请在手机上确认登录&quot;（DarkOrange，<b>不关窗不当作成功</b>）/&quot;二维码已消失（如已扫码登录，请以管理器状态为准）&quot;（<b>文件消失≠成功</b>）/&quot;✔ 扫码成功&quot;（绿，900ms 后自动关）</td></tr>
+<tr><td><span class="cid">C-DLG-054</span></td><td>底部提示&quot;扫码成功后本窗口会自动关闭；不需要扫码可直接点右上角 X 关闭。&quot;（10,428,400×34，8pt）</td><td>—</td><td>平台码窗变体：&quot;配置完成后本窗口会自动关闭…&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-055</span></td><td>按钮&quot;重新获取二维码&quot;（Name=RefreshQr，125,470,170×28）</td><td>—</td><td><span class="cid">R05</span>：过期文案（age≥120s 红字）按平台称呼（95ede33 ScanTargetText：机器人QQ/B站账号/微博账号——修正微博码窗误写&quot;机器人QQ&quot;的跨平台文案错误）&quot;当前二维码已失效，请点击刷新二维码重新扫码登录&lt;平台称呼&gt;&quot;【当前候选】；点击：禁用钮→旧码指纹/时间记录→执行刷新动作→失败&quot;未重新获取二维码，请检查配置或稍后重试&quot;/异常&quot;重新获取失败，请检查 DDBOT 运行日志&quot;；等待新码（同指纹同时间=继续等；5s 冷却内禁点）。NapCat 窗刷新=NapCatApi.RefreshQr（官方接口优先，失败才受控重启该目录 NapCat 一次，qrRefreshGen 防并发/防关窗后复活）；平台窗刷新=确认&quot;重新获取将清除旧登录并重启 DDBOT，继续？&quot;→ApplyPlatformLogin</td></tr>
+<tr><td><span class="cid">C-DLG-056</span></td><td>B 站扫码窗（标题&quot;DDBOT - B 站扫码登录&quot;，提示&quot;请用手机 B 站 App 扫描下方二维码登录（为防风险，请使用小号）。&quot;）</td><td>—</td><td>由 botTimer 监测 DDBOT 目录下 qrcode.png（只弹 DDBOT 启动后的新码；此文件<b>只用于 B 站扫码</b>，QQ 登录全由 NapCat 负责【已定】）</td></tr>
+<tr><td><span class="cid">C-DLG-057</span></td><td>微博扫码窗（标题&quot;DDBOT - 微博扫码登录&quot;，文件 weibo_debug.png）</td><td>—</td><td>同上；【已定 2026-10-24】扫码登录必须写 weibo.mode: login（缺省回落 guest 模式码不跑）；成功标记=日志&quot;已写入配置 weibo.sub&quot;（DDBOT 微博模块从不打&quot;微博扫码登陆成功&quot;）；DDBOT 自弹的系统看图窗<b>允许保留</b>（bd0c08a：自动关闭分支整体移除，窗口归属不可证明不操作外部窗，与码窗并存=记录在案的安全限制）</td></tr>
+<tr><td><span class="cid">C-DLG-060</span></td><td>平台登录管理窗&quot;&lt;B站/微博&gt;订阅配置&quot;（480×205，FixedDialog，CenterParent，Card 底）</td><td>—</td><td>扫码登录=清旧凭据+重启 DDBOT 取新码（§14.3）；同一平台码窗单例（loginWindows）</td></tr>
+<tr><td><span class="cid">C-DLG-061</span></td><td>说明（16,14,448×100）</td><td>—</td><td>字面：&quot;扫码登录：获取新码或切换账号，将重启 DDBOT。\n清除登录：清空本地登录凭据并关闭自动扫码，保留其他设置。\n这不会撤销网站上的会话，也不会删除已有订阅。\n停用配置请点击平台状态灯；实际推送请使用 QQ 订阅命令关闭。&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-062</span></td><td>按钮&quot;扫码登录&quot;（Name=StartPlatformLogin，16,126,136×32，Accent）</td><td>—</td><td>确认&quot;将清除 X 的旧登录凭据并重启 DDBOT 获取二维码，继续？&quot;→ApplyPlatformLogin(section,true)（R7 决策先行：yaml 可写预检失败=零副作用；成功→双钮禁用+状态&quot;正在重新获取二维码…&quot;+弹码窗）</td></tr>
+<tr><td><span class="cid">C-DLG-063</span></td><td>按钮&quot;清除登录&quot;（Name=ClearPlatformLogin，172,126,136×32）</td><td>—</td><td>确认&quot;清除 X 本地登录并重启 DDBOT？其他设置及已有订阅会保留。&quot;→ApplyPlatformLogin(section,false)：ClearLogin（凭据置空+qrlogin=false+读回校验 VerifyCleared）→旧码删除→不自动扫码</td></tr>
+<tr><td><span class="cid">C-DLG-064</span></td><td>按钮&quot;查看订阅用法&quot;（328,126,136×32）</td><td>—</td><td>ShowCmd（B 站：/bili b站主页链接或UID、/bili all on、/bili list、/bili unfollow、/bili watch；微博：/weibo 用户主页链接、/weibo all on、/weibo list）</td></tr>
+<tr><td><span class="cid">C-DLG-065</span></td><td>状态行（Name=LoginState，16,172,448×24）</td><td>—</td><td>&quot;当前：已保存登录凭据&quot;/&quot;当前：未保存登录凭据&quot;/&quot;当前：配置已停用&quot;/&quot;正在重新获取二维码…&quot;/&quot;正在清除本地登录…&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-090</span></td><td>认主窗&quot;新手教程 - 认主&quot;（430×230，FixedDialog，CenterScreen，TopMost）</td><td>—</td><td>打开前 /whosyourdaddy 已复制；X/Alt+F4=稍后再说（不结束教程）；真模态期间码窗降置顶不关窗、关闭后还原【已定 2026-10-24】</td></tr>
+<tr><td><span class="cid">C-DLG-091</span></td><td>文本&quot;已检测到 B 站凭据，请确认 DDBOT 已重启。使用 QQ 大号私聊机器人发送：/whosyourdaddy（指令已复制。收到机器人确认后，再点完成。）&quot;</td><td>(18,14,400×120)</td><td>复制失败时改&quot;复制失败，请手动输入。&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-092</span></td><td>按钮&quot;复制指令&quot;（60,160,130×34）</td><td>—</td><td>重写剪贴板</td></tr>
+<tr><td><span class="cid">C-DLG-093</span></td><td>按钮&quot;我已完成认主&quot;（230,160,150×34，Accent）</td><td>—</td><td>唯一结束路径→最终指令窗→Finish(&quot;教程完成！DDBOT 已就绪。&quot;)</td></tr>
+<tr><td><span class="cid">C-DLG-100</span></td><td>命令速查窗（ShowCmd）&quot;&lt;标题&gt; - 使用说明&quot;（520×320，CenterParent）</td><td>—</td><td>通用窗：虎牙/斗鱼/acfun/YouTube/B站/微博用法与最终指令共用</td></tr>
+<tr><td><span class="cid">C-DLG-101</span></td><td>说明行（12,10,496×44，8pt）</td><td>—</td><td>note+「（发送方式：私聊机器人，或群内 @机器人 后发送）」</td></tr>
+<tr><td><span class="cid">C-DLG-102</span></td><td>命令列表 ListBox（12,60,496×150，Consolas 10）</td><td>—</td><td>Items=传入命令数组</td></tr>
+<tr><td><span class="cid">C-DLG-103</span></td><td>按钮&quot;复制全部指令&quot;（12,222,140×28）</td><td>—</td><td>全部命令拼接复制+弹&quot;已复制到剪贴板。&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-104</span></td><td>按钮&quot;关闭&quot;（160,222,100×28）</td><td>—</td><td>关窗</td></tr>
+<tr><td><span class="cid">C-DLG-105</span></td><td>按钮&quot;NapCat自动拉起：开/关&quot;（Name=NapCatAutoSwitch，12,H−36,236×28）</td><td>NapCatAutoRestart</td><td><span class="cid">R12</span>：显示真实配置态；点击 ToggleAutoPull（写 ini 失败→回滚内存值+弹&quot;NapCat自动拉起保存失败：配置文件不可写。已恢复原值…&quot;）；新装默认关、教程不偷偷置 1</td></tr>
+<tr><td><span class="cid">C-DLG-106</span></td><td>按钮&quot;DDBOT自动拉起：开/关&quot;（Name=DDBotAutoSwitch，260,H−36,236×28）</td><td>DDBotAutoPull</td><td>同上</td></tr>
+<tr><td><span class="cid">C-DLG-110</span></td><td>部署教程窗&quot;DDBOT 部署教程（跟着点，一步到位）&quot;（640×560，CenterParent）</td><td>—</td><td>五步引导（装 NapCat→装 DDBOT→连接两者→认主→订阅）+命令速查+排错，全文见 SubsPage.cs:699-736</td></tr>
+<tr><td><span class="cid">C-DLG-111</span></td><td>内容列表（10,8,620×460，YaHei 9.5）</td><td>—</td><td>静态文本行</td></tr>
+<tr><td><span class="cid">C-DLG-112</span></td><td>按钮&quot;复制全文&quot;（10,476,90×30）</td><td>—</td><td>全部行拼接复制</td></tr>
+<tr><td><span class="cid">C-DLG-113</span></td><td>按钮&quot;关闭&quot;（110,476,90×30）</td><td>—</td><td>关窗</td></tr>
+<tr><td><span class="cid">C-DLG-114</span></td><td>按钮&quot;去『机器人订阅』页&quot;（210,476,160×30）</td><td>—</td><td>关窗+切到机器人订阅页</td></tr>
+<tr><td><span class="cid">C-DLG-140</span></td><td>教程引导窗（ShowGuide）&quot;新手教程&quot;（宽 430，高按文本实测）</td><td>—</td><td>【已定 2026-10-24】<b>非模态</b>（f.Show 非 ShowDialog）CenterScreen：气泡与码窗并存，不抑制不降置顶；新 tip 顶替旧气泡（guideForm 关旧开新，guideOpen 于 FormClosed 复位）；退出教程/宿主销毁/代次切换收尾=气泡看门狗自关+回调代次校验（bd0c08a 已修，受控原生 3PASS【当前候选】）</td></tr>
+<tr><td><span class="cid">C-DLG-141</span></td><td>正文 Label（18,14,396×textH+6）</td><td>—</td><td>各步文案（§12.4）</td></tr>
+<tr><td><span class="cid">C-DLG-142</span></td><td>按钮&quot;&lt; 上一步&quot;（18,btnY,96×30）</td><td>—</td><td>关窗+StepSkip(−1)</td></tr>
+<tr><td><span class="cid">C-DLG-143</span></td><td>按钮&quot;知道了&quot;（166,btnY,96×30）</td><td>—</td><td>关窗+GuideDismissed()（可推进自动走，不可走明确提示）</td></tr>
+<tr><td><span class="cid">C-DLG-144</span></td><td>按钮&quot;下一步 &gt;&quot;（314,btnY,96×30，Accent）</td><td>—</td><td>关窗+StepSkip(+1)</td></tr>
+<tr><td><span class="cid">C-DLG-150</span></td><td>气泡 BubbleTip（教程内非模态控件）</td><td>宽≤520</td><td>白底+Accent 描边+尾巴指向目标；文案区+跳步行</td></tr>
+<tr><td><span class="cid">C-DLG-151</span></td><td>气泡跳步链接&quot;&lt; 上一步&quot;</td><td>右下角</td><td>Onboarding.StepSkip(−1)</td></tr>
+<tr><td><span class="cid">C-DLG-152</span></td><td>气泡跳步链接&quot;下一步 &gt;&quot;</td><td>右下角</td><td>Onboarding.StepSkip(+1)</td></tr>
+<tr><td><span class="cid">C-DLG-153</span></td><td>MessageBox&quot;当前找不到 NapCat。请先安装 NapCat（回到第 4 步），或按新手教程引导安装；装好后再点【下一步】。&quot;</td><td>—</td><td><span class="cid">R03</span> 单次提示</td></tr>
+<tr><td><span class="cid">C-DLG-154</span></td><td>MessageBox&quot;教程完成！DDBOT 已就绪。&quot;（Finish 可选消息）</td><td>—</td><td>完成</td></tr>
+<tr><td><span class="cid">C-DLG-155</span></td><td>MessageBox&quot;授权已成功，但配置写入失败，Token 未保存。请确认程序目录可写、配置文件未被占用后，重新点【登录获取】。&quot;（保存失败，Warning）</td><td>—</td><td><span class="cid">R02</span> 落盘失败必须可见</td></tr>
+</table></div>
+<h3 id="s622">13.2 推特系合并对话框（<span class="cid">C-DLG-070</span>..089，560×430&quot;推特订阅配置（Twitter / TwitCasting）&quot;）</h3>
+<p>顶部提示：&quot;两项均为推特系订阅，可分别启用。nitter 镜像易失效，失效时需更换 baseurl 或补 useragent/cf_clearance。&quot;</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>控件</th><th>位置</th><th>行为</th></tr>
+<tr><td><span class="cid">C-DLG-070</span></td><td>窗体（FixedDialog，CenterParent）</td><td>560×430</td><td>模态</td></tr>
+<tr><td><span class="cid">C-DLG-071</span></td><td>顶部提示（10,8,540×34，8.5pt）</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-072</span></td><td>GroupBox&quot;① Twitter（Nitter 订阅）&quot;（10,48,540×120）</td><td>—</td><td>容器</td></tr>
+<tr><td><span class="cid">C-DLG-073</span></td><td>状态&quot;当前状态：已启用/未启用&quot;（12,24,180×20，绿/灰）</td><td>—</td><td>HasSection(&quot;twitter&quot;)</td></tr>
+<tr><td><span class="cid">C-DLG-074</span></td><td>标签&quot;nitter 镜像：&quot;（12,50,120×20）</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-075</span></td><td>输入框 baseurl（130,48,300×22，Consolas）</td><td>—</td><td>预填 twitter.baseurl（空=https://nitter.net/，去引号）</td></tr>
+<tr><td><span class="cid">C-DLG-076</span></td><td>按钮&quot;启用/停用&quot;（440,48,90×24）</td><td>—</td><td>启用=EnsureSection(twitter, baseurl+interval 300s+useragent/cfclearance 空)并挂 FFmpeg 检查；停用=RemoveSection（整段连同上方注释块删除）；都记&quot;重启 DDBOT 生效&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-077</span></td><td>命令说明（12,80,510×34，8pt）</td><td>—</td><td>&quot;命令：/twitter 用户名或链接 · /twitter all on、off · /twitter list\n若镜像失效：浏览器访问 lightbrd.com 取 cookie，把 useragent / cf_clearance 填进 application.yaml 的 twitter 段&quot;</td></tr>
+<tr><td><span class="cid">C-DLG-078</span></td><td>GroupBox&quot;② TwitCasting（授权码模式，需注册应用获取）&quot;（10,176,540×168）</td><td>—</td><td>容器</td></tr>
+<tr><td><span class="cid">C-DLG-079</span></td><td>状态&quot;当前状态：已配置 clientId/clientSecret/未配置&quot;（12,24,200×20）</td><td>—</td><td>TwitcastingConfigured</td></tr>
+<tr><td><span class="cid">C-DLG-080</span></td><td>标签&quot;clientId：&quot;（12,52,110×20）</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-081</span></td><td>输入框 clientId（125,50,300×22）</td><td>—</td><td>预填 twitcasting.clientId</td></tr>
+<tr><td><span class="cid">C-DLG-082</span></td><td>标签&quot;clientSecret：&quot;（12,80,110×20）</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-083</span></td><td>输入框 clientSecret（125,78,300×22）</td><td>—</td><td>预填</td></tr>
+<tr><td><span class="cid">C-DLG-084</span></td><td>按钮&quot;打开注册页&quot;（12,108,120×24）</td><td>—</td><td>打开 https://twitcasting.tv/developer.php</td></tr>
+<tr><td><span class="cid">C-DLG-085</span></td><td>说明&quot;developer.php 注册应用后复制两项（文档：apiv2-doc.twitcasting.tv）&quot;（140,112,390×20，8pt）</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-086</span></td><td>按钮&quot;保存并启用/停用&quot;（440,108,90×24）</td><td>—</td><td>已配置→停用（RemoveSection+关窗）；未配置→两项都必填（否则&quot;clientId 与 clientSecret 都要填写（点『打开注册页』注册应用获取）。&quot;）→EnsureSection(twitcasting, clientId/clientSecret/broadcaster(title false,created true,image false)/nameStrategy &quot;name&quot;)→关窗</td></tr>
+<tr><td><span class="cid">C-DLG-087</span></td><td>命令说明&quot;命令：/tc 用户ID 或直播间链接 · /tc all on、off · /tc list&quot;（12,138,510×20，8pt）</td><td>—</td><td>静态</td></tr>
+<tr><td><span class="cid">C-DLG-088</span></td><td>按钮&quot;完成&quot;（10,352,160×30，AcceptButton）</td><td>—</td><td>关窗</td></tr>
+<tr><td><span class="cid">C-DLG-089</span></td><td>按钮&quot;关闭&quot;（180,352,80×30，CancelButton）</td><td>—</td><td>关窗（等同取消，未点启停则无变更）</td></tr>
+</table></div>
+<h3 id="s649">13.3 询问/结果框（MessageBox 规格表）</h3>
+<div class="tw"><table>
+<tr><th>ID</th><th>标题</th><th>文案（字面/模式）</th><th>按钮</th><th>语义</th></tr>
+<tr><td><span class="cid">C-DLG-130</span></td><td>安装确认</td><td>DDBOT 全新：&quot;确定全新安装 DDBOT &lt;tag&gt;（&lt;变体&gt; 版）？目标目录：&lt;dir&gt;…&quot;；更新：&quot;…将关闭 DDBOT，把现有程序移入备份文件夹（&lt;路径&gt;），再用新程序替换——组件目录里只保留新版本。application.yaml / template / 数据库不会被改动。&quot;；NapCat 全新/更新；QQ：&quot;…约 300MB…&quot;</td><td>Yes/No</td><td>否=零动作</td></tr>
+<tr><td><span class="cid">C-DLG-131</span></td><td>覆盖确认</td><td>&quot;模板文件已存在：…如果你之前手工修改过该模板，这些修改会全部丢失！确定覆盖吗？&quot;</td><td>Yes/No</td><td>否=保留现有</td></tr>
+<tr><td><span class="cid">C-DLG-132</span></td><td>清除已下载内容</td><td>&quot;删除下载缓存目录中的 N 项（共 X MB）？…删除不影响已安装的组件。&quot;</td><td>Yes/No</td><td>否=无动作</td></tr>
+<tr><td><span class="cid">C-DLG-133</span></td><td>QQ 下载失败</td><td>&quot;QQ &lt;ver&gt; 全部渠道下载失败（腾讯 CDN 已下线该链接或本机无法直连）。下载链接已复制到剪贴板，可粘贴到浏览器地址栏或迅雷等下载器下载尝试（迅雷等多源下载器可以绕过部分 CDN 防盗链）。也可以在 QQ 版本下拉里换其他版本/条目…&quot;</td><td>OK</td><td>链接自动复制（UI 线程投递）</td></tr>
+<tr><td><span class="cid">C-DLG-134</span></td><td>注入测试成功</td><td>&quot;模板已执行，offline_notify.log 新增：…（测试行带【测试】前缀；测试不消耗真实冷却）注意：注入完成后 NapCat 会重连 DDBOT 并触发上线事件——online 模板会把掉线冷却重置为 1s…本次测试会把它清零。&quot;</td><td>OK</td><td>含冷却重置说明【现状 bug66 行为】</td></tr>
+<tr><td><span class="cid">C-DLG-135</span></td><td>注入测试：未确认执行</td><td>失败：&quot;注入失败，请查看日志（DDBOT 是否在跑、WS 地址是否正确）。&quot;；超时：&quot;事件已发出但 15 秒内未见 offline_notify.log 更新。请检查：DDBOT 是否在跑、WS 地址…、template 目录的 notify.bot.offline.tmpl 是否为 v6.1。&quot;</td><td>OK</td><td>finally 恢复 conf+断 WS</td></tr>
+<tr><td><span class="cid">C-DLG-136</span></td><td>停用/恢复配置</td><td>&quot;停用/恢复 &lt;平台&gt; 配置？停用会注释保留该段，恢复会还原。重启 DDBOT 后生效。红灯仅表示配置停用，不保证现有订阅停止推送；请在 QQ 中使用对应平台的 all off 命令。&quot;</td><td>Yes/No</td><td>灯点击</td></tr>
+<tr><td><span class="cid">C-DLG-137</span></td><td>已配置（WS）</td><td>&quot;&lt;WriteWsClient 消息&gt; NapCat 必须重启才会用新地址连接；DDBOT 需重启（或启动）以应用新配置。是否马上重启相关组件？&quot;</td><td>Yes/No</td><td>教程中跳过询问直接重启；非教程中该 MessageBox 显示前降置顶码窗、关闭后还原（95ede33 死锁修复）【当前候选】</td></tr>
+<tr><td><span class="cid">C-DLG-138</span></td><td>一键重启</td><td>&quot;确定重启全部组件？(DDBOT + DD_Screen + NapCat)&quot;</td><td>Yes/No</td><td>主页按钮</td></tr>
+<tr><td><span class="cid">C-DLG-139</span></td><td>配置不完整</td><td>&quot;以下项未填写，邮件将无法发送：&lt;缺项列表&gt;。仍要保存吗？&quot;</td><td>Yes/No</td><td>保存链</td></tr>
+<tr><td><span class="cid">C-DLG-156</span></td><td>配置缩进异常</td><td>&quot;&lt;PreflightYaml 详情&gt;是否自动补齐缩进（先备份原文件，其它内容不动）？&quot;</td><td>Yes/No</td><td>否=中止启动/写入（Ambiguous 一律中止不询问）</td></tr>
+<tr><td><span class="cid">C-DLG-157</span></td><td>配置格式异常/修复失败/修复未生效</td><td>&quot;application.yaml 存在需要人工确认的格式问题，已中止本次启动：&lt;详情&gt;&quot;等</td><td>OK</td><td>隔离模式只记日志不弹窗</td></tr>
+<tr><td><span class="cid">C-DLG-158</span></td><td>操作未执行（重启归属）</td><td>&quot;请先设置有效的 DDBOT 目录和 application.yaml。&quot;/&quot;DDBOT 正在重启，请稍后重试。&quot;/&quot;登录变更检查未完成：&lt;原因&gt;&quot;</td><td>OK</td><td>RestartDDBotForLogin 前置</td></tr>
+<tr><td><span class="cid">C-DLG-159</span></td><td>恢复默认配置（WS）</td><td>四项默认值列表+&quot;确定继续？&quot;</td><td>Yes/No</td><td><span class="cid">C-SUB-011</span></td></tr>
+<tr><td><span class="cid">C-DLG-160</span></td><td>无法安装/提示类</td><td>&quot;版本列表为空，已自动在后台刷新版本数据。…请等主窗口日志出现 … 的最新版本信息后，在『…』下拉中选择版本，再点『安装 …』。&quot;/&quot;请在『…』下拉中选择要安装的版本…&quot;/&quot;该版本是 GitHub Actions 构建产物，下载必须携带 GitHub Token。…&quot;/&quot;尚未设置安装主目录，此项必填…&quot;/&quot;无法解析安装目录…&quot;/&quot;该版本没有可用的 Windows 安装包。&quot;/&quot;该条目没有可用的下载地址。&quot;</td><td>OK</td><td>各安装入口前置校验，原因与弹窗一一对应</td></tr>
+</table></div>
+<h2 id="s668">14. 登录与在线判定语义【已定 <span class="cid">R07</span>/<span class="cid">R09</span>】</h2>
+<h3 id="s670">14.1 三种证据严格分开（不得混写）</h3>
+<div class="tw"><table>
+<tr><th>证据</th><th>判定源</th><th>含义</th><th>用途</th></tr>
+<tr><td><b>机器人 ONLINE</b></td><td>NapCatApi.OnlineAny()：NapCat WebUI CheckLoginStatus（isLogin 且 coreReady）优先；WebUI 不可用回落 DDBOT 日志 Bot online（当天+昨天尾部 256KB，5s 缓存）</td><td>机器人 QQ 已真实登录且核心就绪</td><td>N_Qr 推进、关登录码窗、QQ 回填</td></tr>
+<tr><td><b>平台登录成功</b></td><td>B 站=BotConfig.BiliConfigured()（SESSDATA+bili_jct 双字段有效）+DdbotLog.LastBiliScanOkAt（&quot;B站扫码登陆成功&quot;日志）；微博=sub 有效+DdbotLog.LastWeiboScanOkAt——成功标记为日志&quot;<b>已写入配置 weibo.sub</b>&quot;（DDBOT 微博模块从不打&quot;微博扫码登陆成功&quot;，95ede33 已改对标记【当前候选】）</td><td>该平台凭据本轮真实写入</td><td>平台码窗本轮自动关窗（<span class="cid">R11</span>）</td></tr>
+<tr><td><b>WS 已连</b></td><td>Util.NapCatWsConnected()：存在指向 NapCatWsUrl 端口的回环 ESTABLISHED 连接（2s 缓存）</td><td>NapCat→DDBOT 管道通</td><td>状态观察用；<b>单独存在不推进任何流程</b></td></tr>
+</table></div>
+<p>SCANNED（qrLoginAccepted，已扫码待手机确认）不属于任何一种成功：码窗只把状态行改为&quot;已扫码，请在手机上确认登录&quot;，不关窗、不取号。 NapCat 登录态探测协议（Util.cs:703-1012）：POST /api/auth/login（hash=sha256(webuiToken+&quot;.napcat&quot;)）取 Credential（50 分钟复用）→POST /api/QQLogin/CheckLoginStatus；凭据读 NapCatDir 下 config/webui.json（port 默认 6099；host 强制回环；请求 Proxy=null 防系统代理吞回环）。后台探测节流：正常 2s、连续失败 3 次后退 15s。</p>
+<h3 id="s680">14.2 机器人 QQ 回填（<span class="cid">R09</span>）</h3>
+<p>TickNapCatSession（botTimer 节拍）：OnlineAny 且未回填且无在途且过了退避→FillNapCatQqAsync（后台 GetQQNumber：GetQQLoginInfo 的 online+uin，5-12 位纯数字校验）；掉线→napQqGen++ 作废在途回调。ApplyNapCatQq：代次/请求号归属确认（旧回调丢弃并日志）→取号失败→15s 退避重试（保留原值）→与 ini 相同→仅同步显示不重复保存→保存失败→回滚内存值+15s 退避+日志&quot;机器人QQ号保存失败，已恢复原值…&quot;→成功→&quot;已回填机器人QQ号并保存&quot;或&quot;机器人QQ号已更新（检测到账号切换）并保存&quot;+SyncNapCatQqField（同步组件路径页输入框）。每在线周期最多一次（成功置 napQqFilled）。WebUI 探测不可用（webui.json 缺失/端口 token 不符）时取号回落 DDBOT 日志 &quot;Bot online: &lt;uin&gt;&quot;（DDBOT 进程在跑+只读今昨日志尾；探测明确离线时不回落防旧日志误填）【95ede33 已实现】。</p>
+<h3 id="s684">14.3 平台扫码闭环（R6/R7/R8/<span class="cid">R11</span>）</h3>
+<ul><li>开窗基线（QrPopup.ResetPlatformBaseline）：创建/重开时凭据<b>为空</b>才记 PlatformOpenedEmptyAt；旧 Cookie 残留开窗基线=null，永不自动关窗。</li>
+<li>本轮成功关窗（TickPlatformQrSuccess，三条件缺一不可）：①基线存在；②本轮凭据变有效；③平台成功事件（日志时间戳）不早于基线。满足→消费基线+NotifySuccess（✔→900ms 自关）；码文件仍在也关；关窗后旧码因 mtime 已消费不重弹。</li>
+<li>扫码登录/清除登录动作（ApplyPlatformLogin）：会话代次 loginGen 每次入队自增；<b>只读决策先行</b>（EnsureYamlReadyForWrite：拒绝/歧义=零副作用，不停启组件不写凭据不删码）；Task 内：目录不变校验→StopOwnedDDBot（旧进程可能写回 Cookie）→ClearLogin（预检→凭据键置空+qrlogin 按请求置值→原子写→读回校验 VerifyCleared）→旧二维码文件删除（失败=记&quot;旧二维码无法清理，请以新生成的二维码为准&quot;并中止）→会话武装（基线=现在，<b>此处凭据必为空</b>，快速登录写入不抹基线）→completed：成功按 qrLogin 提示&quot;已请求生成新的平台二维码/已清除平台本地登录，自动扫码已关闭&quot;；失败 LoginWriteFailed 弹&quot;操作未全部完成…&quot;。DDBOT 重启由 RestartDDBotForLogin 收尾（wasRunning 或 startIfStopped 时启动）。</li>
+<li>微博 mode: login【已定 2026-10-24】：扫码登录（qrLogin=true）写 weibo 段时必须同时写 <code>mode: login</code>——DDBOT 侧 weibo.mode 未配置且 sub 为空回落 guest 模式，扫码登录（weibo_debug.png）根本不跑（95ede33 ClearLogin 已实现）。</li>
+<li>切换账号通道【已定 2026-10-24】：已有凭据时开窗（基线 null）不再&quot;永不自动关&quot;——开窗记录凭据快照（CredSnapshot：bilibili=SESSDATA+bili_jct 拼接、weibo=sub）与开窗时刻；平台成功事件晚于开窗<b>且</b>快照变化（=换了号）才自动关；同号重登（值不变）不自动关。旧 Cookie/单字段/失败/错平台仍不关窗【95ede33 已实现】。</li>
+<li>竞态防护：防并发（单飞 DDBotRestartBusy）、旧回调不复活（代次+请求号+目录再校验）、refreshAfter 防连点、qrRefreshGen 防关窗后旧刷新触发重启。</li></ul>
+<h3 id="s693">14.4 快速登录</h3>
+<p>无码只是<b>展示情况</b>，不是成功判据【已定 2026-10-24，修正 v2.1 规范错误】：推进必须满足<b>当前目标会话真实 ONLINE</b>（OnlineAny：NapCat 直查 isLogin 且 coreReady 优先；回落日志判据时保留会话纪律——DDBOT 进程在跑+只读今昨日志尾）。OFFLINE/UNKNOWN/SCANNED 待确认/刚启动还没出码/二维码在自定义路径，都不得推进；<b>旧会话/历史 ONLINE 日志不能代替当前 ONLINE</b>（掉线重开的新会话必须重新取到当前在线证据）。真实 ONLINE 时码窗/码文件完全解耦（无码快速登录也照常回填 QQ 号）。exact bd0 实测：OnlineOverride=false 仍 N_Qr→Connect=1 FAIL（证据 docs/evidence/20261024-codex-noqr-offline-0314/results.json）——<span class="cid">R13</span> 修复进行中，本文按规范目标书写。<span class="cid">R06</span> 术语：目标账号一律称&quot;机器人QQ&quot;，手机端称&quot;手机QQ&quot;，不误改程序名与配置键。</p>
+<h2 id="s697">15. 配置键目录</h2>
+<h3 id="s699">15.1 ini 键（ddbot-manager.ini）</h3>
+<p><code>Defaults.Items</code>（Util.cs:446-476）共 <b>50 键</b>；另有 <b>5 个运行期写入键</b>（AvatarStyle/CloseAction/TutorialStep/Onboarded/NapCatWsToken，不在 Defaults 中，首次写入时落盘——NapCatWsToken 由订阅页&quot;连接到 DDBOT/恢复默认配置&quot;写入）。<b>合计 55 个可持久化键</b>。🔴 澄清：任务书&quot;Defaults 55 键&quot;的说法不准确——Defaults 实数 50（逐行清点），55 是&quot;Defaults+运行期键&quot;的总数，本表为准。</p>
+<p><b>路径与组件（13）</b></p>
+<div class="tw"><table>
+<tr><th>键</th><th>默认</th><th>类型/约束</th><th>作用</th><th>可见控件</th><th>保存时机</th></tr>
+<tr><td>DDBotDir</td><td>&quot;&quot;</td><td>目录</td><td>DDBOT 安装目录（判据=DDBOT*.exe+application.yaml）</td><td><span class="cid">C-TP1-001</span></td><td>保存并同步；安装/检测后由程序写回</td></tr>
+<tr><td>NapCatDir</td><td>&quot;&quot;</td><td>目录</td><td>NapCat 安装目录</td><td><span class="cid">C-TP1-002</span></td><td>同上</td></tr>
+<tr><td>DDScrDir</td><td>&quot;&quot;</td><td>目录</td><td>DD_Screen 目录</td><td><span class="cid">C-TP1-003</span></td><td>同上</td></tr>
+<tr><td>QrPngPath</td><td>&quot;&quot;</td><td>文件路径</td><td>NapCat 登录码观察文件（默认 &lt;NapCatDir&gt;\cache\qrcode.png）</td><td><span class="cid">C-TP1-004</span></td><td>保存并同步；检测补全</td></tr>
+<tr><td>DDScrUrls</td><td>http://127.0.0.1:5000</td><td>文本</td><td>DD_Screen 轮询地址</td><td><span class="cid">C-TP1-011</span></td><td>保存并同步</td></tr>
+<tr><td>DDScrChrome</td><td>&quot;&quot;</td><td>文件路径</td><td>DD_Screen 的 chrome.exe（自动发现）</td><td>N/A（内部）</td><td>检测补全</td></tr>
+<tr><td>NapCatQQ</td><td>&quot;&quot;</td><td>5-12 位数字</td><td>机器人 QQ 号（quickLogin 固化/回填）</td><td><span class="cid">C-TP1-005</span></td><td>保存并同步；<span class="cid">R09</span> 回填即时</td></tr>
+<tr><td>ManagerHome</td><td>&quot;&quot;</td><td>目录</td><td>主目录（DDMdownload/DDMbackup/组件子目录根）</td><td><span class="cid">C-TP4-102</span></td><td>保存并同步；强引导</td></tr>
+<tr><td>DDBotWsAddr</td><td>127.0.0.1:15630</td><td>host:port</td><td>DDBOT 监听地址</td><td><span class="cid">C-SUB-005</span></td><td>连接到 DDBOT 即时+保存</td></tr>
+<tr><td>NapCatWsUrl</td><td>ws://127.0.0.1:15630</td><td>ws URL</td><td>NapCat 侧连接目标</td><td><span class="cid">C-SUB-002</span></td><td>同上</td></tr>
+<tr><td>DDBotWsToken</td><td>&quot;&quot;</td><td>文本</td><td>DDBOT 侧 WS 校验令牌</td><td><span class="cid">C-SUB-006</span></td><td>同上</td></tr>
+<tr><td>NapCatWsToken</td><td>&quot;&quot;</td><td>文本</td><td>NapCat 侧 OneBot 令牌</td><td><span class="cid">C-SUB-008</span></td><td>同上</td></tr>
+<tr><td>RelayPort</td><td>8787</td><td>1-65535</td><td>中继监听端口（坏值回落 8787）</td><td>N/A（内部）</td><td>保存并同步</td></tr>
+</table></div>
+<p><b>邮件与通知（9）</b>：MailFrom&quot;&quot;/MailFromName &quot;DDBOT 通知&quot;/SmtpHost smtp.163.com/SmtpUser&quot;&quot;/SmtpPass&quot;&quot;/SmtpPorts &quot;465,587,25&quot;/NotifyTo&quot;&quot;（全部可见 <span class="cid">C-TP2-001</span>..007，保存必填前四+收件人确认）；ColaUid&quot;&quot;/ColaAppKey&quot;&quot;（<span class="cid">C-TP3-001</span>/002）。</p>
+<p><b>保活与行为（8）</b>：NapCatAutoRestart 0、DDBotAutoPull 0、DDScrAutoPull 0（【<span class="cid">R12</span>】新装默认全关，值≠&quot;0&quot;/&quot;1&quot;按字面判定；<span class="cid">C-TP1-006</span>/008/009+<span class="cid">C-DLG-105</span>/106）；NapCatMaxRecover 5；InjectOffline 0（生产掉线注入开关）；BotCheckSec 5（保活周期秒，&lt;3 按 5）；LogLines 200（UI 日志队列）；AutoStart 0（开机自启）。</p>
+<p><b>版本与仓库（15）</b>：DDBotRepo cnxysoft/DDBOT-WSa、NapCatRepo NapNeko/NapCatQQ、QQRepo Rodert/qq-versions（<span class="cid">C-TP4-001</span>..003）；GithubMirror https://gh-proxy.com/（映射值：auto/&quot;&quot;/URL）、GithubToken&quot;&quot;、GithubClientId&quot;&quot;（空=用内嵌分发默认）、ManagerHome 已列；DDBotVersion&quot;&quot;/NapCatVersion&quot;&quot;（当前版本记录）；DDBotVariant cgo（安装偏好）/DDBotInstalledVariant&quot;&quot;（实际已装）/DDBotBackupVersion&quot;&quot;/NapCatBackupVersion&quot;&quot;/DDBotInstalledExe&quot;&quot;（实际 exe 名）；DDBotBackupKeep 3/NapCatBackupKeep 1；DDBotShowCount 5/NapCatShowCount 5/QQShowCount 5。</p>
+<p><b>其他（4）</b>：Migrated&quot;&quot;（迁移标记，读后重置）；QrNotifyCoolMin 30（扫码通知冷却分钟）；OfflineCoolMin &quot;15m&quot;（掉线模板冷却，Go duration）；运行期：AvatarStyle（04-normal/04-night/06-normal/06-night）、CloseAction（exit/min）、TutorialStep（0-9 数字 flag）、Onboarded（1）。</p>
+<h3 id="s729">15.2 DDBOT application.yaml（只写已知段，段落存在即启用）</h3>
+<ul><li>websocket：mode=ws-server、ws-server=&lt;host:port&gt;（连接到 DDBOT 双写）。</li>
+<li>bilibili：SESSDATA/bili_jct（凭据，清除置 &quot;&quot;）、qrlogin true/false、interval；停用=整段 <code># </code> 注释包裹+边界标记。</li>
+<li>weibo：sub/cookie/cookies/SUBP、qrlogin、<b>mode（扫码登录必须写 login，缺省 guest 码不跑）</b>；twitter：baseurl/interval/useragent/cfclearance；twitcasting：clientId/clientSecret/broadcaster(nameStrategy)；proxy：type（只读判定）。</li>
+<li>读写纪律【已定 <span class="cid">R10</span>】：保留注释/缩进/换行/编码/BOM；段级缩进跟随段内现状（默认 2 空格）；写入前预检（§17.3）；原子写（临时文件+File.Replace，3 次重试）+备份 .mgrbak；清除后读回校验；绝不全局重排、绝不动无关段、绝不改 Cookie 值本身。</li></ul>
+<h3 id="s736">15.3 notify.conf（DDBOT 根目录=进程 CWD，管理器生成）</h3>
+<p>键：smtp_host/smtp_user/smtp_pass/notify_to/relay_port/cd_offline/cola_uid/cola_appkey（+测试注入时临时 test_mode=1，完成后恢复）。cd_offline 非法回落 15m；UTF-8 无 BOM；文件头注释&quot;由 DDBOT 管理器自动生成，请勿手工编辑&quot;。</p>
+<h3 id="s740">15.4 NapCat 侧文件（只读或文本级替换）</h3>
+<ul><li>config/onebot11_*.json：network.websocketClients 文本级定位替换（§10.1 <span class="cid">C-SUB-010</span>）；其余字段原样保留；写前写后 JSON 校验。</li>
+<li>config/webui.json：只读（port/token/host/disableWebUI）；WebUI 打开与登录态探测共用；token 不落盘不入日志。</li></ul>
+<h2 id="s745">16. 后台行为与通知</h2>
+<h3 id="s747">16.1 线程与定时器</h3>
+<div class="tw"><table>
+<tr><th>单元</th><th>周期</th><th>职责</th></tr>
+<tr><td>MonitorLoop 后台线程</td><td>5s</td><td>三组件进程快照（DDBOT 用动态 exe 名）+CPU/内存/磁盘 WMI→MonitorSnap（Ready 首拍门控防误报）</td></tr>
+<tr><td>statusTimer（UI）</td><td>2s</td><td>RenderLog 增量渲染、状态行/标题栏状态、消费 G.Pending*（版本列表/标签/镜像测速/探针/Device Flow/配置更新/路径刷新/安装完成）</td></tr>
+<tr><td>botTimer（UI）</td><td>BotCheckSec（默认 5，最小 3）</td><td>保活门控（§16.2）、NapCat 会话回填、崩溃/扫码检测、二维码弹窗调度、DdbotLog.Pump、NapCatApi.Kick</td></tr>
+<tr><td>教程轮询（UI）</td><td>800ms</td><td>步骤推进（§12）、遮罩同步兜底</td></tr>
+<tr><td>下载进度刷新（UI）</td><td>500ms</td><td>DlPanel 重绘（嵌入模式）</td></tr>
+<tr><td>NapCatApi 探测（后台）</td><td>2s/退避 15s</td><td>WebUI 登录态</td></tr>
+</table></div>
+<h3 id="s758">16.2 保活门控（botTimer DDBOT 分支顺序）</h3>
+<p>1. MigrationInProgress→整段跳过；2. 抑制看门狗；3. InstallInProgress→DDBOT 分支整段跳过；4. DDBotHold 且未运行→托盘&quot;已更新，等待手动启动&quot;（不拉起）；5. 未运行且目录有效→DDBotAutoPull≠&quot;0&quot;→后台 PullDDBot（防重：同名进程已存在跳过），否则只提示一次；6. 在跑→清 Hold。首启逻辑同门控（Main.cs:181-189）。DD_Screen 分支：DDScrAutoPull==&quot;1&quot; 才清理+拉起。拉起路径唯一化：botTimer 是 DDBOT 唯一自动启动者（手动按钮/安装流程除外）。</p>
+<h3 id="s762">16.3 崩溃与扫码通知（两组独立冷却）</h3>
+<ul><li>NapCat 进程消失（基线 NapCatWasRunning，首拍不误报）：静默期（人工重启 240s/恢复 180s）内只记日志；否则【掉线·NapCat崩溃】邮件（15 分钟冷却）+NapCatAutoRecover（退避 10/30/60/120s，上限 NapCatMaxRecover；恢复运行清零）。</li>
+<li>二维码变化（mtime&gt;基线，且 NapCat 在跑）：静默期同上；否则【掉线·需扫码】邮件（QrNotifyCoolMin 默认 30 分钟）+先 Net.SendOfflineEventViaWS（抢占 WS 发 bot_offline→offline 模板邮件）再 NapCatQrRecover（180s 冷却，重启<b>不带 QQ 号</b>直调官方 launcher 弹码；顺序不能反，反了 NapCat 起来即被挤掉=死锁）。</li>
+<li>弹码判定只弹&quot;本次启动后生成的新码&quot;（码 mtime≥进程启动时间−2s；残留旧码不弹【用户实测废码】）；NapCat 码窗成功关闭后记 mtime=已消费（NapCat 登录成功不删码文件）。</li>
+<li>微博看图窗【已定 2026-10-24，bd0c08a】：DDBOT 微博扫码会用系统看图程序自动弹 weibo_debug.png 原图（lsp/weibo/concern.go AutoOpen 写死）——因窗口归属不可可靠证明，<b>自动关闭分支已整体移除</b>：允许外部查看器保留并与管理器码窗并存（记录在案的安全限制：未知外部窗一律不操作；95ede33 的&quot;标题+晚启动&quot;关闭方案作废）。</li></ul>
+<h3 id="s769">16.4 掉线通知链路与 GitHub 网络</h3>
+<ul><li>模板链（DDBOT 侧）：bot_offline 事件→offline 模板→通道1 本地中继 http://127.0.0.1:&lt;RelayPort&gt;/send（8s 超时）→失败才通道2 luckycola（取 ColaKey→customMail，10s）；结果追加 DDBOT 目录 offline_notify.log（&quot;已送达/全部通道失败&quot;）；cd_offline 冷却由模板执行（online 模板上线 setCooldown 1s 解锁；or 不短路坑已在模板内规避）。测试注入=写 test_mode=1 跳过冷却且不写冷却键（§16.6）。</li>
+<li>中继（Net.RelayStart）：HttpListener 127.0.0.1:&lt;port&gt;；坏端口回落 8787；首启被占→弹&quot;端口已被其他程序占用，本实例将退出&quot;并 Exit；运行中保存配置自动重建；SendRelayMail 缺凭据给中文提示（&quot;收件人未配置（设置-邮件凭据）&quot;等）；成功响应 {&quot;ok&quot;:true,&quot;port&quot;:N} 且 G.Sent++。</li>
+<li>GitHub API 容错（Net.GitHubApi）：尝试链=直连带 Token（8s 短超时防挂住）→直连匿名→镜像（配置镜像或 3 个 API 可用镜像 gh-proxy.com/ghproxy.cn/gitproxy.click，全超时）；404 短路（镜像同 API 无意义重试）；403 文案&quot;匿名限流 60 次/时&quot;；401→AutoClearInvalidToken（rate_limit 复验：200=保留、401=确认失效清除并自动重登、网络异常=保留待再验）；Token 仅用于官方 api.github.com（IsGitHubApiUrl 白名单），镜像只匿名。</li>
+<li>Device Flow（Net.StartDeviceFlow）：POST /login/device/code（scope=repo）→404=badclient（回弹向导）→code 阶段（剪贴板+开浏览器+非阻塞窗）→轮询 interval（默认 5s，min3，slow_down+5）15 分钟：authorization_pending 继续/expired_token/access_denied/其他→error；done→SetTokenAndSave（失败弹 <span class="cid">C-DLG-155</span> 并回滚内存）+关窗。DevFlowBusy 期间再点=询问取消。</li></ul>
+<h3 id="s776">16.5 下载管线（Net.FastDownload + Versions.DownloadResilient）</h3>
+<ul><li>FastDownload：.part 原子（成功才 Move/Replace）；500ms 进度（百分比+MB+速度+ETA 进 DlItem）；空响应守卫（0 字节=失败换源）；zip PK 魔数校验；取消（DlCancel 200ms 轮询 Abort）→清 .part 抛 DownloadCancelledException；DlActive 计数与任务注册表。</li>
+<li>DownloadResilient：候选源 BuildDownloadCandidates——系统代理开启=直连提前首位（2026-10-11 用户需求）；常规=配置镜像→测速排序预设（≤4）→直连兜底；腾讯直链/api.github.com 不走镜像；总尝试 ≤5；取消立即上抛中止整个安装。</li>
+<li>缓存：DDBOT_&lt;tag&gt;_&lt;variant|single&gt;_&lt;sha8&gt;.zip、NapCat_&lt;tag&gt;.zip、QQ_&lt;ver&gt;_x64.exe（&gt;30MB 视完整）；CacheReady 占用重试 3s；解压失败自动删坏缓存并中文指引。</li></ul>
+<h3 id="s782">16.6 测试注入掉线事件（主页按钮，用户主动功能）</h3>
+<p>流程：notify.conf 必须已存在（否则&quot;找不到 notify.conf…请先在设置里保存一次。&quot;）→写 test_mode=1→记 offline_notify.log 当前 mtime→临时置 InjectOffline=1（完事后还原）→SendOfflineEventViaWS（成功=抢占 WS+发帧）→失败弹&quot;注入失败…&quot;并恢复 conf+断 WS→后台轮询日志 15s：新增行→弹成功窗（含冷却重置说明）；超时→弹未确认窗→finally 恢复 notify.conf+StopOfflineWS+日志。<b>测试沙箱内禁发真实邮件</b>（回归用 SuppressProcessLaunch/隔离模式）。</p>
+<h2 id="s786">17. 进程归属与停止安全【已定 R9/<span class="cid">R10</span>】</h2>
+<h3 id="s788">17.1 唯一定罪入口</h3>
+<p><code>Util.IsOwnedByDir(dir, exePath, cmdLine)</code>（Util.cs:1999-2005）：① exe 路径规范化后严格位于配置目录下（PathUnderDir：全路径+分隔符边界，防同前缀兄弟目录）；或 ② 命令行<b>可证明启动链</b>（CmdLaunchTarget：cmd /c|/k 直接执行、call 转发、start &quot;标题&quot;+脚本双击形态）且目标是目录内真实存在的 .bat/.cmd/.exe。<b>拒绝</b>：根相对 \path、盘符相对 C:foo、相对路径（被测进程 CWD 不可知，不得借管理器环境推断）；仅提及/读取/作为参数不归属；扩展名+存在性不能证明被执行。</p>
+<h3 id="s792">17.2 身份核验与优雅停止</h3>
+<ul><li>ProcessIdentity 四重：PID+exe 路径+命令行+启动时间；任一读不到=身份不完整=保守跳过（记 PID 与原因）。</li>
+<li>StopProcessGraceful：<b>一切副作用（含 CloseMainWindow）前</b>复检同一实例（PID+StartTime）；有窗先 WM_CLOSE 等 ≤3000ms；超时且仍同实例才 Kill（再等 3s）。PID 重用绝不误杀。</li>
+<li>入口：StopOwnedDDBot（候选=当前 exe 名+目录内全部 DDBOT*.exe 名，去重后逐个核验）、StopOwnedNapCat(Launchers/Boot)、StopOwnedDdScreenCmds（cmd.exe 全量枚举→命令行预滤→身份复取→归属→停止；预滤不算 Skipped）。StopReport 四计数（Stopped/Skipped/Failed/Gone）与日志&quot;跳过 N 个无法确认归属的进程（不按名称误杀）&quot;。</li>
+<li><b>QQ 进程永不主动杀</b>；GetNapCatLauncherCmds 仅限只读检测，禁止用于 Kill。</li></ul>
+<h3 id="s799">17.3 YAML 启动/写入闸门（<span class="cid">R10</span>）</h3>
+<p>PreflightYaml 只认已知键（bilibili.SESSDATA/bili_jct、weibo.sub）：Tab 缩进、值含冒号成映射、跨行引号标量、已知键落错段/无段可归属、疑似断行→<b>Ambiguous 一律拒绝</b>（不自动改）；同段缩进不一致→Repairable（询问）；目标缩进=段内已知键最大正缩进（无则 2）。RepairYamlIndent 字节级只补行首空格（CRLF/LF 混合/BOM/行尾原样保留）→原子替换+备份→完整复检不通过则还原原字节并报失败。启动入口（StartDDBot/StartDDBotForLogin 写入前）共用该闸门；预检异常也 Abort（不当&quot;没问题&quot;放行）。</p>
+<h3 id="s803">17.4 UI 线程纪律与会话代次</h3>
+<p>单飞（Interlocked CAS：DDBotRestartBusy/NapCatRestartBusy/DDScrRestartBusy/DetectBusy/DevFlowBusy）；耗时全后台；代次（TutorialGen/napQqGen/qrRefreshGen/loginGen/deviceFlowCompleted/InstallFailures 一次性消费）作废旧回调；不确定跳过并中文日志；重复点击不排队（提示&quot;…进行中，请稍后重试&quot;或&quot;忽略本次点击&quot;）。测试钩子（生产恒 null/false）：StopOwnedDDBotHook/StartDDBotHook/OnlineOverride/QqNumberOverride/ScannedOverride/StopObserveHook/StopActHook/LoginConfirmHook/LoginFailHook/RepairConfirm/NapQqSyncForTest/SuppressDialogs/SuppressProcessLaunch/DetectCompletionForTest——隔离回归绝不触真实组件。</p>
+<h2 id="s807">18. 安装 / 回滚 / 备份体系</h2>
+<ul><li>备份根：&lt;ManagerHome&gt;\DDMbackup\&lt;组件&gt;\（主目录未设回退 exe 目录；ValidateBackupRoot/Dir 中文引导+<b>双向防套娃</b>：备份根不得在组件目录内、组件目录不得在备份根内）。</li>
+<li>备份名：DDBOT=yyyyMMdd-HHmmss_原exe名（时间戳前缀+<b>原文件名</b>，保证回滚还原程序名）；NapCat=NapCat_时间戳_tag（整目录 robocopy）；记录文件 备份记录.txt（时间戳|版本|文件名）；PruneBackups 按 keep 保留（DDBotBackupKeep=3/NapCatBackupKeep=1；&quot;回滚前_*&quot;归档不参与清理）；ListBackups 严格正则（^\d{8}-\d{6}_DDBOT.*\.exe$ / ^NapCat_\d{8}-\d{6}_）防垃圾文件被还原。</li>
+<li>安装顺序【已定 2026-10-10】：确认→缓存/下载→MD5（失败中止）→解压安全检查（reparse/绝对路径/.. /非法名/重复项）→挑 exe（期望变体）→PE 自检（MZ+PE+AMD64；坏包不落盘）→备份校验→停止（归属）→旧程序移入备份→Prune→新程序就位→写版本键→全新=直接启动/更新=Hold 保持关闭。</li>
+<li>回滚：最新备份→版本明示&quot;当前 X → 备份 Y&quot;→停止→当前程序先入备份（可再回滚）→还原→删其它版本→PE 自检→<b>直接启动</b>+解除 Hold→版本号回退。</li>
+<li>失败与取消：任何失败 MarkInstallResult（教程不推进+日志指引&quot;可点『回滚 …』恢复&quot;）；取消清 .part 与临时目录，本地文件未改动。</li></ul>
+<h2 id="s815">19. 非功能需求</h2>
+<p>1. <b>报错</b>：全中文+真实原因（L10N 映射：文件被占用/远程服务器错误/无法连接/超时/连接被中断）；每个弹窗对应真实原因（&quot;主目录未设置&quot;不得报&quot;未选版本&quot;）；英文异常不糊脸。 2. <b>性能</b>：WMI/进程枚举全在后台线程；UI 定时器只贴字符串；日志增量渲染视口零扰动；2GB 内存可跑（exe ~200KB，运行 ~40-80MB）。 3. <b>可观测</b>：UI 日志环形队列（LogLines）+manager.log 全量（&gt;2MB 轮转）+offline_notify.log+crash.log；关键动作（停止/跳过/作废/取消/回滚）必有日志。 4. <b>安全</b>：TLS12 显式；Token 仅官方 API 域且镜像匿名；第三方请求剥 Authorization；下载校验（PK 魔数/MD5/大小/PE/独占探测/.part 原子）；启动命令行恒常量（数据经环境变量，CmdSafe 去引号；start 路径拒越界 ..）；webui host 白名单字符防注入；凭据不打印不入 Git 不外发。 5. <b>数据不污染</b>：绝不写 yaml 无关节节；绝不删码（区分新旧）；绝不按名全局杀进程；备份份数上限；缓存可清；ini 乱码值丢弃；解压目标拒 reparse point。 6. <b>零依赖</b>：全部 Windows 内置（WinForms/Drawing/Web/Management/Compression + WScript.Shell/Schedule.Service COM + csc）。</p>
+<h2 id="s823">20. 验收矩阵</h2>
+<p>证据四类【已定】：<b>A 自动</b>=tests/ 回归宿主（run-tests.ps1，沙箱隔离，SuppressProcessLaunch）；<b>B 受控原生</b>=真实控件+隔离模式/探针（uiOnly 夹具、落盘探针）；<b>C 完整启动</b>=真实 exe 按绝对路径+身份链原生走查；<b>D 真人</b>=真实扫码/真实邮件。每条含前置、动作、通过判据（含失败/取消/并发/持久化维度）与验证方式。B/C/D 未全部通过前不得宣称整体验收。</p>
+<div class="tw"><table>
+<tr><th>ID</th><th>功能域</th><th>前置→动作→通过判据（失败/取消/并发/持久化）</th><th>验证</th></tr>
+<tr><td><span class="cid">AC-UI-01</span></td><td>标题栏</td><td>启动→拖动/最小化/最大化还原/点✕→拖动生效、按钮随右锚；✕ 弹确认：exit/min/取消三态；勾记住后写 CloseAction 且不再问（持久化）</td><td>B</td></tr>
+<tr><td><span class="cid">AC-UI-02</span></td><td>头像</td><td>点头像/更换形象钮→菜单 4 项；选择→头像变+AvatarStyle 落盘；ini 只读→弹失败提示且显示回滚</td><td>A</td></tr>
+<tr><td><span class="cid">AC-UI-03</span></td><td>状态指示</td><td>双组件跑/单跑/全停→绿点&quot;运行中&quot;/灰点部分或未运行；首拍前&quot;检测组件状态…&quot;</td><td>A</td></tr>
+<tr><td><span class="cid">AC-UI-04</span></td><td>主页布局</td><td>960×700 与拉伸/最大化→卡片不裁切不重叠、按钮随动（layoutHome）</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-UI-05</span></td><td>日志渲染</td><td>贴底跟随/中间钉住/长行折行/队列满刷新四场景视口正确</td><td>A</td></tr>
+<tr><td><span class="cid">AC-UI-06</span></td><td>主页按钮</td><td>8 钮几何+功能（重启三类/一键确认/测试邮件/诊断/中继开关文案色/停止下载无任务提示）</td><td>B</td></tr>
+<tr><td><span class="cid">AC-UI-07</span></td><td>托盘</td><td>菜单 6 项功能；退出→中继停/托盘清/进程退；托盘区刷新</td><td>B</td></tr>
+<tr><td><span class="cid">AC-UI-08</span></td><td>窗体行为</td><td>8px 边缘拉伸；后台切回首击直达</td><td>B</td></tr>
+<tr><td><span class="cid">AC-NAV-01</span></td><td>导航</td><td>6 钮切换正确页（&quot;备用通道&quot;→页签&quot;备用通道与模板&quot;）；选中紫条</td><td>B</td></tr>
+<tr><td><span class="cid">AC-NAV-02</span></td><td>退出教程</td><td>教程中可见；点击→flag=0/遮罩清/Onboarded=1；再点新手教程可重走</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NAV-03</span></td><td>返回教程</td><td>flag≠0 可见；恢复对应步+气泡；flag=0→兜底提示；非法→警告回落</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NAV-04</span></td><td>错页提示</td><td>教程中切错页→气泡收+提示一次/页；回正确页恢复</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NAV-05</span></td><td>拦截</td><td>非目标点击拦截+Toast；N_Qr/Owner 自由；目标/覆盖件/气泡/退出教程/重启 DDBOT(Owner) 放行</td><td>A</td></tr>
+<tr><td><span class="cid">AC-CFG-01</span></td><td>保存链</td><td>必填缺失确认（否=零落盘）；是→ini+notify.conf+中继重建+ResolveAllPaths；落盘失败中止并日志</td><td>A</td></tr>
+<tr><td><span class="cid">AC-CFG-02</span></td><td>ini 健壮</td><td>毒化 ini 乱码值丢弃；无 ini 首启生成占位</td><td>A</td></tr>
+<tr><td><span class="cid">AC-CFG-03</span></td><td>自启</td><td>未勾且无任务=零动作零报错；勾选=创建（普通权限）；取消=删除；失败含权限引导</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-CFG-04</span></td><td>镜像保存</td><td>auto/直连/URL/纯域名/不识别 五分支映射正确（不识别保留原值）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-CFG-05</span></td><td>测速</td><td>测速=全测（16 目标）；自动选择回填最低；延迟色标；死镜像不误判最快</td><td>A</td></tr>
+<tr><td><span class="cid">AC-CFG-06</span></td><td>主题</td><td>嵌入后整窗深色；句柄重建后滚动条仍暗</td><td>B</td></tr>
+<tr><td><span class="cid">AC-TP1-01</span></td><td>路径检测</td><td>三段式发现/主目录兜底/失败提示；QrPngPath、DDScrChrome 自动补全；检测后 SaveCfg</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP1-02</span></td><td>快捷方式</td><td>三钮实时值；NapCat→quickLogin.bat 生成（QQ 位置参数）；缺目标中文报错</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-TP1-03</span></td><td>浏览</td><td>目录/文件对话框；新建文件夹可用；取消不改文本</td><td>B</td></tr>
+<tr><td><span class="cid">AC-TP1-04</span></td><td>拉起开关</td><td>三开关 0/1 行为（默认全关；关闭只提示一次；Hold/Install 门控）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP2-01</span></td><td>邮件字段</td><td>7 字段读写往返；凭据不进日志/报告</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP3-01</span></td><td>模板</td><td>安装=内嵌内容写 template（UTF-8 无 BOM）；覆盖确认；打开未装→提供安装</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP3-02</span></td><td>冷却键</td><td>15m/30m/1h 合法；坏值回落 15m 写 conf</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-01</span></td><td>检查更新</td><td>三源条目数与&quot;已列出&quot;口径；失败原因可见（403/404/网络/CI 单列）；NapCat 真实总数 Link 头</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-02</span></td><td>CI 条目</td><td>workflow_runs/artifacts 解析（ArrayList 兼容）；无 Token 展示+前置拦截；下载带 Bearer</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-03</span></td><td>版本下拉</td><td>检索/精确选中恢复全量/折行 3 行 … /日期右列不裁/面板高=内容（三维度验证：行内/日期列/面板高）</td><td>B</td></tr>
+<tr><td><span class="cid">AC-TP4-04</span></td><td>变体</td><td>复选框文案切换；安装按偏好选包；缺变体退另一包且日志；Variant 与 InstalledVariant 不混写</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-05</span></td><td>条数 NUD</td><td>默认 5/范围/即时落盘/推荐直链置顶不占名额</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-06</span></td><td>主目录引导</td><td>空时四入口强引导（新建可用；取消=中止）；输入框实时值优先</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-TP4-07</span></td><td>DDBOT 安装</td><td>缓存命中/下载/MD5 失败中止/PE 拦坏包/备份迁移/Hold 语义/失败标记/取消清理（全部维度）</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-TP4-08</span></td><td>DDBOT 回滚</td><td>无备份提示；版本明示；当前入备份；还原原名；删多余；启动；版本回退</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-TP4-09</span></td><td>NapCat 安装/回滚</td><td>robocopy 失败中止；config 保留/全新带默认；回滚&quot;回滚前_&quot;归档；失败开网盘页</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-10</span></td><td>QQ 安装</td><td>多渠道顺序；缓存&gt;30MB 重开；&lt;10MB 判错误页；全失败复制链接+弹窗</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-11</span></td><td>下载</td><td>取消清 .part 中止安装；多源失败换源；进度面板翻页/键盘</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TP4-12</span></td><td>缓存/备份入口</td><td>清除确认与计数；打开备份文件夹（含份数日志/校验引导）</td><td>B</td></tr>
+<tr><td><span class="cid">AC-SUB-01</span></td><td>WS 双写</td><td>成功链写 json+yaml+ini；教程自动双重启；非教程确认框</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-02</span></td><td>双写失败</td><td>单侧失败按侧提示；不推进教程；不假成功</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-03</span></td><td>状态灯</td><td>只认指向①的启用客户端；其他 bot 连接不干扰；实时刷新</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-04</span></td><td>恢复默认</td><td>确认→四框+四键重置；取消零动作</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-05</span></td><td>平台卡</td><td>灯四态；灯点击停用/恢复（确认/失败/持久化）；虎牙斗鱼 acfun 不可点</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-06</span></td><td>登录管理</td><td>扫码登录/清除/用法三钮链路；状态行五态</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-07</span></td><td>推特对话框</td><td>启用写段+FFmpeg 检查；停用删段；TC 必填与写入；取消无变更</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-08</span></td><td>命令窗</td><td>YouTube 代理提示；四平台命令内容正确</td><td>A</td></tr>
+<tr><td><span class="cid">AC-SUB-09</span></td><td>部署教程</td><td>窗体渲染/复制全文/去订阅页跳转</td><td>B</td></tr>
+<tr><td><span class="cid">AC-QR-01</span></td><td>码窗</td><td>指纹刷新/过期 120s 文案（按平台称呼）/5s 冷却/半截文件不炸</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-QR-02</span></td><td>刷新</td><td>NapCat 官方接口优先；restarting 不叠加重启；失败受控重启一次；关窗作废在途</td><td>A</td></tr>
+<tr><td><span class="cid">AC-QR-03</span></td><td>新码</td><td>mtime≥进程启动−2s 才弹；成功后已消费不重弹；残留废码不弹</td><td>A</td></tr>
+<tr><td><span class="cid">AC-QR-04</span></td><td>SCANNED</td><td>已扫码待确认→只改提示不关窗不当成功</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-01</span></td><td>ONLINE</td><td>直查 isLogin+coreReady；WebUI 不可达回落日志；进程存在/旧码不判成功</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-02</span></td><td>QQ 回填</td><td>校验/15s 退避/写失败回滚/账号切换文案/周期一次/旧回调丢弃</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-03</span></td><td>平台关窗</td><td>三条件缺一不可：旧 Cookie 基线 null/单字段/旧回调/他平台 不误关；码在也关；同号重登不自动关</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-04</span></td><td>决策先行</td><td>拒绝/歧义=零停零启零写零删（钩子计数）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-05</span></td><td>ClearLogin</td><td>读回校验失败不报成功；旧码删除失败中止；qrlogin 置值正确</td><td>A</td></tr>
+<tr><td><span class="cid">AC-DEV-01</span></td><td>Device Flow</td><td>code 弹窗+剪贴板+开浏览器；done 自动关+落盘；取消/超时/拒绝/过期文案</td><td>A</td></tr>
+<tr><td><span class="cid">AC-DEV-02</span></td><td>badclient</td><td>404→回弹向导带错误；改后自动重发</td><td>A</td></tr>
+<tr><td><span class="cid">AC-DEV-03</span></td><td>Token 落盘</td><td>保存失败弹窗+内存回滚；成功同步输入框</td><td>A</td></tr>
+<tr><td><span class="cid">AC-DEV-04</span></td><td>401 复验</td><td>rate_limit 复验：200 保留/401 清除+重登/网络异常保留</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFY-01</span></td><td>中继</td><td>启停/坏端口回落 8787/首启占用退出/重建/缺凭据中文报错</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFY-02</span></td><td>崩溃通知</td><td>15min 冷却；人工重启静默；恢复清零</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFY-03</span></td><td>扫码通知</td><td>冷却默认 30min；先 WS 注入后自动重启（顺序错误=死锁回归）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFY-04</span></td><td>模板链</td><td>双通道降级；offline_notify.log&quot;已送达/失败&quot;语义；test_mode 绕冷却不写冷却键</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFY-05</span></td><td>测试注入</td><td>无 conf 拦截；成功窗含冷却重置说明；finally 恢复 conf+断 WS</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-NFY-06</span></td><td>SMTP</td><td>诊断逐端口成败日志；测试邮件经中继</td><td>B+D</td></tr>
+<tr><td><span class="cid">AC-OWN-01</span></td><td>归属判定</td><td>exe 在目录内/cmd 启动链/仅提及/相对路径/盘符相对/UNC 正反例</td><td>A</td></tr>
+<tr><td><span class="cid">AC-OWN-02</span></td><td>优雅停止</td><td>WM_CLOSE 优先 3s；超时强杀；PID 重用复检不误杀</td><td>A</td></tr>
+<tr><td><span class="cid">AC-OWN-03</span></td><td>停止后台化</td><td>慢关窗实例（≥3s）UI 不阻塞</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-OWN-04</span></td><td>单飞+代次</td><td>重复点击不排队；退出/切步作废在途完成回调（已开始的停止不可回滚但不派发后续）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-OWN-05</span></td><td>自动恢复</td><td>退避 10/30/60/120；上限；恢复清零；QR 恢复 180s 冷却+不带 QQ 号</td><td>A</td></tr>
+<tr><td><span class="cid">AC-YML-01</span></td><td>预检三态</td><td>Valid 放行/Repairable 询问/Ambiguous 拒绝（Tab/冒号/跨行引号/错段/断行五类）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-YML-02</span></td><td>修复</td><td>字节级补缩进；复检不过还原原字节；混合缩进目标=段内最大</td><td>A</td></tr>
+<tr><td><span class="cid">AC-YML-03</span></td><td>原子写</td><td>临时文件+Replace+备份；IOException 重试 3 次；读回校验</td><td>A</td></tr>
+<tr><td><span class="cid">AC-YML-04</span></td><td>停用标记</td><td>注释包裹/还原；边界标记不误伤相邻段/用户注释</td><td>A</td></tr>
+<tr><td><span class="cid">AC-YML-05</span></td><td>端口一致</td><td>①与②端口不一致警告；host 缺端口补 15630</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-01</span></td><td>首启询问</td><td>是/否/文字版/X 四分支；否→仅路径缺失提示；SMTP 不参与</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-02</span></td><td>AskHave</td><td>弹出即 flag=1；是→V_Detect；否→N_Login</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-03</span></td><td>StepFlag</td><td>数字表与源码一致；恢复/非法回落/flag0 兜底/保存失败日志</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-04</span></td><td>安装步</td><td>双通道推进；快装观测；失败不推进+重试气泡；下载进度进气泡</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-05</span></td><td>N_Qr</td><td>当前 ONLINE 唯一证据；缺 NapCat 单次提示；快速登录仅在 ONLINE 时收尾</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-06</span></td><td>Connect</td><td>成功后代点/自动重启/进 Owner；N_Qr 收尾关对应码窗并推进（引导窗并存不阻塞）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-07</span></td><td>认主</td><td>X=稍后不结束；重进路径；完成→指令窗→flag=0</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-08</span></td><td>最终开关</td><td>两开关显示真实态；失败回滚显示；新装默认关不偷置</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-09</span></td><td>跳步</td><td>前进/后退/链外步（V_Detect→Connect、Owner→完成）；目标检测照常</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-10</span></td><td>遮罩</td><td>挖洞对准目标（首帧延迟一拍）；两次教程一致；无洞不遮罩</td><td>A+B</td></tr>
+<tr><td><span class="cid">AC-QR-05</span></td><td>微博扫码</td><td>扫码登录写 mode: login（缺省 guest 码不跑）；成功标记=&quot;已写入配置 weibo.sub&quot;；跨平台文案称呼正确（微博账号，不写&quot;机器人QQ&quot;）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-06</span></td><td>切换账号</td><td>已有凭据开窗→凭据快照变化+成功事件晚于开窗才自动关；同号重登不关；未知外部窗不操作</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-11</span></td><td>引导窗生命周期</td><td>引导窗非模态与码窗并存；新气泡顶替旧气泡；退出教程/宿主销毁/代次切换后气泡看门狗收尾、旧按钮回调无效（bd0c08a 已修，受控原生 3 PASS）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-12</span></td><td>离线无码不推进</td><td>OnlineOverride=false+NapCat 在跑+无码 → 点【知道了】/GuideDismissed 停留 N_Qr 不推进（exact bd0 1 FAIL 回归用例）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-TUT-13</span></td><td>延迟出码不推进</td><td>刚启动未出码/SCANNED 待确认/自定义码路径均不推进；出码且当前 ONLINE 才进入 Connect</td><td>A</td></tr>
+<tr><td><span class="cid">AC-LOGIN-07</span></td><td>旧会话不代替当前 ONLINE</td><td>掉线重开的新会话：历史 ONLINE 日志/上一账号证据不得推进；须当前会话重新取到 ONLINE</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFR-01</span></td><td>报错</td><td>L10N 五类映射；弹窗=真实原因（错位反例回归）</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFR-02</span></td><td>UI 流畅</td><td>停止/启动/下载/WMI 全后台；重复点击单飞</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFR-03</span></td><td>日志</td><td>队列+manager.log+轮转+crash.log；写失败只提示一次</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFR-04</span></td><td>安全</td><td>TLS12；Token 官方域；启动常量命令行；PE 校验；reparse 拒绝</td><td>A</td></tr>
+<tr><td><span class="cid">AC-NFR-05</span></td><td>不污染</td><td>yaml 无关节不动；毒化 ini 丢弃；备份上限；缓存可清</td><td>A</td></tr>
+</table></div>
+<h2 id="s927">21. 待人工 / 未验收 / 真正未知项</h2>
+<p>1. <b>【待人工】完整主窗原生走查（C 类证据）</b>：<span class="cid">R01</span> SMTP 直接用例、<span class="cid">R03</span> 真实拉起、教程全链真人走查、托盘双击恢复、125% DPI 实机表现——现有证据均为 A/B 类（沙箱自动化+受控原生），不代表生产真机全链通过。 2. <b>【待人工】真人扫码/实发邮件（D 类）</b>：B站/微博真实扫码闭环、SMTP 实发到达率、luckycola 备用通道现网可用性（第三方服务时效性不受控）。 3. <b>【缺陷未验收/待复证】最大化→还原后日志视口可能重置顶部</b>：resize 副作用（现观察项）。规范目标=保留用户滚动位置、贴底才跟随；该问题<b>无用户授权不得定为&quot;记录不修&quot;</b>，须复证后按缺陷流程处理。 4. <b>【建议·待用户确认】</b>：①版本下拉&quot;稳定版&quot;当前可能长期落后于预览/CI（组间按日期混排已缓解）；②配置键账目已核实：Defaults 50 + 运行期 5（含 NapCatWsToken）= 55 可持久化键（任务书&quot;Defaults 55 键&quot;表述不准，已按实数澄清）——如需补键须走需求变更；③测试注入会把真实掉线冷却清零（上线事件重置冷却的模板设计行为），如需隔离须改模板语义（暂不改）。 4. <b>【外部依赖风险】</b>：GitHub 镜像时效（失效是常态，测速挑活）、qq-versions 归档范围、腾讯 CDN 防盗链策略、nitter 镜像存活——失败路径均有兜底与中文引导，但可用性不可承诺。 5. <b>【当前候选 bd0c08a】</b>（已实现且受控验证，正式回执未出）：三码窗独立+降置顶/还原、引导窗非模态与新气泡顶替、气泡收尾看门狗（受控原生 3 PASS）、weibo mode: login、weibo.sub 成功标记、切换账号凭据快照、QQ 号取号日志回落；<b>外部看图窗自动关闭已整体移除</b>（安全限制：外部查看器允许并存）。套件 177/177 FAIL=0（转发摘要）。 6. <b>【进行中·未验收】R13 无码不推进</b>：exact bd0 实测 1 FAIL（离线无码仍推进，证据 docs/evidence/20261024-codex-noqr-offline-0314/results.json）——原调试会话修复中；本文 §12.6/§14.4 按规范目标（当前 ONLINE 唯一判据）书写。 7. <b>未证项不变</b>：完整主窗原生走查（<span class="cid">R01</span>/<span class="cid">R03</span>/<span class="cid">R04</span>/<span class="cid">R07</span>）、真人扫码/邮件。</p>
+<h2 id="s938">22. Agent 从零复建顺序（完成定义）</h2>
+<p>1. <b>基础层</b>：Util（ini/G/日志/L10N/启动安全/备份/归属停止）+Net（下载/GitHub API/中继/Device Flow）+BotConfig（yaml/QrPopup/NapCatConfig）→ 对应 A 组（<span class="cid">AC-CFG-02</span>、<span class="cid">AC-OWN-01</span>/02、<span class="cid">AC-YML-01</span>..05、<span class="cid">AC-NFY-01</span>）。 2. <b>版本层</b>：Versions（检查更新/下载/安装/回滚/探针）→ <span class="cid">AC-TP4-01</span>..12。 3. <b>主窗层</b>：Main（BuildUi/托盘/监控/保活/通知/测试注入）→ <span class="cid">AC-UI-01</span>..08、<span class="cid">AC-NFY-02</span>/03/05。 4. <b>设置页</b>：ConfigForm 五页+嵌入深色化+气泡/遮罩承载 → <span class="cid">AC-CFG-01</span>..06、AC-TP1..TP4 UI 项。 5. <b>订阅页</b>：SubsPage+平台对话框+Guide → <span class="cid">AC-SUB-01</span>..09。 6. <b>教程</b>：Onboarding 状态机+拦截+遮罩+弹窗链 → <span class="cid">AC-TUT-01</span>..10、<span class="cid">AC-NAV-01</span>..05。 7. <b>登录闭环</b>：三证据/回填/平台关窗/闸门 → <span class="cid">AC-LOGIN-01</span>..05、<span class="cid">AC-QR-01</span>..04。 8. <b>验收</b>：A/B 全绿→C 项逐条截图证据→D 项人工签认。<b>完成定义=四类证据齐备且无 FAIL；不以旧 PASS 自证。</b></p>
+<h2 id="s949">附录 A：控件目录 JSON 说明</h2>
+<ul><li>文件 <code>ddbot-manager-beta-controls-20261024.json</code>；<code>meta</code> 记录基线与计数；<code>controls</code> 数组每条 <b>20 个必填字段</b>（实际 len 清点，v2.1 误写 21）：id/page/container/type/label/position/size/anchor/scroll/purpose/default/validation/enabled_visible/action_success/action_failure/action_cancel/config_key/save_timing/acceptance_ids/source。</li>
+<li>字段纪律：无空串、无&quot;待定&quot;、无&quot;以源码为准&quot;占位；不适用写 &quot;N/A&quot;；坐标=容器内像素（100%DPI）或可执行布局公式；acceptance_ids 全部指向 §20 定义的 ID；source=文件:行号区间（本版 HEAD 实测）。</li>
+<li>控件编号体系：<span class="cid">C-MW</span>（标题栏）/<span class="cid">C-NAV</span>（侧栏）/<span class="cid">C-HOME</span>（主页）/<span class="cid">C-TRAY</span>（托盘）/<span class="cid">C-CFG</span>（设置窗公共）/<span class="cid">C-TP1</span>..<span class="cid">C-TP4</span>（四个传统页）/<span class="cid">C-SUB</span>（订阅页，含平台卡 7 实例×4 子控件展开）/<span class="cid">C-DLG</span>（弹窗/浮层）。AddFields 循环、桌面快捷方式循环、平台卡循环、安装按钮循环全部展开为独立记录。</li></ul>
+<h2 id="s955">附录 C：按用户任务索引（人读导航，正文不删）</h2>
+<div class="tw"><table>
+<tr><th>你想做什么</th><th>直接看</th></tr>
+<tr><td>第一次部署（装组件/连接/认主）</td><td>§1.6 主线、§12 教程状态机、§7 组件路径、§11 版本更新（安装）、§10.1 连接到 DDBOT、§13.1 认主/最终指令</td></tr>
+<tr><td>扫码登录（机器人QQ/B站/微博）</td><td>§14 登录与在线判定、§13.1 扫码窗/平台登录管理、§12.6 N_Qr、验收 AC-QR/AC-LOGIN</td></tr>
+<tr><td>清除登录/切换账号</td><td>§14.3、§10.2 平台卡灯、<span class="cid">C-DLG-063</span></td></tr>
+<tr><td>订阅平台（命令/配置）</td><td>§10.2 平台卡、<span class="cid">C-DLG-070</span>..104、部署教程窗 <span class="cid">C-DLG-110</span></td></tr>
+<tr><td>升级/回滚组件</td><td>§11 版本更新页、§18 安装备份体系、<span class="cid">C-TP4-118</span>..121</td></tr>
+<tr><td>排错（掉线/邮件/下载失败/日志）</td><td>§16 后台行为与通知、§17 进程归属、§19 非功能、<span class="cid">C-HOME-011</span>/012/014/018、<span class="cid">C-TP4-124</span></td></tr>
+</table></div>
+<h2 id="s966">附录 B：本文与 v1.0 初稿的差异（Codex 审查修正对照）</h2>
+<div class="tw"><table>
+<tr><th>初稿错误</th><th>本版修正</th></tr>
+<tr><td>Mutex 名写旧版 <code>DDBOTManager_SingleInstance</code></td><td>Beta 实为 <code>DDBOTManagerBeta_SingleInstance</code>（Main.cs:26）</td></tr>
+<tr><td>头像键&quot;待定，建议 AvatarIndex&quot;</td><td>实为 <code>AvatarStyle</code>，值=04/06 × normal/night（Main.cs:87-108）</td></tr>
+<tr><td>QrPngPath/InjectOffline/DDScrUrls 页面归属写备用通道页</td><td>源码 AddFields 第一组=组件路径页（ConfigForm.cs:89-101）；InjectOffline=生产掉线注入开关，非回归开关</td></tr>
+<tr><td>ONLINE 归因 DDBOT 日志/WS 回环混写</td><td>三证据分立（§14.1）：机器人 ONLINE=NapCat 直查优先；平台登录=凭据+日志事件；WS=管道</td></tr>
+<tr><td>教程 flag 留&quot;待定&quot;</td><td>数字表按 FlagOf/StepOfFlag 全量给出（§12.2）</td></tr>
+<tr><td>JSON 58 条空字段/一行混多控件</td><td>本版逐控件展开（数量见自检报告），必填字段零空值</td></tr>
+<tr><td>首启询问漏&quot;切换到文字描述版&quot;</td><td><span class="cid">C-DLG-005</span> 补全（Onboarding.cs:140-149）</td></tr>
+</table></div>
+<p>v2.2 增补（最终内容更正）：</p>
+<div class="tw"><table>
+<tr><th>v2.1 过时表述</th><th>v2.2 修正</th></tr>
+<tr><td>§14.4 &quot;NapCat 在跑且无码→GuideDismissed 直接收尾&quot;</td><td>无码仅是展示情况；必须当前会话真实 ONLINE 才推进（exact bd0 实测 1 FAIL 证据在案，<span class="cid">R13</span> 修复中）</td></tr>
+<tr><td>§21 &quot;【现状即定版】视口重置…记录不修&quot;</td><td>撤销无授权定版：改【缺陷未验收/待复证】，目标=保留滚动位置、贴底跟随</td></tr>
+<tr><td>微博看图窗&quot;候选按标题+晚启动关闭&quot;</td><td>bd0c08a 自动关闭分支整体移除；外部查看器允许并存（安全限制）</td></tr>
+<tr><td>气泡残留&quot;未验缺陷 2 FAIL&quot;</td><td>bd0c08a 看门狗收尾已修，受控原生 3 PASS</td></tr>
+<tr><td>每条 21 个必填字段</td><td>实际 20 个（len 清点）</td></tr>
+</table></div>
+<p>v2.1 增补（Codex 内容复审修正）：</p>
+<div class="tw"><table>
+<tr><th>v2.0 过时表述</th><th>v2.1 修正</th></tr>
+<tr><td>【已定】&quot;教程模态与二维码窗互斥，EnterModal→HideQrPopups&quot;</td><td>【已定 2026-10-24】三码窗各自独立：引导窗非模态并存；真模态仅抑制新弹+降置顶（不关窗），关闭还原；EnterModal 语义改为 DemoteQrPopups</td></tr>
+<tr><td>引导窗 ShowDialog 模态、需点【知道了】</td><td>非模态 f.Show；新气泡顶替旧气泡；气泡随教程/宿主/代次收尾（候选残留=未验缺陷）</td></tr>
+<tr><td>微博成功标记&quot;微博扫码登陆成功&quot;</td><td>&quot;已写入配置 weibo.sub&quot;；扫码登录必须写 mode: login</td></tr>
+<tr><td>切换账号&quot;基线 null 永不自动关&quot;</td><td>凭据快照通道：快照变化+成功事件晚于开窗才关；同号重登不关</td></tr>
+</table></div>
+<script>
+function clearHi(){document.querySelectorAll('mark').forEach(function(m){var p=m.parentNode;p.replaceChild(document.createTextNode(m.textContent),m);p.normalize();});document.getElementById('cnt').textContent='';}
+document.getElementById('q').addEventListener('keydown',function(e){if(e.key==='Enter'){doSearch();}});
+function doSearch(){
+ var q=document.getElementById('q').value.trim();clearHi();
+ if(!q)return;
+ var root=document.body;var n=0;
+ var walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:function(nd){
+   if(!nd.nodeValue.trim())return NodeFilter.FILTER_REJECT;
+   var t=nd.parentNode.tagName;if(t==='SCRIPT'||t==='STYLE')return NodeFilter.FILTER_REJECT;
+   return NodeFilter.FILTER_ACCEPT;}});
+ var hits=[];while(walker.nextNode())hits.push(walker.currentNode);
+ hits.forEach(function(nd){
+  var v=nd.nodeValue;var low=v.toLowerCase();var ql=q.toLowerCase();var idx=low.indexOf(ql);
+  if(idx<0)return;
+  var frag=document.createDocumentFragment();var pos=0;
+  while(idx>=0){frag.appendChild(document.createTextNode(v.slice(pos,idx)));
+   var mk=document.createElement('mark');mk.textContent=v.slice(idx,idx+q.length);frag.appendChild(mk);n++;
+   pos=idx+q.length;idx=low.indexOf(ql,pos);}
+  frag.appendChild(document.createTextNode(v.slice(pos)));
+  nd.parentNode.replaceChild(frag,nd);});
+ document.getElementById('cnt').textContent='共 '+n+' 处匹配';
+ if(n>0){var first=document.querySelector('mark');if(first)first.scrollIntoView({block:'center'});}
+}
+</script></body></html>

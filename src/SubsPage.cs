@@ -159,9 +159,18 @@ namespace DDBOTManager
                     }
                     else
                     {
-                        DialogResult dr = MessageBox.Show(
-                            msg + "\r\n\r\nNapCat 必须重启才会用新地址连接；DDBOT 需重启（或启动）以应用新配置。\r\n\r\n是否马上重启相关组件？",
-                            "已配置", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        // 2026-10-24 死锁修复：MessageBox 线程模态会禁用 TopMost 码窗 → 互锁；
+                        // 询问期间降置顶、关闭后还原（窗保持打开，各自独立）
+                        MainForm mf0 = G.UiForm as MainForm;
+                        if (mf0 != null) mf0.DemoteQrPopups();
+                        DialogResult dr;
+                        try
+                        {
+                            dr = MessageBox.Show(
+                                msg + "\r\n\r\nNapCat 必须重启才会用新地址连接；DDBOT 需重启（或启动）以应用新配置。\r\n\r\n是否马上重启相关组件？",
+                                "已配置", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        }
+                        finally { if (mf0 != null) mf0.RestoreQrTopMost(); }
                         if (dr == DialogResult.Yes)
                         {
                             MainForm mf = G.UiForm as MainForm;
@@ -525,16 +534,19 @@ namespace DDBOTManager
                 login.BackColor = MainForm.Accent;
                 login.Click += delegate
                 {
-                    if (MessageBox.Show("将清除 " + name + " 的旧登录凭据并重启 DDBOT 获取二维码，继续？", "扫码登录", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                    if (!ConfirmLoginAction("将清除 " + name + " 的旧登录凭据并重启 DDBOT 获取二维码，继续？")) return;
                     if (!ApplyPlatformLogin(section, true, update)) return;
                     login.Enabled = clear.Enabled = false; state.Text = "正在重新获取二维码…";
                     string qr = LoginQrPath(section);
                     QrPopup pop = CreatePlatformQr(section, qr, repaint);
+                    // R7：基线不在这里重置——ApplyPlatformLogin 只是把清除任务入队（异步），
+                    // 此时凭据还没清；此刻重置在旧凭据非空时会得到 null 基线，后续本轮成功永远不关窗。
+                    // 基线统一在 ApplyPlatformLogin 的 completed(ok=true) 里按会话代次重置。
                     pop.Show();
                 };
                 clear.Click += delegate
                 {
-                    if (MessageBox.Show("清除 " + name + " 本地登录并重启 DDBOT？其他设置及已有订阅会保留。", "清除登录", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                    if (!ConfirmLoginAction("清除 " + name + " 本地登录并重启 DDBOT？其他设置及已有订阅会保留。")) return;
                     if (ApplyPlatformLogin(section, false, update))
                     { login.Enabled = clear.Enabled = false; state.Text = "正在清除本地登录…"; }
                 };
@@ -556,39 +568,106 @@ namespace DDBOTManager
             if (loginWindows.TryGetValue(section, out existing) && !existing.IsDisposed) return existing;
             string name = section == "weibo" ? "微博" : "B站";
             QrPopup pop = new QrPopup("DDBOT - " + name + "扫码登录", qr, "请用手机 " + name + " App 扫码（建议使用小号）", false);
+            pop.Platform = section;   // 2026-10-24：平台文案（过期提示不再误写"机器人QQ"）
             loginWindows[section] = pop;
+            pop.ResetPlatformBaseline(section);   // R6：创建时记录本轮基线（凭据为空才参与自动关窗）
             pop.ConfigureRefresh(delegate
             {
-                if (MessageBox.Show("重新获取将清除旧登录并重启 DDBOT，继续？", "重新获取二维码", MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
+                if (!ConfirmLoginAction("重新获取将清除旧登录并重启 DDBOT，继续？")) return false;
                 return ApplyPlatformLogin(section, true, repaint);
             });
             pop.FormClosed += delegate { if (repaint != null) repaint(); };
             return pop;
         }
         private static readonly Dictionary<string, QrPopup> loginWindows = new Dictionary<string, QrPopup>();
-        private static bool ApplyPlatformLogin(string section, bool qrLogin, Action repaint)
+
+        /// 2026-10-24 死锁修复配套：线程模态期间把所有平台登录窗降置顶/还原（窗保持打开）。
+        internal static void DemoteAllLoginWindows(bool topMost)
+        {
+            try
+            {
+                foreach (var kv in loginWindows)
+                    if (kv.Value != null && !kv.Value.IsDisposed) kv.Value.TopMost = topMost;
+            }
+            catch { }
+        }
+        /// R7：登录/清除动作的用户确认钩子（生产=null=真实模态框；测试注入避免无泵挂死，
+        /// 并能注入"拒绝"路径）。仅替换询问本身，不改变后续生产流程。
+        internal static Func<string, bool> LoginConfirmHook = null;
+        private static bool ConfirmLoginAction(string text)
+        {
+            if (LoginConfirmHook != null) return LoginConfirmHook(text);
+            return MessageBox.Show(text, "扫码登录", MessageBoxButtons.YesNo) == DialogResult.Yes;
+        }
+        /// R7：每个平台的登录会话代次——ApplyPlatformLogin 每次入队自增；completed 回调只在
+        /// 代次仍是自己时才重置窗口基线，防止迟到的旧回调覆盖新一轮会话状态。
+        private static readonly Dictionary<string, int> loginGen = new Dictionary<string, int>();
+        /// R6：按平台取当前存活的平台码窗（NapCat 码窗不走此表，天然平台隔离）
+        internal static QrPopup GetLoginWindow(string section)
+        {
+            QrPopup p;
+            return loginWindows.TryGetValue(section ?? "", out p) && !p.IsDisposed ? p : null;
+        }
+        internal static bool LoginWindowVisible(string section)
+        {
+            QrPopup p = GetLoginWindow(section);
+            return p != null && p.Visible;
+        }
+        /// R7：internal 供生产路径回归直接驱动（走真实确认/决策/停启钩子，不做 ClearLogin 级 mock）。
+        internal static bool ApplyPlatformLogin(string section, bool qrLogin, Action repaint)
         {
             MainForm main = G.UiForm as MainForm;
             if (main == null || G.InstallInProgress || G.MigrationInProgress)
             { MessageBox.Show("管理器尚未就绪或正在安装/迁移，请稍后重试。", "操作未执行"); return false; }
+            // R7：本轮会话代次——入队即自增；completed 只认最新代次。
+            int prevGen; loginGen.TryGetValue(section, out prevGen);
+            int gen = prevGen + 1;
+            loginGen[section] = gen;
             return main.RestartDDBotForLogin(delegate
             {
                 if (!BotConfig.ClearLogin(section, qrLogin)) return false;
                 try { string qr = LoginQrPath(section); if (File.Exists(qr)) File.Delete(qr); }
                 catch { G.Log("旧二维码无法清理，请以新生成的二维码为准"); return false; }
+                // R8：会话武装点=清除成功+旧码已删+组件尚未启动（先于任何 StartDDBot/Hook）。
+                // 直接置基线、不重读凭据——此刻凭据必为空；快速登录（启动回调里就写入新凭据）
+                // 不会像"完成回调重读"那样把已武装的有效会话抹掉。
+                int armGen; loginGen.TryGetValue(section, out armGen);
+                if (armGen == gen)
+                {
+                    QrPopup w = GetLoginWindow(section);
+                    if (w != null && !w.IsDisposed) w.PlatformOpenedEmptyAt = DateTime.Now;
+                }
                 return true;
             }, delegate(bool ok)
             {
                 if (repaint != null) repaint();
-                if (!ok) LoginWriteFailed();
-                else G.Log(qrLogin ? "已请求生成新的平台二维码" : "已清除平台本地登录，自动扫码已关闭");
-            }, qrLogin);
+                if (!ok) { LoginWriteFailed(); return; }
+                G.Log(qrLogin ? "已请求生成新的平台二维码" : "已清除平台本地登录，自动扫码已关闭");
+                // R8：完成回调不再触碰基线——启动回调可能已完成快速登录（凭据非空），
+                // 任何"重读凭据再定基线"都会抹掉有效会话（Codex R8 实测 FAIL 根因）。
+            }, qrLogin,
+            delegate
+            {
+                // R7：只读决策——先于停组件执行；拒绝/歧义返回 false 时零副作用
+                //（不停启组件、不写凭据、不删二维码）。写入阶段 ClearLogin 内部会再次快路径复检。
+                string stage, detail;
+                return BotConfig.EnsureYamlReadyForWrite(BotConfig.RepairConfirm, out stage, out detail);
+            });
         }
+        /// R7：失败提示钩子（生产=null=真实模态框；测试注入记录器避免无泵挂死）。
+        internal static Action<string> LoginFailHook = null;
         private static bool LoginWriteFailed()
         {
+            if (LoginFailHook != null) { LoginFailHook("操作未全部完成"); return false; }
             MessageBox.Show("操作未全部完成，配置可能已更新。请查看管理器日志，检查 application.yaml 是否可写及 DDBOT 是否启动成功。", "操作失败"); return false;
         }
         internal static void ShowCmd(string title, string[] cmds, string note)
+        {
+            ShowCmd(title, cmds, note, null);
+        }
+
+        /// decorate：可选，调用方在窗体显示前追加自己的控件（R12 最终指令窗放自动拉起开关）
+        internal static void ShowCmd(string title, string[] cmds, string note, Action<Form> decorate)
         {
             Form d = new Form();
             d.Text = title + " - 使用说明";
@@ -617,6 +696,10 @@ namespace DDBOTManager
             ok.Location = new Point(160, 222); ok.Size = new Size(100, 28); ok.Text = "关闭";
             ok.Click += delegate { d.Close(); };
             d.Controls.Add(ok);
+            if (decorate != null)
+            {
+                try { decorate(d); } catch (Exception ex) { G.Log("追加控件失败（已跳过）：" + Util.L10N(ex.Message)); }
+            }
             d.ShowDialog();
         }
     }

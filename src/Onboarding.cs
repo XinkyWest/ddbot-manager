@@ -17,7 +17,7 @@ namespace DDBOTManager
 {
     public static class Onboarding
     {
-        private enum Step { Idle, AskHave, N_Login, N_Check, N_InstallDD, N_InstallNap, N_Qr, Connect, V_Detect, Owner, Done }
+        internal enum Step { Idle, AskHave, N_Login, N_Check, N_InstallDD, N_InstallNap, N_Qr, Connect, V_Detect, Owner, Done }
         private static Step step = Step.Idle;
         private static Timer poll = null;
         private static bool ddJobSeen = false, napJobSeen = false;   // 安装任务出现过（开始→消失=完成）
@@ -28,6 +28,7 @@ namespace DDBOTManager
         // 改用"ini 版本/变体发生变化"作为完成标志，与任务观测双通道并用。
         private static string snapDDVer = "", snapDDVar = "", snapNapVer = "";
         private static bool napQrSeen = false;                       // NapCat 码出现过
+        private static bool napMissingWarned = false;                 // R03：缺安装只提示一次（进入本步时重置）
         private static DateTime? napRunSince = null;                 // NapCat 进程首次在线时刻（快速登录无码路径判定用）
         private static long napQrBaseMtime = 0;                      // 进入 N_Qr 时的码 mtime 基线（区分历史旧码/本次新码）
         private static bool napQrNewSeen = false;                    // 本次启动新码出现过
@@ -71,8 +72,11 @@ namespace DDBOTManager
         // 用户主动放弃教程（左侧「退出教程」按钮）：清遮罩/拦截/轮询，标记已完成不再自动弹
         public static void ExitTutorial()
         {
+            TutorialGen++;   // R10 原生验收：显式退出作废在途检测（已开始的停止不可回滚，但不派发后续）
+            CloseGuideWindow();   // 2026-10-25 Codex R11：退出必须收尾非模态气泡（否则孤儿气泡滞留）
             bool wasActive = Active;
             step = Step.Done;
+            SaveStepFlag(Step.Done);   // R07：用户明确退出 → flag=0
             SyncExitButton(false);
             ddJobSeen = napJobSeen = false;
             ddWaitShown = napWaitShown = false;
@@ -144,14 +148,68 @@ namespace DDBOTManager
                 f.ShowDialog();
                 if (res == DialogResult.Yes) { AskHave(); return; }
                 if (res == DialogResult.Retry) { Guide.Show(); Finish(null); return; }
-                Finish(null);   // 否 = 不是新手，不再打扰
+                if (res == DialogResult.No)
+                {
+                    // 明确选"否"：不进教程，允许走手动配置提示（R01 唯一入口）
+                    Finish(null);
+                    PromptManualConfigIfNeeded();
+                    return;
+                }
+                // X / Esc / 其他：只结束询问，不触发手动配置提示（R01 明确要求）
+                G.Log("教程：首次询问被关闭，不进入教程也不弹配置提示");
+                Finish(null);
             }
         }
+
+        /// R01：仅在用户明确选择"否（不是新手）"后，才提示去手动配置。
+        /// 只检查组件路径（邮件通知是可选能力，不参与判断）；路径齐全就不再打扰。
+        private static void PromptManualConfigIfNeeded()
+        {
+            bool missingPath = string.IsNullOrEmpty(G.CfgGet("DDBotDir")) || string.IsNullOrEmpty(G.CfgGet("NapCatDir"));
+            if (!missingPath) return;
+            if (Dlg(
+                "检测到组件路径尚未配置。\r\n\r\n现在打开设置面板手动指定吗？\r\n（邮箱通知是可选项，可稍后再填）",
+                "手动配置", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                ConfigForm.ShowConfig();
+        }
+
+        /// 测试注入：-1 弹真实询问框；0 = 按"没有组件"走；1 = 按"已有组件"走（生产恒 -1）
+        /// 测试注入：true 时教程内所有弹窗直接返回默认值（不弹任何模态框）。
+        /// 生产恒 false——回归进程没有消息循环，一旦弹框就会整轮挂死（本轮多次超时的根因）。
+        internal static bool SuppressDialogs = false;
+        // R10 原生验收（20261024，Codex 审查）：后台路径检测的单飞/会话代次。
+        // TutorialGen 在 EnterStep/ExitTutorial 自增——在途检测完成回调据此作废（ABA 安全）；
+        // DetectBusy 单飞防重复点击排队并行停止；DetectCompletionForTest 仅回归宿主显式置真
+        // （真正无窗时才允许内联推进教程状态），生产恒 false——UI 宿主销毁绝不经 fallback 改状态。
+        internal static int TutorialGen = 0;
+        internal static int DetectBusy = 0;
+        internal static bool DetectCompletionForTest = false;
+
+        internal static DialogResult Dlg(string text, string cap, MessageBoxButtons b, MessageBoxIcon i)
+        {
+            return Dlg(text, cap, b, i, MessageBoxDefaultButton.Button1);
+        }
+
+        internal static DialogResult Dlg(string text, string cap, MessageBoxButtons b, MessageBoxIcon i, MessageBoxDefaultButton def)
+        {
+            if (SuppressDialogs)
+                return b == MessageBoxButtons.YesNo ? DialogResult.No : DialogResult.OK;
+            return MessageBox.Show(text, cap, b, i, def);
+        }
+
+        internal static int AutoAnswerAskHave = -1;
 
         static void AskHave()
         {
             step = Step.AskHave;
-            DialogResult dr = MessageBox.Show(
+            SaveStepFlag(Step.AskHave);   // R07：直接赋值路径也要落盘（否则中断第 1 步无法恢复）
+            if (AutoAnswerAskHave >= 0)
+            {
+                if (AutoAnswerAskHave == 1) EnterStep(Step.V_Detect);
+                else EnterStep(Step.N_Login);
+                return;
+            }
+            DialogResult dr = Dlg(
                 "请问你是否已经拥有 DDBOT 和 NapCat？",
                 "新手教程", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (dr == DialogResult.Yes) EnterStep(Step.V_Detect);
@@ -165,9 +223,97 @@ namespace DDBOTManager
             try { MainForm mf = G.UiForm as MainForm; if (mf != null && !mf.IsDisposed) mf.SetTutorialExitVisible(visible); } catch { }
         }
 
-        static void EnterStep(Step s)
+        /// R07：步骤 ↔ 稳定数字 flag（0=未运行）。刻意不用 enum 序号——
+        /// 枚举顺序一旦调整，旧版本存下的数字就会指向错误步骤。
+        internal static int FlagOf(Step s)
         {
+            switch (s)
+            {
+                case Step.AskHave: return 1;
+                case Step.N_Login: return 9;   // R07：Token 登录独立 flag，恢复时能回到有气泡的步骤
+                case Step.N_Check: return 2;
+                case Step.N_InstallDD: return 3;
+                case Step.N_InstallNap: return 4;
+                case Step.N_Qr: return 5;
+                case Step.Connect: return 6;
+                case Step.V_Detect: return 7;
+                case Step.Owner: return 8;
+                default: return 0;   // Idle / Done
+            }
+        }
+
+        internal static bool StepOfFlag(int f, out Step s)
+        {
+            s = Step.Idle;
+            switch (f)
+            {
+                case 1: s = Step.AskHave; return true;
+                case 2: s = Step.N_Check; return true;
+                case 3: s = Step.N_InstallDD; return true;
+                case 4: s = Step.N_InstallNap; return true;
+                case 5: s = Step.N_Qr; return true;
+                case 6: s = Step.Connect; return true;
+                case 7: s = Step.V_Detect; return true;
+                case 8: s = Step.Owner; return true;
+                case 9: s = Step.N_Login; return true;
+                default: return false;
+            }
+        }
+
+        /// 持久化当前进度；写失败要如实记日志（不能声称已保存）
+        private static void SaveStepFlag(Step s)
+        {
+            try
+            {
+                G.CfgSet("TutorialStep", FlagOf(s).ToString());
+                if (!Util.SaveCfg()) G.Log("教程进度保存失败：配置文件不可写（下次启动可能无法恢复进度）");
+            }
+            catch { }
+        }
+
+        /// 已保存的进度 flag（0=未运行）
+        /// 当前步骤（测试用）
+        internal static Step CurrentStep { get { return step; } }
+
+        internal static int SavedStepFlag()
+        {
+            int f;
+            return int.TryParse(G.CfgGet("TutorialStep") ?? "0", out f) ? f : 0;
+        }
+
+        /// R07：左侧「返回教程」——按保存的 flag 恢复步骤；0 给兜底提示，非法值安全回落。
+        internal static void ResumeTutorial()
+        {
+            int f = SavedStepFlag();
+            if (f == 0)
+            {
+                Dlg("当前没有已启动的教程。\r\n\r\n可点主页【新手教程】重新开始。",
+                    "返回教程", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Step s;
+            if (!StepOfFlag(f, out s))
+            {
+                G.Log("教程进度 flag 非法（" + f + "），回落到起始步骤");
+                Dlg("保存的教程进度无效（" + f + "），将从起始步骤重新开始。",
+                    "返回教程", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                s = Step.AskHave;
+            }
+            G.Log("恢复教程进度：flag=" + f + " → " + s);
+            if (s == Step.AskHave)
+            {
+                // R07：询问步没有气泡可施加，恢复时必须重新弹询问，否则用户看不到任何可操作指引
+                AskHave();
+                return;
+            }
+            EnterStep(s);
+        }
+
+        internal static void EnterStep(Step s)
+        {
+            TutorialGen++;   // R10 原生验收：会话代次——任何步骤进入/离开都作废在途检测完成回调（ABA 安全）
             step = s;
+            SaveStepFlag(s);          // R07：每步进入前持久化稳定数字 flag
             SyncExitButton(true);
             if (s == Step.N_InstallDD) { snapDDVer = G.CfgGet("DDBotVersion"); snapDDVar = G.CfgGet("DDBotInstalledExe"); }
             if (s == Step.N_InstallNap) { snapNapVer = G.CfgGet("NapCatVersion"); }   // NapCat 安装只写 NapCatVersion（无 InstalledExe 键）
@@ -429,6 +575,52 @@ namespace DDBOTManager
         }
 
         // 当前步骤对应的设置页标题（Beta 单窗导航用）
+        private static string lastWrongPageHint = null;
+        /// 错页提示实际弹出的次数（测试断言：每个错页都要看到一次提示）
+        internal static int WrongPageHintCount = 0;
+
+        /// R04：导航切换时告知教程。错页则收起气泡/高亮并提示回正确页（同提示不刷屏）；
+        /// 回到正确页自动重新施加本步气泡。
+        private static bool navGuard = false;   // P0：导航通知重入保护（必须有 finally 释放）
+
+        internal static void OnNavigate(string pageName)
+        {
+            if (!Active) return;
+            if (navGuard) return;   // 教程自己切页触发的 NavSelect 不再回调，切断递归
+            navGuard = true;
+            try { OnNavigateCore(pageName); }
+            finally { navGuard = false; }
+        }
+
+        private static void OnNavigateCore(string pageName)
+        {
+            string need;
+            try { need = PageOf(step); } catch { return; }
+            MainForm mf = G.UiForm as MainForm;
+            if (string.Equals(need, pageName, StringComparison.Ordinal))
+            {
+                lastWrongPageHint = null;
+                // 只重施气泡，不再导航（导航会再次触发 NavSelect→OnNavigate）
+                try { ApplyStepNoNav(); } catch { }
+                return;
+            }
+            try
+            {
+                ConfigForm f = ConfigForm.Instance;
+                if (f != null && !f.IsDisposed) f.HideOverlay();   // 错页：不留错位遮罩
+            }
+            catch { }
+            string msg = "请回到「" + need + "」页继续完成新手教程，或点击左侧【退出教程】结束引导";
+            // 去重键必须含页码：从错页 A 切到错页 B 时提示文字完全相同，
+            // 只按文字去重会让 B 页什么提示都没有（review-r4）。
+            string key = pageName + "|" + msg;
+            if (key == lastWrongPageHint) return;
+            lastWrongPageHint = key;
+            WrongPageHintCount++;
+            G.Log("教程（当前在「" + pageName + "」页）：" + msg);
+            try { if (mf != null && !mf.IsDisposed) mf.ShowToast(msg); } catch { }
+        }
+
         static string PageOf(Step st)
         {
             switch (st)
@@ -445,18 +637,26 @@ namespace DDBOTManager
             }
         }
 
-        static void ApplyStep()
+        static void ApplyStep() { ApplyStepCore(true); }
+
+        /// P0：只重施气泡/遮罩，不再触发导航（避免 NavSelect→OnNavigate→ApplyStep→NavSelect 无限递归）
+        static void ApplyStepNoNav() { ApplyStepCore(false); }
+
+        static void ApplyStepCore(bool navigate)
         {
             // 🔴🔴 Beta 嵌入模式（审计 B1，HIGH）：ConfigForm.Instance 恒非 null（嵌入永不关），
             // 主版本的 "Instance==null→ShowConfig" 判断永不触发 → 气泡挂进隐藏页 = 教程隐形卡死
             //（遮罩盖主页、点击全锁）。必须强制把主窗导航切到对应设置页。
             MainForm mf0 = G.UiForm as MainForm;
-            if (mf0 != null && step != Step.Idle)
+            if (navigate && mf0 != null && step != Step.Idle)
             {
                 try { mf0.OpenSettingsPage(PageOf(step)); } catch { }
             }
-            // 兜底（理论上 Beta 不会走到）：Instance 为空才 ShowConfig
-            if (ConfigForm.Instance == null || ConfigForm.Instance.IsDisposed)
+            // 兜底（理论上 Beta 不会走到）：Instance 为空才 ShowConfig。
+            // 🔴 R10 原生验收（20261024）：必须以存活主窗为前提——隔离/回归宿主（G.SuppressProcessLaunch
+            // 且无 G.UiForm）里 ShowConfig 会在后台线程真实弹出旧式设置窗（用户实测"调试 Beta 同步
+            // 打开多个旧版窗"即此），且拖住完成回调 >10s。生产 G.UiForm 恒存在，行为不变。
+            if ((ConfigForm.Instance == null || ConfigForm.Instance.IsDisposed) && G.UiForm != null)
             {
                 try { ConfigForm.ShowConfig(); } catch { }
             }
@@ -497,6 +697,7 @@ namespace DDBOTManager
                         }
                         catch { napQrBaseMtime = 0; }
                         napQrNewSeen = false; napQrNewSince = null; napRunSince = null;
+                        napMissingWarned = false;   // R03：每次重新进入本步允许再提示一次
                         GuideNapQr();
                         break;
                     case Step.Connect:
@@ -703,34 +904,23 @@ namespace DDBOTManager
                             bool hasQr = mt != 0;
                             if (hasQr) napQrSeen = true;
                             bool qrRefreshed = hasQr && mt != napQrBaseMtime;   // 本次启动新生成的码
-                            G.Log("NQRTICK napRun=" + napRun + " hasQr=" + hasQr + " qrRef=" + qrRefreshed + " base=" + napQrBaseMtime + " mt=" + mt);   // 临时诊断（测完删）
-                            // ① 码清理（出过码后消失）
-                            if (napQrSeen && !hasQr) { napQrSeen = false; G.Log("教程：NapCat 二维码已清理——QQ 登录成功"); QrLoginDone(); break; }
-                            // ② 运行中且无新码（快速登录/接管；GraceSec 可注入供回归）
-                            if (napRun && !qrRefreshed)
+                            // 🔴 R09 统一判据：唯一成功证据 = 真实登录成功（isLogin && coreReady）。
+                            //    码文件消失 / 进程存在 / 码不再刷新 都只是现象，不再单独推进教程
+                            //    （旧三路判据会把人推进到下一步但账号其实没登上）。
+                            if (NapCatApi.OnlineAny())
                             {
-                                if (napRunSince == null) napRunSince = DateTime.Now;
-                                if ((DateTime.Now - napRunSince.Value).TotalSeconds > NapQuickLoginGraceSec)
-                                {
-                                    napRunSince = null;
-                                    G.Log("教程：NapCat 已登录（快速登录/账号接管，无需扫码）——进入下一步");
-                                    QrLoginDone(); break;
-                                }
+                                G.Log("教程：机器人QQ已真实登录成功（" + (NapCatApi.Available ? "NapCat 直查 phase=" + NapCatApi.Phase : "DDBOT 日志 Bot online") + "）——进入下一步");
+                                QrLoginDone(); break;
                             }
-                            else napRunSince = null;
-                            // ③ 新码出现 → 提示扫码；75s 不再更新 → 判成功
-                            if (qrRefreshed)
+                            // 未登录：只用码状态给可见提示，不推进
+                            if (!napRun) StepTip("等待 NapCat 启动…（长时间无反应可到主页点【重启 NapCat】）");
+                            else if (qrRefreshed)
                             {
-                                if (!napQrNewSeen) { napQrNewSeen = true; G.Log("教程：检测到 QQ 登录二维码，请用手机 QQ 扫码（可勾选快速登录）"); }
-                                if (napQrNewSince == null) napQrNewSince = DateTime.Now;
-                                else if ((DateTime.Now - napQrNewSince.Value).TotalSeconds > 75)
-                                {
-                                    napQrNewSince = null;
-                                    G.Log("教程：QQ 登录二维码已稳定——视为已登录，进入下一步");
-                                    QrLoginDone(); break;
-                                }
+                                if (!napQrNewSeen) { napQrNewSeen = true; G.Log("教程：检测到登录二维码，请用手机QQ扫码登录机器人QQ"); }
+                                StepTip("请用手机QQ扫码登录机器人QQ（二维码已弹出；失效可点码窗【刷新二维码】）");
                             }
-                            else { napQrNewSeen = false; napQrNewSince = null; }
+                            else if (hasQr) StepTip("二维码已就绪，请扫码登录机器人QQ；已失效可点码窗【刷新二维码】");
+                            else StepTip("等待二维码生成…（曾勾选快速登录时会自动继续）");
                             break;
                         }
                     case Step.Owner:
@@ -836,34 +1026,50 @@ namespace DDBOTManager
             try
             {
                 MainForm mf = G.UiForm as MainForm;
-                if (mf != null && !mf.IsDisposed) { mf.QrPopSuppressed = true; mf.HideQrPopups(); }
+                // 2026-10-24 用户定版：三个二维码窗各自独立——真模态（询问/认主/修复确认）
+                // 期间只抑制"新弹"+**降置顶**（模态 ShowDialog 会禁用同线程窗，TopMost 码窗盖在
+                // 模态上=互锁；降置顶后窗保持打开、模态可点，退出模态还原置顶）——不关窗
+                if (mf != null && !mf.IsDisposed) { mf.QrPopSuppressed = true; mf.DemoteQrPopups(); }
             }
             catch { }
         }
 
-        /// 退出模态窗：解除抑制并允许码窗立刻重弹（否则要等组件下次重出码）
+        /// 退出模态窗：解除抑制、还原置顶并允许码窗立刻重弹（否则要等组件下次重出码）
         private static void ExitModal()
         {
             try
             {
                 MainForm mf = G.UiForm as MainForm;
-                if (mf != null && !mf.IsDisposed) { mf.QrPopSuppressed = false; mf.AllowQrRepopup(); }
+                if (mf != null && !mf.IsDisposed) { mf.QrPopSuppressed = false; mf.RestoreQrTopMost(); mf.AllowQrRepopup(); }
             }
             catch { }
         }
 
+        private static Form guideForm = null;
+
+        /// 2026-10-25 Codex R11：非模态气泡生命周期闭环——
+        /// ① 关闭并清空当前气泡（退出教程/重开/宿主销毁路径共用）；
+        /// ② 气泡自带看门狗 Timer：宿主（G.UiForm）销毁/教程失活时自关，杜绝孤儿气泡；
+        /// ③ 按钮回调校验创建时会话代次与步骤——旧气泡（ABA/重开后残留）不得推进新教程。
+        internal static void CloseGuideWindow()
+        {
+            Form g = guideForm;
+            guideForm = null;
+            guideOpen = false;
+            if (g != null && !g.IsDisposed) { try { g.Close(); } catch { } }
+        }
+
         internal static void ShowGuide(string title, string body)
         {
-            if (guideOpen) { G.Log("教程引导窗：已在显示中，跳过重复打开"); return; }
+            // 隔离/测试模式：ShowDialog 会独占消息循环，无 UI 线程的回归进程会整轮挂死。
+            if (SuppressDialogs) { G.Log("（隔离模式：跳过教程引导窗「" + title + "」）"); return; }
+            // 2026-10-24 用户定版：气泡改非模态——不再 ShowDialog 禁用同线程的二维码窗
+            //（实测死锁：连接步气泡(模态) + 微博码窗(TopMost) 互相锁死）；且新 tip 顶替旧气泡，
+            // 旧实现 guideOpen 跳过会让过期气泡一直挂着等"我知道了"。
+            if (guideForm != null && !guideForm.IsDisposed) { try { guideForm.Close(); } catch { } }
+            guideForm = null;
             guideOpen = true;
-            EnterModal();
-            try { ShowGuideCore(title, body); }
-            finally
-            {
-                // 兜底：建窗到 ShowDialog 之间若抛异常，标志不复位会让引导窗永久不再弹
-                guideOpen = false;
-                ExitModal();
-            }
+            ShowGuideCore(title, body);
         }
 
         private static void ShowGuideCore(string title, string body)
@@ -893,7 +1099,49 @@ namespace DDBOTManager
             ok.Click += delegate { f.Close(); GuideDismissed(); };   // 🔴 关闭后即时检测：可推进自动走，不可走明确提示
             next.Click += delegate { f.Close(); StepSkip(1); };   // 跳过当前步骤（测试）
             f.Controls.Add(prev); f.Controls.Add(ok); f.Controls.Add(next);
-            f.ShowDialog();
+            // 非模态：气泡与二维码窗并存（用户可一边看指引一边扫码）；关闭时复位 guideOpen
+            int genAt = TutorialGen;
+            Step stepAt = step;
+            prev.Click += delegate
+            {
+                bool stale = TutorialGen != genAt || step != stepAt;
+                f.Close();
+                if (!stale) StepSkip(-1);   // 旧气泡（ABA/重开后）不推进新教程
+            };
+            ok.Click += delegate
+            {
+                bool stale = TutorialGen != genAt || step != stepAt;
+                f.Close();
+                if (!stale) GuideDismissed();   // 🔴 关闭后即时检测：可推进自动走，不可走明确提示
+            };
+            next.Click += delegate
+            {
+                bool stale = TutorialGen != genAt || step != stepAt;
+                f.Close();
+                if (!stale) StepSkip(1);   // 跳过当前步骤（测试）
+            };
+            // 看门狗：宿主销毁/教程失活时自关（孤儿气泡杜绝——Codex R11 生命周期 2FAIL）
+            bool exitingGuide = false;
+            System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer();
+            watchdog.Interval = 500;
+            watchdog.Start();
+            watchdog.Tick += delegate
+            {
+                try
+                {
+                    MainForm mf = G.UiForm as MainForm;
+                    if (!Active || guideForm != f || mf == null || mf.IsDisposed) { watchdog.Stop(); watchdog.Dispose(); if (!exitingGuide) { exitingGuide = true; f.Close(); } }
+                }
+                catch { }
+            };
+            f.FormClosed += delegate
+            {
+                guideOpen = false;
+                if (guideForm == f) guideForm = null;
+                try { watchdog.Stop(); watchdog.Dispose(); } catch { }
+            };
+            guideForm = f;
+            f.Show();
         }
 
         // ================= 指引框「知道了」后的即时检测（用户需求） =================
@@ -905,13 +1153,16 @@ namespace DDBOTManager
             switch (step)
             {
                 case Step.N_Qr:
-                    // NapCat 运行中且无新码 → 已登录（快速登录）→ 直接收尾拉起 DDBOT
-                    if (NapRunningProbe() && !File.Exists(Path.Combine(G.CfgGet("NapCatDir") ?? "", "cache", "qrcode.png")))
+                    // 2026-10-25 Codex R13：无二维码≠已登录——唯一推进证据=当前目标会话真实
+                    // ONLINE（NapCat 直查 isLogin&&coreReady 或 DDBOT 日志 Bot online，与轮询
+                    // 判据同源）。旧启发式"进程在跑+cache 无 PNG"会把"还没出码/码路径另设/
+                    // 缓存清理/明确 OFFLINE"全误判成已登录（独立复现 1FAIL）。
+                    if (NapCatApi.OnlineAny())
                     {
-                        G.Log("教程：检测到 NapCat 已登录——继续下一步");
+                        G.Log("教程：机器人QQ已真实登录成功（" + (NapCatApi.Available ? "NapCat 直查 phase=" + NapCatApi.Phase : "DDBOT 日志 Bot online") + "）——继续下一步");
                         QrLoginDone();
                     }
-                    else G.Log("教程：请按指引完成 QQ 扫码登录（二维码会自动弹出；出现连接失败提示属正常）");
+                    else G.Log("教程：NapCat 进程在运行但尚未确认登录（等待扫码/已扫码待确认）——完成扫码后自动继续");
                     break;
                 case Step.Connect:
                     // 连接配置已写入（本步按钮点过）→ 自动再触发一次连接（幂等）以拉起 DDBOT
@@ -958,9 +1209,32 @@ namespace DDBOTManager
             MainForm mf = G.UiForm as MainForm;
             if (!napRun && mf != null && !mf.IsDisposed)
             {
-                G.Log("教程：正在为你启动 NapCat…（启动后会自动弹出二维码）");
-                try { mf.RestartNapCatSafe(); }
-                catch (Exception ex) { G.Log("教程：自动启动 NapCat 失败（" + Util.L10N(ex.Message) + "）——请到主页点【重启 NapCat】手动启动"); }
+                // R03：先确认安装目录/启动文件存在。缺失时空启动只会反复失败并弹连接错误，
+                // 必须留在本步、只提示一次，等用户装好（回到第 4 步）再继续。
+                string napDir = G.CfgGet("NapCatDir");
+                bool hasLauncher = false;
+                try
+                {
+                    hasLauncher = (!string.IsNullOrEmpty(napDir) && File.Exists(Path.Combine(napDir, "NapCatWinBootMain.exe")))
+                        || Util.GetNapCatLauncherCmds().Count > 0;
+                }
+                catch { hasLauncher = false; }
+                if (!hasLauncher)
+                {
+                    if (!napMissingWarned)
+                    {
+                        napMissingWarned = true;
+                        G.Log("当前找不到napcat，请安装napcat或者根据新手教程引导安装");
+                        Dlg("当前找不到 NapCat。\r\n\r\n请先安装 NapCat（回到第 4 步），或按新手教程引导安装；装好后再点【下一步】。",
+                            "未找到 NapCat", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                }
+                else
+                {
+                    G.Log("教程：正在为你启动 NapCat…（启动后会自动弹出二维码）");
+                    try { mf.RestartNapCatSafe(); }
+                    catch (Exception ex) { G.Log("教程：自动启动 NapCat 失败（" + Util.L10N(ex.Message) + "）——请到主页点【重启 NapCat】手动启动"); }
+                }
             }
             else G.Log("教程：NapCat 已在运行，等待扫码/登录（二维码会自动弹出）…");
             if (!napQrGuideShown)
@@ -969,9 +1243,9 @@ namespace DDBOTManager
                 // 🔴 小窗带 ◀▶ 跳步（测试便利）：知道了=关闭等自动检测；下一步=跳过 QQ 扫码检测
                 ShowGuide(
                     "新手教程",
-                    "第 5 步：启动 NapCat 并扫码登录 QQ\r\n\r\n" +
+                    "第 5 步：扫码登录机器人QQ\r\n\r\n" +
                     "教程已自动为你启动 NapCat（若没启动，到主页点【重启 NapCat】即可）。\r\n" +
-                    "NapCat 启动后会自动弹出登录二维码，用手机 QQ 扫码登录。\r\n" +
+                    "NapCat 启动后会自动弹出登录二维码，用手机QQ扫码登录机器人QQ。\r\n" +
                     "小提示：扫码时在手机上勾选「快速登录」，以后就不用每次扫码了。\r\n" +
                     "NapCat 窗口出现【连接失败/拒绝】提示属正常——DDBOT 尚未启动，教程检测到登录成功后会立即启动它。\r\n\r\n" +
                     "教程会自动检测扫码结果——成功后自动进入下一步（连接配置并打开 DDBOT）。");
@@ -1024,16 +1298,70 @@ namespace DDBOTManager
                     return;
                 }
                 // 成功：按用户定版关闭 DDBOT 与 NapCat 的程序（随后由教程引导重连、重启接管）
-                Util.KillProcessesByName(G.DDBotExeName);
-                Util.KillDDBotNames(dd);
-                foreach (System.Diagnostics.Process p in System.Diagnostics.Process.GetProcessesByName("NapCatWinBootMain"))
-                { try { p.Kill(); } catch { } }
-                foreach (System.Diagnostics.Process c in Util.GetNapCatLauncherCmds())
-                { try { c.Kill(); } catch { } }
-                G.Log("教程：路径检测成功，已关闭旧程序，进入连接配置");
-                EnterStep(Step.Connect);
+                // R9：只关闭**配置安装目录下确知归属**的实例（目录/exe/命令行/进程身份四重核验，
+                // 正常关闭优先、超时且仍属同一实例才强杀）。另一套安装、个人QQ、无法确认归属的
+                // 进程一律不碰——旧实现全局按名 Kill DDBOT + 杀所有 NapCatWinBootMain + 杀所有
+                // 启动窗，两套安装并存时必误杀（R9 发布阻断，AUTO-R9E-001 复现）。
+                // R10 原生验收（20261024）：停止移入后台——同步执行在慢关窗实例上阻塞 UI
+                // ≥3 秒/实例（AUTO-R9S-013 实测 3591ms）。单飞 + 会话代次（Codex 审查）：
+                // 重复点击不排队第二组停止；进入/离开步骤、显式退出（ExitTutorial/EnterStep 各自
+                // 自增 TutorialGen）作废在途检测——已开始的停止不可回滚，但不再派发后续组件停止，
+                // 完成回调过期不推进/不重开/不写 flag。UI 宿主销毁绝不经 fallback 改真实教程状态
+                // （真正无窗回归走显式 DetectCompletionForTest 隔离路径，生产恒 false）。
+                if (System.Threading.Interlocked.CompareExchange(ref DetectBusy, 1, 0) != 0)
+                {
+                    G.Log("教程：正在执行路径检测（含后台停止旧实例），请稍候");
+                    // 重新遮罩是 UI 动作：无存活 UI 宿主（回归）时跳过——ApplyStepCore 的兜底会
+                    // ShowConfig 构造整套配置窗（实测阻塞 ~24s/挂死），生产恒有主窗不受影响
+                    if (G.UiForm != null) ApplyStep();
+                    return;
+                }
+                int detectGen = TutorialGen;
+                G.Log("教程：路径检测成功，正在后台关闭本目录旧程序（归属确认停止）...");
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        if (TutorialGen != detectGen) { G.Log("教程：检测会话已作废，不再派发组件停止"); return; }
+                        Util.StopReport r1 = Util.StopOwnedDDBot(dd);
+                        if (TutorialGen != detectGen)
+                        { G.Log("教程：检测会话已作废，不再派发后续组件停止（已开始的停止不可回滚）"); return; }
+                        Util.StopReport r2 = Util.StopOwnedNapCat(nap);
+                        if (TutorialGen != detectGen) { G.Log("教程：检测会话已作废，放弃完成回调"); return; }
+                        int stopped = r1.Stopped + r2.Stopped, skipped = r1.Skipped + r2.Skipped;
+                        G.Log("教程：已关闭旧程序（归属确认停止 " + stopped +
+                               " 个，跳过 " + skipped + " 个无法确认归属的进程），进入连接配置");
+                        AdvanceDetectCompleted(detectGen);
+                    }
+                    finally { System.Threading.Interlocked.Exchange(ref DetectBusy, 0); }
+                });
             }
             catch { }
+        }
+
+        /// 路径检测完成回调（后台线程）：仅当仍是同次会话（代次一致且仍在 V_Detect）才推进
+        /// Connect。有存活 UI 宿主 → BeginInvoke 回 UI 线程（派发前再校验一次）；宿主已销毁或
+        /// BeginInvoke 失败一律放弃（不复活教程）；显式隔离路径仅服务真正无窗的回归。
+        private static void AdvanceDetectCompleted(int detectGen)
+        {
+            if (TutorialGen != detectGen || step != Step.V_Detect)
+            { G.Log("教程：检测完成回调已过期（会话代次不符），不推进"); return; }
+            MainForm mf = G.UiForm as MainForm;
+            if (mf != null && !mf.IsDisposed)
+            {
+                try
+                {
+                    mf.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (TutorialGen != detectGen || step != Step.V_Detect) return;   // 派发期间再校验
+                        EnterStep(Step.Connect);
+                    });
+                }
+                catch { G.Log("教程：UI 宿主正在关闭，放弃本次检测完成回调（不推进）"); }
+                return;
+            }
+            if (DetectCompletionForTest) { EnterStep(Step.Connect); return; }   // 显式隔离路径（仅无窗回归）
+            G.Log("教程：UI 宿主已关闭，放弃本次检测完成回调（不推进）");
         }
 
         // ================= 认主弹窗（B 站码消失=扫码成功）=================
@@ -1083,11 +1411,80 @@ namespace DDBOTManager
                 G.Log("教程：认主尚未确认；准备好后点主页【新手教程】继续认主");
                 return;
             }
-            // 完成教程：展示 B 站用法
+            // 完成教程：展示 B 站用法（R12：两个自动拉起开关放在这个最终指令窗，而不是认主窗）
             SubsPage.ShowCmd("B 站订阅用法",
                 new string[] { "/bili b站主页链接或UID", "/bili all on|off", "/bili list", "/bili unfollow", "/bili watch" },
-                "订阅后 DDBOT 会用配置的 B 站账号自动关注该 UP 主（等同于账号凭证，务必用小号）。\r\n其他平台订阅的用法见 设置→机器人订阅→平台订阅。");
+                "订阅后 DDBOT 会用配置的 B 站账号自动关注该 UP 主（等同于账号凭证，务必用小号）。\r\n其他平台订阅的用法见 设置→机器人订阅→平台订阅。",
+                delegate(Form d) { AttachAutoPullSwitches(d); });
             Finish("教程完成！DDBOT 已就绪。");
+        }
+
+        // R12：切换一个自动拉起开关。返回 true 表示已成功落盘；
+        // 失败时回滚内存值并返回 false（调用方负责提示），保证显示与实际一致。
+        internal static bool ToggleAutoPull(string key, out string newValue)
+        {
+            newValue = G.CfgGet(key);
+            if (key != "NapCatAutoRestart" && key != "DDBotAutoPull") return false;
+            string old = G.CfgGet(key);
+            string nv = old == "1" ? "0" : "1";
+            G.CfgSet(key, nv);
+            if (!Util.SaveCfg())
+            {
+                G.CfgSet(key, old ?? "0");   // 回滚，避免显示与实际不一致
+                newValue = old ?? "0";
+                G.Log(AutoPullLabel(key) + "保存失败，已回滚为原值（请检查配置文件是否可写）");
+                return false;
+            }
+            newValue = nv;
+            G.Log(AutoPullLabel(key) + "已设为" + (nv == "1" ? "开" : "关"));
+            return true;
+        }
+
+        internal static string AutoPullLabel(string key)
+        {
+            return key == "NapCatAutoRestart" ? "NapCat自动拉起" : "DDBOT自动拉起";
+        }
+
+        internal static string AutoPullStateText(string key)
+        {
+            return AutoPullLabel(key) + "：" + (G.CfgGet(key) == "1" ? "开" : "关");
+        }
+
+        /// R12：把两个自动拉起开关挂到最终指令窗底部。新装默认两个关，
+        /// 老用户 ini 里的显式值原样显示，不做任何自动置位。
+        internal static void AttachAutoPullSwitches(Form d)
+        {
+            if (d == null) return;
+            d.ClientSize = new Size(d.ClientSize.Width, d.ClientSize.Height + 42);
+            Button nap = new Button();
+            nap.Name = "NapCatAutoSwitch";
+            nap.Size = new Size(236, 28); nap.Location = new Point(12, d.ClientSize.Height - 36);
+            Button dd = new Button();
+            dd.Name = "DDBotAutoSwitch";
+            dd.Size = new Size(236, 28); dd.Location = new Point(260, d.ClientSize.Height - 36);
+            Action sync = delegate
+            {
+                nap.Text = AutoPullStateText("NapCatAutoRestart");
+                dd.Text = AutoPullStateText("DDBotAutoPull");
+            };
+            nap.Click += delegate
+            {
+                string nv;
+                if (!ToggleAutoPull("NapCatAutoRestart", out nv))
+                    Dlg("NapCat自动拉起保存失败：配置文件不可写。\r\n已恢复原值，请检查文件权限后重试。",
+                        "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                sync();
+            };
+            dd.Click += delegate
+            {
+                string nv;
+                if (!ToggleAutoPull("DDBotAutoPull", out nv))
+                    Dlg("DDBOT自动拉起保存失败：配置文件不可写。\r\n已恢复原值，请检查文件权限后重试。",
+                        "保存失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                sync();
+            };
+            sync();
+            d.Controls.Add(nap); d.Controls.Add(dd);
         }
 
         // B 站扫码是否已启用（用户在订阅页点过【配置】→ ShowBili 写入 bilibili.qrlogin=true）
@@ -1133,6 +1530,7 @@ namespace DDBOTManager
         static void Finish(string msg)
         {
             step = Step.Done;
+            SaveStepFlag(Step.Done);   // R07：正常完成 → flag=0
             SyncExitButton(false);
             try
             {
@@ -1145,7 +1543,7 @@ namespace DDBOTManager
             chkWaitSince = null;
             G.CfgSet("Onboarded", "1");
             Util.SaveCfg();
-            if (!string.IsNullOrEmpty(msg)) MessageBox.Show(msg, "新手教程", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (!string.IsNullOrEmpty(msg)) Dlg(msg, "新手教程", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 }

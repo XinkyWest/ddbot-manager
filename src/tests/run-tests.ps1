@@ -37,8 +37,29 @@ $metadata = [PSCustomObject]@{
 [IO.File]::WriteAllText((Join-Path $output 'manifest.json'), ($metadata | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
 if ($buildExit -ne 0) { exit $buildExit }
 $resultPath = Join-Path $output 'results.json'
-$runOutput = @(& $exe (Join-Path $output 'sandbox') $resultPath 2>&1)
-$testExit = $LASTEXITCODE
+# 有界执行：任何用例弹出模态框/死循环都不能让回归无限等待。
+# 超时只结束本次由本脚本启动的子进程（按句柄，不按进程名），并如实记为失败。
+$timeoutSec = 120
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $exe
+$psi.Arguments = ('"' + (Join-Path $output 'sandbox') + '" "' + $resultPath + '"')
+$psi.UseShellExecute = $false
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
+$psi.CreateNoWindow = $true
+$proc = [System.Diagnostics.Process]::Start($psi)
+$stdout = $proc.StandardOutput.ReadToEndAsync()
+$stderr = $proc.StandardError.ReadToEndAsync()
+if (-not $proc.WaitForExit($timeoutSec * 1000)) {
+    try { $proc.Kill() } catch { }
+    $proc.WaitForExit(10000) | Out-Null
+    $runOutput = @(($stdout.Result + $stderr.Result) -split [Environment]::NewLine) + @('TIMEOUT: 用例超过 ' + $timeoutSec + ' 秒未结束（疑似模态框阻塞），已结束本次测试进程')
+    $testExit = 124
+} else {
+    $proc.WaitForExit()
+    $runOutput = @(($stdout.Result + $stderr.Result) -split [Environment]::NewLine)
+    $testExit = $proc.ExitCode
+}
 [IO.File]::WriteAllLines((Join-Path $output 'execution.txt'), [string[]]$runOutput, [Text.UTF8Encoding]::new($false))
 $runOutput | ForEach-Object { Write-Output $_ }
 exit $testExit

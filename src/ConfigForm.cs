@@ -533,6 +533,7 @@ namespace DDBOTManager
             lastBubbleTip = tip;
             LayoutBubble();
             overlayTip.Visible = true;
+            bubbleShown = true;
             overlayTip.BringToFront();
             // 🔴 分层遮罩立即同步 + 延迟一拍再同步（用户实测"首次进教程点检查更新无效、退出再进
             // 就正常"= 遮罩洞的时序问题）：首次 ShowOverlay 时页面可能刚切换、布局未落定，
@@ -541,8 +542,15 @@ namespace DDBOTManager
             try { BeginInvoke(new Action(delegate { LayoutBubble(); Onboarding.UpdateShroud(); })); } catch { }
         }
 
+        /// 气泡是否处于"已要求显示"状态。不能用 overlayTip.Visible 判断：
+        /// WinForms 里父窗体未 Show 时子控件的 Visible 恒为 false（回归不显示窗口）。
+        internal bool BubbleShowing { get { return bubbleShown && overlayTip != null && !overlayTip.IsDisposed; } }
+        /// 当前气泡文案（测试断言指向是否正确；不能叫 BubbleTip，会遮蔽同名控件类）
+        internal string BubbleTipText { get { return lastBubbleTip; } }
+
         internal void HideOverlay()
         {
+            bubbleShown = false;
             overlayHoles = null;
             if (overlayTip != null) overlayTip.Visible = false;
             Onboarding.UpdateShroud();   // 立即收起遮罩（不再误盖页面）
@@ -562,6 +570,7 @@ namespace DDBOTManager
         // 气泡定位：默认优先目标上方（尾巴朝下指向目标）；bubbleBelow=true 强制放所有洞之下
         // （尾巴朝上指 anchor）。横向对准 anchor 中心并夹在窗内。窗口 Resize 时延迟重算。
         private bool bubbleBelow = false;
+        private bool bubbleShown = false;   // 气泡是否已要求显示（与窗口可见性解耦，便于回归断言）
 
         private void LayoutBubble()
         {
@@ -1428,11 +1437,20 @@ namespace DDBOTManager
             return result;
         }
 
-        public static void SetTokenAndSave(string token)
+        /// 写入 GitHub Token 并落盘。返回 false 表示落盘失败（内存已回滚）。
+        /// 调用方必须消费返回值——旧实现返回 void，落盘失败也照样记录"已保存"。
+        public static bool SetTokenAndSave(string token)
         {
+            string old = G.CfgGet("GithubToken");
             G.CfgSet("GithubToken", token);
-            Util.SaveCfg();
+            if (!Util.SaveCfg())
+            {
+                G.CfgSet("GithubToken", old ?? "");   // 回滚，避免内存与磁盘不一致
+                G.Log("GitHub Token 保存失败，已恢复原值（请检查配置文件是否可写）");
+                return false;
+            }
             if (Instance != null && !Instance.IsDisposed) Instance.fields["GithubToken"].Text = token;
+            return true;
         }
 
         // ================= 清除下载缓存 =================

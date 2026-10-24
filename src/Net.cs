@@ -329,8 +329,10 @@ namespace DDBOTManager
                 }
                 G.Log("Token 重试验证仍为 401，确认已失效（" + (tok.Length > 12 ? tok.Substring(0, 12) + "…" : tok) + "）");
             }
-            ConfigForm.SetTokenAndSave("");
-            G.Log("失效 Token 已自动清除（ini + 输入框）——请点『登录获取』重新授权");
+            if (ConfigForm.SetTokenAndSave(""))
+                G.Log("失效 Token 已自动清除（ini + 输入框）——请点『登录获取』重新授权");
+            else
+                G.Log("失效 Token 清除失败（配置文件不可写或被占用），请手动清空后重新授权");
             G.Ui(delegate
             {
                 string cid = Util.GetGithubClientId();
@@ -754,16 +756,29 @@ namespace DDBOTManager
         // ================= GitHub Device Flow（后台轮询，UI 不卡） =================
         public static void StartDeviceFlow(string clientId)
         {
+            int gen;
             lock (G.ResLock)
             {
                 if (G.DevFlowBusy) return;
                 G.DevFlowBusy = true;
                 G.DevFlowCancel = false;
+                G.DevFlowGen++;   // R14：新会话代次（取消/关闭/迟到结果据此作废）
+                gen = G.DevFlowGen;
+                MainForm.ResetDeviceFlowSession();   // R02：新一轮授权，清掉上一轮结束标记
             }
             G.Log("GitHub 登录：正在请求设备码...");
             Task.Run(delegate
             {
-                Action<DevFlowResult> set = delegate(DevFlowResult r) { lock (G.ResLock) { G.PendingDevFlow = r; } };
+                // R14：结果发布前核对会话代次——取消/新会话后旧 done/code/error 一律丢弃
+                Action<DevFlowResult> set = delegate(DevFlowResult r)
+                {
+                    r.Gen = gen;
+                    lock (G.ResLock)
+                    {
+                        if (G.DevFlowGen != gen) return;   // 本会话已作废（用户取消/新会话/窗已关）
+                        G.PendingDevFlow = r;
+                    }
+                };
                 try
                 {
                     string body = "client_id=" + Uri.EscapeDataString(clientId) + "&scope=repo";

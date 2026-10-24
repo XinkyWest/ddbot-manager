@@ -661,11 +661,27 @@ namespace DDBOTManagerTests
 
         private static void DeviceTerminalState()
         {
+            // R14/R15 生命周期重写：正常有效终态（无取消、当前代次）才清 Busy；
+            // 消费过期结果不得抹掉取消证据（R14 迟到识别依据）；结果只能消费一次。
             foreach (string stage in new[] { "done", "badclient", "error" })
             {
-                G.DevFlowBusy = true; G.DevFlowCancel = true; G.PendingDevFlow = new DevFlowResult { Stage = stage };
+                lock (G.ResLock)
+                {
+                    G.DevFlowBusy = true; G.DevFlowCancel = false; G.DevFlowGen++;
+                    G.PendingDevFlow = new DevFlowResult { Stage = stage, Gen = G.DevFlowGen };
+                }
                 Assert(G.TakeDeviceFlowResult() != null, "终态未消费");
-                Assert(!G.DevFlowBusy && !G.DevFlowCancel && G.TakeDeviceFlowResult() == null, "终态标志未清理或重复消费");
+                Assert(!G.DevFlowBusy, "正常有效终态应清 Busy（" + stage + "）");
+                Assert(G.TakeDeviceFlowResult() == null, "结果只能消费一次（" + stage + "）");
+                lock (G.ResLock)
+                {
+                    G.DevFlowBusy = true; G.DevFlowCancel = false; G.DevFlowGen++;
+                    G.PendingDevFlow = new DevFlowResult { Stage = stage, Gen = G.DevFlowGen - 1 };
+                }
+                Assert(G.TakeDeviceFlowResult() != null, "过期结果也应被取走（不留在队列）");
+                // R16：新会话 Busy=true 前置——旧终态消费后新会话 Busy 必须保持 true
+                Assert(G.DevFlowBusy, "旧代次终态不得清掉新会话 Busy（R16 " + stage + "）");
+                Assert(!G.DevFlowCancel, "消费过期结果不得碰取消标志（R16 " + stage + "）");
             }
         }
 
@@ -1057,9 +1073,12 @@ namespace DDBOTManagerTests
             // EnterStep 之外手动拍基线（case 进入才拍——这里直接置 Idle 后用 EnterStep？EnterStep 会 ApplyStep→ShowGuide 弹框；
             // 预置 napQrGuideShown 防弹）
             onb.GetField("napQrGuideShown", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
-            tick.Invoke(null, new object[] { null, null });   // 第 1 轮：置 napRunSince（GraceSec=0 时差值 0 不满足 >0）
-            tick.Invoke(null, new object[] { null, null });   // 第 2 轮：差值 >0 → 推进 Connect
+            // R09 新判据只认真实登录：注入 OnlineOverride 模拟"已登录"（生产恒为 null）
+            var oldOnline = NapCatApi.OnlineOverride;
+            NapCatApi.OnlineOverride = (Func<bool>)(() => true);
+            tick.Invoke(null, new object[] { null, null });
             Assert(stepF.GetValue(null).ToString() == "Connect", "快速登录（无码+运行中）应推进到 Connect");
+            NapCatApi.OnlineOverride = oldOnline;
             // ③ 新码出现：写码文件（mtime≠基线0）→ 新码识别（napQrNewSeen）
             stepF.SetValue(null, Enum.Parse(stepT, "N_Qr"));
             baseF.SetValue(null, 0L);
@@ -1095,8 +1114,11 @@ namespace DDBOTManagerTests
             if (File.Exists(qrP)) File.Delete(qrP);
             stepF.SetValue(null, Enum.Parse(stepT, "N_Qr"));
             MethodInfo tick = onb.GetMethod("PollTick", BindingFlags.NonPublic | BindingFlags.Static, null, new Type[] { typeof(object), typeof(EventArgs) }, null);
+            // R09 新判据只认真实登录：注入在线状态
+            var oldOnline2 = NapCatApi.OnlineOverride;
+            NapCatApi.OnlineOverride = (Func<bool>)(() => true);
             tick.Invoke(null, new object[] { null, null });
-            tick.Invoke(null, new object[] { null, null });
+            NapCatApi.OnlineOverride = oldOnline2;
             Assert(stepF.GetValue(null).ToString() == "Connect", "快速登录成功应推进到 Connect（QrLoginDone）");
             // 恢复注入（后序用例不受影响）
             onb.GetField("NapQuickLoginGraceSec", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, 10);

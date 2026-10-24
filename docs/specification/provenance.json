@@ -1,0 +1,11 @@
+{
+  "scope": "Previously reviewed complete requirements; separate from immutable candidate snapshot documents",
+  "origin": "documentation commit7be58a5 plus Codex review notices",
+  "sha256": {
+    "ddbot-manager-beta-requirements-20261024.md": "1b9aeef29ce6410b7bc95beb70f02a45964522e5dd457b416950afe9dd2f823d",
+    "ddbot-manager-beta-requirements-20261024.html": "3786e031317a29f1b226a0bdc96a69f67bcf4283104f8708b69b9637eecd3604",
+    "ddbot-manager-beta-controls-20261024.json": "8d2fbb1849d19b1e0aafe6f26e1941171504b10edb51f3ad670da05ea7ade217",
+    "ddbot-manager-beta-requirements-20261024-selfcheck.py": "c65779f6a8c74d0327ba60628dd05a8593f7ac68f1b73ac9b89cfe5af0e38b25",
+    "ddbot-manager-beta-requirements-20261024-selfcheck.md": "72a5bad92597e6377d825d2aad47319db0e7fd5e0fd4c4f48d100636fe896165"
+  }
+}

@@ -53,6 +53,8 @@ namespace DDBOTManager
         public static bool MigrationInProgress = false;
         public static bool DevFlowBusy = false;
         public static volatile bool DevFlowCancel = false;
+        /// R14：Device Flow 会话代次——开窗取消/关闭/新会话自增，迟到 done/code/error 据此作废
+        public static int DevFlowGen = 0;
         public static volatile bool DlCancel = false;
         public static int DlActive = 0;
 
@@ -338,10 +340,12 @@ namespace DDBOTManager
             {
                 DevFlowResult result = PendingDevFlow;
                 PendingDevFlow = null;
-                if (result != null && result.Stage != "code")
+                // R16（Codex 独立 3FAIL）：只有**当前会话**的终态才清 Busy——旧代次终态
+                //（旧会话取消前已排入 Pending、新会话 Start 未清队列）不得把新会话 Busy 清掉。
+                // 旧消息照常排空（单次消费），但零修改当前 Busy/Cancel/Gen。
+                if (result != null && result.Stage != "code" && result.Gen == DevFlowGen && !DevFlowCancel)
                 {
                     DevFlowBusy = false;
-                    DevFlowCancel = false;
                 }
                 return result;
             }
@@ -420,7 +424,7 @@ namespace DDBOTManager
     }
 
     public class NapProbeResult { public string Tag; public string MinQQ = ""; public string RecVer = ""; public string RecUrl = ""; }
-    public class DevFlowResult { public string Stage; public string Msg = ""; public string UserCode = ""; public string VerifyUri = ""; public string Token = ""; }
+    public class DevFlowResult { public string Stage; public string Msg = ""; public string UserCode = ""; public string VerifyUri = ""; public string Token = ""; public int Gen = 0; }
 
     public class QQChannel { public string Src; public string Url; }
 
@@ -448,7 +452,7 @@ namespace DDBOTManager
         public static readonly string[][] Items = new string[][] {
             new string[]{"DDBotDir", ""}, new string[]{"NapCatDir", ""}, new string[]{"DDScrDir", ""},
             new string[]{"NapCatQQ", ""},
-            new string[]{"NapCatAutoRestart", "0"}, new string[]{"DDBotAutoPull", "1"}, new string[]{"DDScrAutoPull", "0"},
+            new string[]{"NapCatAutoRestart", "0"}, new string[]{"DDBotAutoPull", "0"}, new string[]{"DDScrAutoPull", "0"},
             new string[]{"NapCatMaxRecover", "5"},
             new string[]{"DDBotWsAddr", "127.0.0.1:15630"}, new string[]{"DDBotWsToken", ""},
             new string[]{"NapCatWsUrl", "ws://127.0.0.1:15630"},
@@ -588,6 +592,10 @@ namespace DDBOTManager
                 }
                 if (raw.Contains("B站扫码登陆成功")) LastBiliScanOkAt = DateTime.Now;
                 if (raw.Contains("微博扫码登陆成功") || raw.Contains("微博扫码登录成功")) LastWeiboScanOkAt = DateTime.Now;
+                // 2026-10-24 用户实测：微博扫码后码窗不关——DDBOT 微博扫码模块（lsp/weibo/qrlogin.go）
+                // 从不打"微博扫码登陆成功"，实际成功链日志是"提取到票据 ALT"/"SUB 已获取"/
+                // "已写入配置 weibo.sub 并保存到 application.yaml"（写完 sub 的那条与关窗条件②对齐）
+                if (raw.Contains("已写入配置 weibo.sub")) LastWeiboScanOkAt = DateTime.Now;
                 // 通用收集：任何"扫码登录成功"类日志都进缓冲，供注册表按平台关键字查询
                 if (raw.Contains("扫码登陆成功") || raw.Contains("扫码登录成功"))
                 {
@@ -734,8 +742,16 @@ namespace DDBOTManager
         public static bool Available { get { return state != ST_UNKNOWN; } }
 
         /// 综合判定"机器人是否在线"：NapCat 直查优先；WebUI 不可用才回落 DDBOT 日志。
+        /// 测试注入点：非 null 时直接作为"是否在线"结果（生产恒为 null）
+        internal static Func<bool> OnlineOverride = null;
+        /// 测试注入点：非 null 时直接作为取号结果（生产恒为 null）
+        internal static Func<string> QqNumberOverride = null;
+        /// 测试注入点：非 null 时直接作为"是否已扫码"结果（生产恒为 null）
+        internal static Func<bool> ScannedOverride = null;
+
         public static bool OnlineAny()
         {
+            if (OnlineOverride != null) return OnlineOverride();
             if (Available) return IsOnline;
             string u;
             return DdbotLog.BotOnlineNow(out u);
@@ -745,9 +761,130 @@ namespace DDBOTManager
         /// 比等 "Bot online" 日志更早，用于扫码成功立即关窗。
         public static bool ScannedAny()
         {
+            if (ScannedOverride != null) return ScannedOverride();
             if (Available) return IsScanned;
             string u;
             return DdbotLog.BotOnlineNow(out u);
+        }
+
+        /// R08：服务端正在重启的哨兵值。用中文常量而非英文标记——
+        /// 万一被日志直接打印，用户看到的也是可读原因（Main 据此不叠加重启）。
+        internal const string RestartingMsg = "NapCat 正在重启，请稍候再试";
+
+        /// R08：主动刷新二维码（官方接口，不重启 NapCat）。
+        /// 依据 docs/napcat-qr-refresh-research-20261021.md：
+        ///   POST /api/QQLogin/RefreshQRcode → {data:{qrcodeurl}}，内部等 URL 真正变化（≤10s）。
+        /// 返回 null 表示已拿到新码；否则返回中文失败原因。
+        /// 🔴 超时按 15s 配置（服务端最多等 10s），不能沿用默认 2s 否则必然误判超时。
+        public static string RefreshQr()
+        {
+            string baseUrl, c, err;
+            if (!PrepareAuth(out baseUrl, out c, out err)) return err;
+            try
+            {
+                string resp = PostJson(baseUrl + "/api/QQLogin/RefreshQRcode", "{}", c, 15000);
+                if (string.IsNullOrEmpty(resp)) return "刷新接口无响应";
+                var d = JsonNode(resp, "data") as Dictionary<string, object>;
+                if (d == null)
+                {
+                    string msg = JsonPath(resp, "message", null);
+                    return string.IsNullOrEmpty(msg) ? "刷新接口返回异常" : msg;
+                }
+                // 正在重启：不是失败，属于"稍后自会出新码"，调用方不应再触发重启
+                if (GetBool(d, "restarting")) return RestartingMsg;
+                string url = GetStr(d, "qrcodeurl");
+                if (string.IsNullOrEmpty(url)) return "未获取到新二维码，请重试";
+                return null;
+            }
+            catch (Exception ex) { return "刷新失败：" + Util.L10N(ex.Message); }
+        }
+
+        /// R09：取当前已真正登录的 QQ 号；未完成登录返回 null。
+        /// 主路径=WebUI（已登录 + core 在线 + uin 纯数字，扫码待确认/进程存在都不算）。
+        /// 🔴 2026-10-24 用户实测修复：WebUI 探测不可用（config/webui.json 缺失/端口 token 不符）
+        /// 时旧实现直接 return null——OnlineAny 已回落日志判据，取号却不回落 → 扫码登录后
+        /// QQ 号永远记不上。现补日志回落（DDBOT 日志 "Bot online: <uin>"，自带会话纪律：
+        /// DDBOT 进程在跑 + 只读今昨两天日志尾）；探测**明确**说离线时不回落（防重登期旧日志误填）。
+        public static string GetQQNumber()
+        {
+            // 测试注入点：非 null 时直接返回其结果（生产恒为 null），用于模拟接口失败/成功序列
+            if (QqNumberOverride != null) return QqNumberOverride();
+            if (IsOnline)
+            {
+                string baseUrl, c, err;
+                if (PrepareAuth(out baseUrl, out c, out err))
+                {
+                    try
+                    {
+                        string resp = PostJson(baseUrl + "/api/QQLogin/GetQQLoginInfo", "{}", c);
+                        var d = JsonNode(resp, "data") as Dictionary<string, object>;
+                        if (d != null && GetBool(d, "online"))
+                        {
+                            string uin = GetStr(d, "uin");
+                            if (string.IsNullOrEmpty(uin)) uin = GetStr(d, "qq");
+                            if (IsValidQqNumber(uin)) return uin.Trim();
+                        }
+                    }
+                    catch { }
+                }
+                else
+                {
+                    // 探测曾可用但凭据失效：与"探测不可用"同样回落日志（仍是真实在线证据）
+                    string u;
+                    try { if (DdbotLog.BotOnlineNow(out u) && IsValidQqNumber(u)) return u.Trim(); } catch { }
+                }
+            }
+            else if (!Available)
+            {
+                // WebUI 从未可用（ST_UNKNOWN）：日志是唯一证据源
+                string u;
+                try { if (DdbotLog.BotOnlineNow(out u) && IsValidQqNumber(u)) return u.Trim(); } catch { }
+            }
+            return null;   // 探测可用且明确离线：不回落（重登期旧日志不得误填）
+        }
+
+        /// R09：QQ 号合法性（纯数字 5–12 位）。抽成独立方法便于回归直接覆盖。
+        internal static bool IsValidQqNumber(string uin)
+        {
+            uin = (uin ?? "").Trim();
+            if (uin.Length < 5 || uin.Length > 12) return false;
+            foreach (char ch in uin) if (ch < '0' || ch > '9') return false;
+            return true;
+        }
+
+        /// 读取 WebUI 配置并换取 Credential（Probe 与刷新/取号共用）。
+        private static bool PrepareAuth(out string baseUrl, out string c, out string err)
+        {
+            baseUrl = null; c = null; err = null;
+            string dir = G.CfgGet("NapCatDir");
+            if (string.IsNullOrEmpty(dir)) { err = "未配置 NapCat 目录"; return false; }
+            string cfgPath = Path.Combine(dir, "config", "webui.json");
+            if (!File.Exists(cfgPath)) { err = "未找到 WebUI 配置（" + cfgPath + "）"; return false; }
+            int port = 0; string token = "";
+            try
+            {
+                var cfg = Net.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                if (cfg != null)
+                {
+                    object v;
+                    if (cfg.TryGetValue("port", out v) && v != null) int.TryParse(v.ToString(), out port);
+                    if (cfg.TryGetValue("token", out v) && v != null) token = v.ToString();
+                }
+            }
+            catch { }
+            if (port <= 0) port = 6099;
+            if (string.IsNullOrEmpty(token)) { err = "WebUI 未设置令牌"; return false; }
+            baseUrl = "http://127.0.0.1:" + port;
+            if (cred == null || (DateTime.Now - credAt).TotalMinutes > 50)
+            {
+                string hash = Sha256Hex(token + ".napcat");
+                string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null);
+                string nc = JsonPath(lr, "data", "Credential");
+                if (string.IsNullOrEmpty(nc)) { err = "WebUI 登录失败（可能已开启 2FA）"; return false; }
+                cred = nc; credAt = DateTime.Now;
+            }
+            c = cred;
+            return true;
         }
 
         /// 触发一次后台探测（最快每 2 秒一次，非阻塞；连续失败后降到 15 秒）
@@ -844,11 +981,18 @@ namespace DDBOTManager
 
         private static string PostJson(string url, string json, string bearer)
         {
+            return PostJson(url, json, bearer, 2000);
+        }
+
+        /// 可指定超时的版本。R08：/RefreshQRcode 内部最多等 10 秒才返回新码，
+        /// 用默认 2 秒会误判超时并触发不必要的重启。
+        private static string PostJson(string url, string json, string bearer, int timeoutMs)
+        {
             var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
             req.Method = "POST";
             req.ContentType = "application/json";
-            req.Timeout = 2000;
-            req.ReadWriteTimeout = 2000;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
             req.Proxy = null;   // 🔴 必须绕过系统代理：日志里存在 http://127.0.0.1:17891 代理，
                                 //    否则回环请求会被代理吞掉（表现为"不可达"）
             if (!string.IsNullOrEmpty(bearer)) req.Headers["Authorization"] = "Bearer " + bearer;
@@ -1728,25 +1872,403 @@ public static int CountBackups(string component)
             return sb.ToString();
         }
 
-        public static void KillProcessesByName(string name)
+        // ================= R9：统一"配置目录归属"核验与按归属停止 =================
+        // 背景（R9 发布阻断）：旧停止路径全局按进程名 Kill（KillProcessesByName/KillDDBotNames/
+        // 杀所有 NapCatWinBootMain/按子串选启动窗），两套安装并存时另一套实例必被误杀。
+        // 本区是唯一定罪入口：目录/exe/命令行/进程身份四重核验，无法确认归属一律不终止；
+        // 正常关闭优先，超时且仍属同一实例（启动时间复检）才强杀；日志只记 PID 与原因，
+        // 不输出私人命令行/凭据。
+
+        /// 目录规范化：全路径 + 去尾分隔符；空白/非法返回 null（调用方按"未配置"处理）
+        public static string NormDir(string dir)
         {
-            try { foreach (Process p in Process.GetProcessesByName(name)) { try { p.Kill(); } catch { } } } catch { }
+            if (dir == null) return null;
+            dir = dir.Trim();
+            if (dir.Length == 0) return null;
+            try { dir = Path.GetFullPath(dir); } catch { return null; }
+            dir = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return dir.Length == 0 ? null : dir;
         }
 
-        // 杀目录下全部 DDBOT*.exe 对应进程（zip 里 exe 名可能变，只杀旧名会漏）
-        public static string[] KillDDBotNames(string dir)
+        /// 路径是否严格位于目录之下：规范化（防路径穿越/大小写/尾分隔/混合分隔符）+
+        /// 分隔符边界（防同前缀兄弟目录）。任一输入不可用返回 false。
+        public static bool PathUnderDir(string dir, string path)
         {
-            List<string> names = new List<string>();
-            foreach (string f in SafeFiles(dir, "DDBOT*.exe"))
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(path)) return false;
+            string d;
+            try { d = Path.GetFullPath(dir.Trim().Trim('"')); } catch { return false; }
+            d = d.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (d.Length == 0) return false;
+            string p;
+            try { p = Path.GetFullPath(path.Trim().Trim('"')); } catch { return false; }
+            if (p.Length <= d.Length) return false;
+            if (!p.StartsWith(d, StringComparison.OrdinalIgnoreCase)) return false;
+            char c = p[d.Length];
+            return c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar;
+        }
+
+        /// 逐段提取命令行 token（引号感知）。返回去引号内容，rest=剩余原文；无 token 返回 null。
+        /// 🔴 引号内可含空格；嵌套引号 ""path" …" 的实际内容是内层引号段（cmd 剥外层引号）。
+        private static string CmdToken(string s, out string rest)
+        {
+            rest = "";
+            s = s.TrimStart(' ', '\t');
+            if (s.Length == 0) return null;
+            if (s[0] == '"')
             {
-                string n = Path.GetFileNameWithoutExtension(f);
-                if (!names.Contains(n)) names.Add(n);
+                int start = 1;
+                if (s.Length > 1 && s[1] == '"') start = 2;   // 嵌套引号：跳过外层引号
+                int close = s.IndexOf('"', start);
+                if (close < 0) return null;
+                rest = s.Substring(close + 1);
+                return s.Substring(start, close - start);
             }
-            foreach (string n in names) KillProcessesByName(n);
-            return names.ToArray();
+            int sp = s.IndexOfAny(new[] { ' ', '\t' });
+            if (sp < 0) return s;
+            rest = s.Substring(sp);
+            return s.Substring(0, sp);
         }
 
-        // NapCat 启动窗口（cmd.exe，按命令行判定——窗口标题判定会漏，bug 20）
+        /// 从命令行解析 cmd 实际会执行的"启动目标"（可证明的启动链），返回原始 token；
+        /// 无法证明启动语义一律返回 null（保守不判归属）：
+        ///  - 内部命令（echo/type/cd…）与"目标路径只作为其他程序参数"都不是启动链（R10 审查 4 FAIL）；
+        ///  - 相对/盘符相对路径缺被测进程 CWD，不得借管理器 CWD 推断；
+        ///  - 非 cmd 进程的命令行不构成启动证据（其 exe 归属走 exePath 通道）。
+        /// 识别形态（与真实启动源一致）：
+        ///   cmd [/开关…] /c|/k "<bat|exe>"          单层引号/裸绝对路径（直接执行）
+        ///   cmd /c ""<bat 带空格>" [args]"          嵌套引号（双击 bat 的真实形态）
+        ///   cmd /c call "<bat>"                     call 转发
+        ///   cmd /c start ["标题"] "<bat|exe>" [args] 产品 StartViaCmd 启动形态（start 首引号参数=窗口标题）
+        internal static string CmdLaunchTarget(string cmdLine)
+        {
+            if (string.IsNullOrEmpty(cmdLine)) return null;
+            string rest;
+            string first = CmdToken(cmdLine, out rest);
+            if (first == null) return null;
+            string exeName;
+            try { exeName = Path.GetFileName(first.Trim('"')); } catch { return null; }
+            if (!string.Equals(exeName, "cmd", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(exeName, "cmd.exe", StringComparison.OrdinalIgnoreCase)) return null;
+            // 跳过 cmd 自身开关，定位 /c 或 /k；出现非开关 token=未识别形态，保守拒绝
+            string tok = null;
+            for (int n = 0; n < 8; n++)
+            {
+                string t = CmdToken(rest, out rest);
+                if (t == null) return null;
+                if (t.Equals("/c", StringComparison.OrdinalIgnoreCase) || t.Equals("/k", StringComparison.OrdinalIgnoreCase)) { tok = ""; break; }
+                if (t.Length > 1 && t[0] == '/') continue;
+                return null;
+            }
+            if (tok == null) return null;
+            string target = CmdToken(rest, out rest);
+            if (target == null) return null;
+            if (target.Equals("call", StringComparison.OrdinalIgnoreCase))
+            {
+                target = CmdToken(rest, out rest);
+                if (target == null) return null;
+            }
+            if (target.Equals("start", StringComparison.OrdinalIgnoreCase))
+            {
+                // start [开关…(不支持，保守拒绝)] ["标题"] <程序>：首引号参数是标题不是程序；
+                // 只有标题（无程序）=开一个空 cmd 窗，不是启动
+                rest = rest.TrimStart(' ', '\t');
+                if (rest.Length == 0) return null;
+                if (rest[0] != '"')
+                {
+                    target = CmdToken(rest, out rest);
+                    if (target == null) return null;
+                    if (target.StartsWith("/")) return null;   // start 开关形态不解析（/d 等带参开关无法无歧义判定）
+                }
+                else
+                {
+                    string title = CmdToken(rest, out rest);
+                    if (title == null) return null;
+                    rest = rest.TrimStart(' ', '\t');
+                    if (rest.Length == 0) return null;
+                    target = CmdToken(rest, out rest);
+                    if (target == null || target.StartsWith("/")) return null;
+                }
+            }
+            return target;
+        }
+
+        /// 启动目标是否真实位于配置目录（绝对路径 + 扩展名白名单 + 目录边界 + 存在性）。
+        /// 相对/盘符相对/根相对路径返回 false：被测进程 CWD 与当前盘符不可知，
+        /// 不得用管理器 CWD/盘符推断（R10 审查两轮）。合法盘符绝对（C:\…）与 UNC（\\…）放行。
+        private static bool LaunchTargetUnder(string dir, string target)
+        {
+            if (string.IsNullOrEmpty(target)) return false;
+            target = target.Trim().Trim('"');
+            if (target.Length == 0) return false;
+            if (target[0] == Path.DirectorySeparatorChar || target[0] == Path.AltDirectorySeparatorChar)
+            {
+                // 根相对（\foo：依赖被测进程当前盘符）——IsPathRooted=true 但并非完全限定，
+                // GetFullPath 会借管理器当前盘符解析（Codex 2356 实测误判）。仅 UNC（\\）放行。
+                if (!(target.Length >= 2 && (target[1] == Path.DirectorySeparatorChar || target[1] == Path.AltDirectorySeparatorChar)))
+                    return false;
+            }
+            if (!Path.IsPathRooted(target)) return false;
+            if (target.Length >= 2 && target[1] == ':' &&
+                (target.Length == 2 || (target[2] != Path.DirectorySeparatorChar && target[2] != Path.AltDirectorySeparatorChar)))
+                return false;   // 盘符相对（C:foo）依赖该盘当前目录，同样不可证
+            string ext;
+            try { ext = (Path.GetExtension(target) ?? "").ToLowerInvariant(); } catch { return false; }
+            if (ext != ".bat" && ext != ".cmd" && ext != ".exe") return false;
+            string p;
+            try { p = Path.GetFullPath(target); } catch { return false; }
+            if (!PathUnderDir(dir, p)) return false;
+            try { return File.Exists(p); } catch { return false; }
+        }
+
+        /// 统一归属判定（R9 唯一入口）：
+        /// ① exe 路径规范化后严格位于配置目录下；或
+        /// ② 命令行**可证明的启动链**（cmd /c|/k 直接执行 / call / start 标题+脚本形态）的
+        ///    目标是配置目录下真实存在的 .bat/.cmd/.exe。
+        /// 仅提及/仅读取/作为其他启动器参数/相对路径/身份不可读 → 一律不判归属
+        /// （R10 审查：扩展名+存在性不能证明"被执行"）。
+        public static bool IsOwnedByDir(string dir, string exePath, string cmdLine)
+        {
+            string d = NormDir(dir);
+            if (d == null) return false;
+            if (PathUnderDir(d, exePath)) return true;
+            return LaunchTargetUnder(d, CmdLaunchTarget(cmdLine));
+        }
+
+        /// 进程身份快照（含启动时间——停止前复检同一实例用）
+        internal struct ProcIdent
+        {
+            public int Pid;
+            public string ExePath;
+            public string CmdLine;
+            public DateTime StartTime;
+        }
+
+        /// 取进程身份；exe 路径与命令行都读不到、或启动时间读不到时返回 false
+        /// （=身份不完整，副作用前无法复检同一实例，调用方必须保守跳过——R10 审查）
+        internal static bool ProcessIdentity(Process p, out ProcIdent id)
+        {
+            id = new ProcIdent();
+            if (p == null) return false;
+            try { id.Pid = p.Id; } catch { return false; }
+            try { id.ExePath = p.MainModule != null ? p.MainModule.FileName : null; } catch { }
+            try { id.StartTime = p.StartTime; } catch { }
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + id.Pid))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        object v = mo["CommandLine"];
+                        if (v != null) id.CmdLine = v.ToString();
+                        break;
+                    }
+                }
+            }
+            catch { }
+            if (id.StartTime == DateTime.MinValue) return false;
+            return id.ExePath != null || id.CmdLine != null;
+        }
+
+        /// 仍是同一实例：PID 存在且启动时间与快照一致（PID 重用/时间不一致→false，保守跳过）
+        public static bool StillSameInstance(int pid, DateTime startAt)
+        {
+            if (startAt == DateTime.MinValue) return false;
+            try
+            {
+                using (var q = Process.GetProcessById(pid))
+                    return !q.HasExited && q.StartTime == startAt;
+            }
+            catch { return false; }
+        }
+
+        /// 优雅停止：有窗口先正常关闭（CloseMainWindow≈WM_CLOSE）并等待；超时或
+        /// 无窗口程序，只有仍属同一实例（启动时间复检）才强杀。返回是否确认退出。
+        /// 🔴 R10 审查：一切副作用（含正常关闭 WM_CLOSE）前都必须确认仍是同一实例——
+        /// 启动时间缺失/不一致（PID 重用嫌疑）一律不动，不只是强杀前。
+        public static bool StopProcessGraceful(Process p, DateTime startAt, int waitMs)
+        {
+            if (p == null) return false;
+            try { if (p.HasExited) return true; } catch { return false; }
+            if (startAt == DateTime.MinValue || !StillSameInstance(p.Id, startAt)) return false;
+            bool hasWindow = false;
+            try { hasWindow = p.MainWindowHandle != IntPtr.Zero; } catch { }
+            if (hasWindow)
+            {
+                try { p.CloseMainWindow(); } catch { }
+                var sw = Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < waitMs)
+                {
+                    try { if (p.HasExited) return true; } catch { return true; }
+                    Thread.Sleep(100);
+                }
+            }
+            // 超时/无窗口：只有仍属同一实例才强杀（PID 重用绝不误杀）
+            if (!StillSameInstance(p.Id, startAt)) return false;
+            try { p.Kill(); } catch { return false; }
+            try { return p.WaitForExit(3000); } catch { return false; }
+        }
+
+        /// 按归属停止的结果计数。
+        /// Stopped=归属确认且已停止；Skipped=枚举到的同类候选但归属不成立/身份不可读；
+        /// Failed=归属确认但未能确认退出；Gone=停止前已消失。
+        public sealed class StopReport
+        {
+            public int Stopped, Skipped, Failed, Gone;
+        }
+
+        /// R9 测试适配器（生产恒 null）：注入后"按归属停止"不触碰真实进程——
+        /// 每个枚举候选都过 Observe（身份+归属判定），归属者的停止由 Act 计数执行。
+        internal static Action<ProcIdent, bool> StopObserveHook = null;
+        internal static Func<ProcIdent, bool> StopActHook = null;
+
+        /// 单候选处理：观测→归属判定→停止。任何一步无法确认都保守跳过（只记 PID 与原因）。
+        private static bool StopCandidate(Process p, string dir, StopReport rep)
+        {
+            ProcIdent id;
+            if (!ProcessIdentity(p, out id))
+            {
+                rep.Skipped++;
+                int pid = 0; try { pid = p.Id; } catch { }
+                G.Log("  跳过 PID " + pid + "：无法读取进程身份，不终止");
+                return false;
+            }
+            bool owned = IsOwnedByDir(dir, id.ExePath, id.CmdLine);
+            if (StopObserveHook != null) StopObserveHook(id, owned);
+            if (!owned)
+            {
+                rep.Skipped++;
+                G.Log("  跳过 PID " + id.Pid + "：无法确认属于配置目录，不终止");
+                return false;
+            }
+            try { if (p.HasExited) { rep.Gone++; return false; } } catch { rep.Gone++; return false; }
+            if (StopActHook != null)
+            {
+                bool ok = StopActHook(id);
+                if (ok) rep.Stopped++; else rep.Failed++;
+                return ok;
+            }
+            if (StopProcessGraceful(p, id.StartTime, 3000))
+            {
+                rep.Stopped++;
+                G.Log("  已停止归属进程 PID " + id.Pid);
+                return true;
+            }
+            rep.Failed++;
+            return false;
+        }
+
+        /// 停止配置目录内确知归属的 DDBOT 实例。候选名 = 当前 exe 名 + 目录内 DDBOT*.exe 名
+        /// （zip 内 exe 名可能变），逐个核验 exe 路径/命令行归属——绝不按名称直接 Kill。
+        public static StopReport StopOwnedDDBot(string dir)
+        {
+            var rep = new StopReport();
+            string d = NormDir(dir);
+            if (d == null)
+            {
+                G.Log("DDBOT 目录未配置或非法：无法确认进程归属，跳过停止（不按名称全局终止）");
+                return rep;
+            }
+            var names = new List<string>();
+            if (!string.IsNullOrEmpty(G.DDBotExeName)) names.Add(G.DDBotExeName);
+            try
+            {
+                foreach (string f in SafeFiles(d, "DDBOT*.exe"))
+                {
+                    string n = Path.GetFileNameWithoutExtension(f);
+                    if (n.Length > 0 && !names.Contains(n)) names.Add(n);
+                }
+            }
+            catch { }
+            var seen = new HashSet<int>();
+            foreach (string n in names)
+            {
+                Process[] ps;
+                try { ps = Process.GetProcessesByName(n); } catch { continue; }
+                foreach (Process p in ps)
+                {
+                    int pid = 0; try { pid = p.Id; } catch { continue; }
+                    if (!seen.Add(pid)) continue;   // 同名多来源去重
+                    StopCandidate(p, d, rep);
+                }
+            }
+            return rep;
+        }
+
+        /// 停止配置 NapCat 目录下确知归属的进程：启动窗（cmd.exe 引用目录下真实脚本）+ boot 进程
+        public static StopReport StopOwnedNapCat(string dir)
+        {
+            var rep = new StopReport();
+            string d = NormDir(dir);
+            if (d == null)
+            {
+                G.Log("NapCat 目录未配置或非法：无法确认进程归属，跳过停止（不按名称全局终止）");
+                return rep;
+            }
+            StopOwnedLauncherCmds(d, rep);
+            StopOwnedBootProcesses(d, rep);
+            return rep;
+        }
+
+        /// 仅停止配置目录下的 NapCat 启动窗（扫码恢复用）
+        public static StopReport StopOwnedNapCatLaunchers(string dir)
+        {
+            var rep = new StopReport();
+            string d = NormDir(dir);
+            if (d == null) { G.Log("NapCat 目录未配置或非法：跳过启动窗停止（不按名称全局终止）"); return rep; }
+            StopOwnedLauncherCmds(d, rep);
+            return rep;
+        }
+
+        /// 仅停止配置目录下的 NapCat boot 进程（重启后的孤儿清理用）
+        public static StopReport StopOwnedNapCatBoot(string dir)
+        {
+            var rep = new StopReport();
+            string d = NormDir(dir);
+            if (d == null) { G.Log("NapCat 目录未配置或非法：跳过残留清理（不按名称全局终止）"); return rep; }
+            StopOwnedBootProcesses(d, rep);
+            return rep;
+        }
+
+        /// DD_Screen 残留启动窗（同 NapCat 启动窗规则：命令行引用配置目录下真实脚本）
+        public static StopReport StopOwnedDdScreenCmds(string dir)
+        {
+            var rep = new StopReport();
+            string d = NormDir(dir);
+            if (d == null) { G.Log("DD_Screen 目录未配置或非法：跳过残留清理（不按名称全局终止）"); return rep; }
+            StopOwnedLauncherCmds(d, rep);
+            return rep;
+        }
+
+        /// cmd.exe 全量枚举 → 预滤（命令行引用本目录真实脚本）→ 身份复取 → 归属判定 → 停止。
+        /// 预滤不计入 Skipped（全机 cmd 窗口绝大多数与本组件无关，不是"候选"）。
+        private static void StopOwnedLauncherCmds(string d, StopReport rep)
+        {
+            try
+            {
+                foreach (ManagementObject o in new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='cmd.exe'").Get())
+                {
+                    int pid;
+                    try { pid = Convert.ToInt32(o["ProcessId"]); } catch { continue; }
+                    string cl = o["CommandLine"] as string;
+                    if (!IsOwnedByDir(d, null, cl)) continue;   // 没引用本目录真实脚本的 cmd 窗不是我们的
+                    Process p;
+                    try { p = Process.GetProcessById(pid); } catch { continue; }
+                    StopCandidate(p, d, rep);
+                }
+            }
+            catch { }
+        }
+
+        private static void StopOwnedBootProcesses(string d, StopReport rep)
+        {
+            Process[] ps;
+            try { ps = Process.GetProcessesByName("NapCatWinBootMain"); } catch { return; }
+            foreach (Process p in ps) StopCandidate(p, d, rep);
+        }
+
+        // NapCat 启动窗口（cmd.exe，按命令行判定——窗口标题判定会漏，bug 20）。
+        // 🔴 只读检测用途（状态行/基线/教程提示）：停止路径一律走上面的归属核验函数，
+        // 禁止用本函数的返回值直接 Kill（它按名字子串粗选，可能命中别的安装）。
         public static List<Process> GetNapCatLauncherCmds()
         {
             List<Process> res = new List<Process>();
@@ -1836,32 +2358,6 @@ public static int CountBackups(string component)
             if (File.Exists(q2)) return q2;
             string[] ls = SafeFiles(dir, "launcher*.bat");
             return ls.Length > 0 ? ls[0] : null;
-        }
-
-        // 关闭控制台窗口：WM_CLOSE 等价用户点 X（内核连带收走整棵控制台进程树），3 秒不退强杀
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
-
-        public static void StopConsoleWindow(Process p)
-        {
-            try
-            {
-                IntPtr h = p.MainWindowHandle;
-                if (h != IntPtr.Zero)
-                {
-                    PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
-                    var sw = Stopwatch.StartNew();
-                    while (sw.Elapsed.TotalSeconds < 3)
-                    {
-                        bool alive = false;
-                        try { Process pr = Process.GetProcessById(p.Id); alive = !pr.HasExited; } catch { }
-                        if (!alive) return;
-                        Thread.Sleep(100);
-                    }
-                }
-            }
-            catch { }
-            try { p.Kill(); } catch { }
         }
 
         private static void RejectReparsePath(string path)
