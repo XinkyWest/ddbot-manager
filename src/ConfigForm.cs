@@ -268,8 +268,16 @@ namespace DDBOTManager
                 Math.Max(2, 1), G.CfgGet("DDBotShowCount"));
             y4 += 27;
             PageLabel(tp4, 20, y4, 145, 24, "NapCat 版本");
-            napVerCombo = NewVerCombo(tp4, y4, 376, "NapCatSel");
+            napVerCombo = NewVerCombo(tp4, y4, 300, "NapCatSel");   // R63（#4888-2 ③）：376→300，右侧腾出 70px 给「手动更新」
             ctrls["NapVerCombo"] = napVerCombo;
+            Button napManBtn = PageButton(tp4, 476, y4, 70, 24, "手动更新");   // 476..546，与右侧条数框(552)不冲突
+            napManBtn.Font = new Font("Microsoft Sans Serif", 8);
+            napManBtn.Click += delegate
+            {
+                string src = ShowManualNapCatDialog();
+                if (src != null) Versions.StartNapCatManualUpdate(src);
+            };
+            ctrls["NapManBtn"] = napManBtn;
             napCountNud = NewCountNud(tp4, 552, y4, "NapCat 版本下拉显示条数（默认 5，按日期取最近）",
                 1, G.CfgGet("NapCatShowCount"));
             y4 += 27;
@@ -1501,6 +1509,64 @@ namespace DDBOTManager
         }
 
         // GitHub 授权向导（措辞按真实流程：先登录 GitHub 再创建应用）
+        /// R63（#4888-2 ③）：手动更新输入框——返回用户填的 URL 或本地 zip 路径，取消返回 null
+        public static string ShowManualNapCatDialog()
+        {
+            Form owner = (Instance != null && !Instance.IsDisposed) ? Instance.FindForm() : Application.OpenForms.Count > 0 ? Application.OpenForms[0] : null;
+            string result = null;
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "NapCat 手动更新";
+                dlg.ClientSize = new Size(560, 262);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false; dlg.MinimizeBox = false; dlg.ShowInTaskbar = false;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                Label tip = new Label();
+                tip.Location = new Point(10, 10); tip.Size = new Size(540, 118);
+                tip.Font = new Font("Microsoft Sans Serif", 8);
+                tip.Text = "上游 NapCat 仓库（NapNeko/NapCatQQ）已清空停止维护，『检查更新』查不到任何版本，这里可手动指定安装包：\n"
+                    + "1) 填 URL：http/https 直链（.zip），程序自己下载；\n"
+                    + "2) 填本地路径：已下载好的 zip（如 NapCat.Shell.zip），程序直接取用、不联网。\n"
+                    + "安装流程与正常安装一致：校验 64 位主程序 → 关闭 NapCat → 备份 .bak → 解压 → 保留 config → 重启。";
+                dlg.Controls.Add(tip);
+                TextBox tb = new TextBox();
+                tb.Location = new Point(10, 136); tb.Size = new Size(440, 22);
+                tb.Font = new Font("Consolas", 9);
+                dlg.Controls.Add(tb);
+                Button browse = new Button();
+                browse.Location = new Point(456, 135); browse.Size = new Size(94, 24);
+                browse.Text = "选本地包...";
+                browse.Font = new Font("Microsoft Sans Serif", 8);
+                browse.Click += delegate
+                {
+                    OpenFileDialog ofd = new OpenFileDialog();
+                    ofd.Title = "选择 NapCat 安装包（zip）";
+                    ofd.Filter = "NapCat 安装包 (*.zip)|*.zip|所有文件 (*.*)|*.*";
+                    if (ofd.ShowDialog(dlg) == DialogResult.OK) tb.Text = ofd.FileName;
+                };
+                dlg.Controls.Add(browse);
+                Button ok = new Button();
+                ok.Location = new Point(10, 172); ok.Size = new Size(150, 30);
+                ok.Text = "开始更新";
+                ok.Click += delegate
+                {
+                    if (tb.Text.Trim().Length == 0) { MessageBox.Show("请填 URL，或点『选本地包...』选一个 zip。", "提示"); return; }
+                    dlg.Tag = tb.Text.Trim();
+                    dlg.Close();
+                };
+                dlg.Controls.Add(ok);
+                Button cancel = new Button();
+                cancel.Location = new Point(166, 172); cancel.Size = new Size(80, 30);
+                cancel.Text = "取消";
+                cancel.DialogResult = DialogResult.Cancel;
+                dlg.Controls.Add(cancel);
+                dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+                if (owner != null) dlg.ShowDialog(owner); else dlg.ShowDialog();
+                if (dlg.Tag is string) result = (string)dlg.Tag;
+            }
+            return result;
+        }
+
         public static string ShowClientIdDialog(string errMsg)
         {
             Form owner = (Instance != null && !Instance.IsDisposed) ? Instance.FindForm() : Application.OpenForms.Count > 0 ? Application.OpenForms[0] : null;   // 🔴 嵌入模式 owner 须顶层主窗

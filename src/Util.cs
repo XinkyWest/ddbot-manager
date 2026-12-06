@@ -1758,6 +1758,23 @@ namespace DDBOTManager
         // 全部为"读不到就当没有"的容错语义：控制接口不能在状态查询上抛异常，
         // 否则一次 /api/status 失败就会让运维以为管理器挂了。
 
+        /// R63（#4888-2 ①）：本地产物取证用——sha256 前 16 位。文件不存在/被占用/无权限一律返回 "?"，绝不抛。
+        public static string Sha256File16(string path)
+        {
+            try
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    var sb = new System.Text.StringBuilder(16);
+                    for (int i = 0; i < 8; i++) sb.Append(h[i].ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return "?"; }
+        }
+
         /// CfgGet 的空安全包装：缺键/null 一律返回空串，供 JSON 拼接直接用。
         public static string SafeCfg(string k)
         {
