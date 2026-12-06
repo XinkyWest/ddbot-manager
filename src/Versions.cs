@@ -101,7 +101,44 @@ namespace DDBOTManager
             }
             catch { }
 
+            // R63（#4888-2 ①）：本地 NapCat 版本自检——不再只靠日志里的 "Core Version:"
+            // 日志可能缺失/未刷新/被轮转，这里直接读安装目录的实际产物取证：
+            //   napcat.mjs  → 字节数 + 修改日期 + sha256 前 16 位（判断是否真换过文件）
+            //   qqnt.json   → version / buildVersion（NapCat 自己声明支持的 QQ 版本）
+            // 只读、不写、不改任何文件；异常一律降级成一行文字，不影响检查更新主流程。
+            string napSelfCheck = "";
+            try
+            {
+                if (!string.IsNullOrEmpty(napcatDir) && Directory.Exists(napcatDir))
+                {
+                    List<string> facts = new List<string>();
+                    string mjs = Path.Combine(napcatDir, "napcat.mjs");
+                    if (File.Exists(mjs))
+                    {
+                        FileInfo fi = new FileInfo(mjs);
+                        facts.Add(string.Format("napcat.mjs {0} B / {1:yyyy-MM-dd} / sha16 {2}",
+                            fi.Length, fi.LastWriteTime, Util.Sha256File16(mjs)));
+                    }
+                    string qjSelf = Path.Combine(napcatDir, "qqnt.json");
+                    if (File.Exists(qjSelf))
+                    {
+                        Dictionary<string, object> qd = Net.JsonDict(File.ReadAllText(qjSelf, Encoding.UTF8));
+                        string qv = qd == null ? "" : Net.JsonStr(Net.JsonGet(qd, "version"));
+                        string qb = qd == null ? "" : Net.JsonStr(Net.JsonGet(qd, "buildVersion"));
+                        if (qv.Length > 0 || qb.Length > 0)
+                            facts.Add(string.Format("qqnt.json {0}（build {1}）",
+                                qv.Length > 0 ? qv : "?", qb.Length > 0 ? qb : "?"));
+                    }
+                    if (facts.Count == 0)
+                        facts.Add("napcat.mjs / qqnt.json 都不存在（该目录可能不是 NapCat 安装目录）");
+                    napSelfCheck = string.Join("；", facts.ToArray());
+                }
+                else napSelfCheck = "NapCat 目录未配置或不存在";
+            }
+            catch (Exception exSelf) { napSelfCheck = "自检异常：" + exSelf.Message; }
+
             G.Log(string.Format("检查更新：DDBOT({0}) / NapCat({1}) / QQ({2})...", ddbotRepo, napcatRepo, qqRepo));
+            G.Log("  NapCat 本地自检：" + napSelfCheck);
             List<string> lines = new List<string>();
             VerLists vl = new VerLists();
 
@@ -234,6 +271,7 @@ namespace DDBOTManager
             //    真实总数用 Link 头的 last page × per_page 换算，只多 1 次 HEAD 请求。
             Dictionary<string, string[]> napPanUrls = new Dictionary<string, string[]>();
             string napBody = Net.GitHubApi("https://api.github.com/repos/" + napcatRepo + "/releases?per_page=100", cfgToken, mirror, 60000);
+            string napRelErr = G.LastApiErr;   // R63（#4888-2 ②）：releases 失败原因先存——后面 QQ/其它调用会覆盖 LastApiErr
             object[] napRel = Net.JsonArr(napBody == null ? null : Net.JsonArray(napBody));
             int napRealTotal = -1;
             if (napBody != null && napRel.Length == 0)
@@ -307,7 +345,20 @@ namespace DDBOTManager
                     string.IsNullOrEmpty(napLocal) ? "未知" : napLocal, napLatest, napList.Count, napNote));
             }
             else
-                lines.Add("NapCat  查询失败（" + G.LastApiErr + "）");
+            {
+                // R63（#4888-2 ②）：上游 NapNeko/NapCatQQ 已清空（size 1KB / releases 0 条 / latest 404）。
+                // 「查不到版本」不是网络问题，必须说清是上游停更——绝不写成「已是最新」，也不用含糊的「查询失败」糊过去。
+                bool napUpstreamGone = napBody != null || (napRelErr != null && napRelErr.IndexOf("404") >= 0);
+                if (napUpstreamGone)
+                    lines.Add("NapCat  上游已停止维护（仓库已清空，0 个 release），无法检查更新；本地实况：" + napSelfCheck
+                        + "——换版本请点『手动更新』填 URL 或本地 zip");
+                else
+                    lines.Add("NapCat  查询失败（" + napRelErr + "）；本地实况：" + napSelfCheck
+                        + "——可点『手动更新』填 URL 或本地 zip");
+                G.Log(string.Format("  NapCat：napBody={0} / napRel={1} / napRelErr={2} ⇒ 判定={3}",
+                    napBody == null ? "null" : napBody.Length + "B", napRel.Length, napRelErr ?? "",
+                    napUpstreamGone ? "上游停更" : "查询失败"));
+            }
             vl.Nap = napList;
 
             // ---- QQ：官方最新（rainbow）+ qq-versions 镜像仓库 + NapCat body 直链合并 ----
@@ -1247,6 +1298,82 @@ public static void StartDDBotRollback()
                 ConfigForm.EnsureAutoMirrorPicked();
                 mirror = ConfigForm.ResolveMirror();
                 NapInstallThread(tag, zipUrl, mirror, dlDir, dir, false, fresh, pans);
+            });
+        }
+
+        /// R63（#4888-2 ③）：手动更新入口——上游 NapNeko/NapCatQQ 已清空，正常渠道查不到任何版本，
+        /// 留一条「用户自己给包」的活路：填 URL（http/https）或本地 zip 的完整路径。
+        /// 本地包先复制进 DDMdownload 缓存位（dlDir\NapCat_&lt;tag&gt;.zip，.part 原子落盘），
+        /// 随即命中 NapInstallThread 的缓存分支；下载校验/备份/解压/重启全链路与正常安装完全一致，该线程无需改动。
+        public static void StartNapCatManualUpdate(string src)
+        {
+            src = (src ?? "").Trim().Trim('"');
+            if (src.Length == 0) return;
+            if (!ConfigForm.EnsureManagerHome()) return;
+            string dlDir = GetDownloadDir();
+            if (dlDir == null) return;
+
+            bool isUrl = src.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                      || src.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            string tag;
+            if (isUrl)
+            {
+                // tag 只用于版本标记与备份名：取文件名主干，过长截断
+                string fn = src;
+                int qm = fn.IndexOfAny(new char[] { '?', '#' });
+                if (qm >= 0) fn = fn.Substring(0, qm);
+                int sl = fn.LastIndexOf('/');
+                if (sl >= 0) fn = fn.Substring(sl + 1);
+                try { fn = Uri.UnescapeDataString(fn); } catch { }
+                if (fn.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) fn = fn.Substring(0, fn.Length - 4);
+                if (fn.Length > 40) fn = fn.Substring(0, 40);
+                tag = "manual-" + (fn.Length > 0 ? fn : DateTime.Now.ToString("yyMMddHHmm"));
+            }
+            else
+            {
+                string local = src;
+                if (!File.Exists(local)) { MessageBox.Show("本地文件不存在：\n" + local, "手动更新"); return; }
+                if (!local.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                { MessageBox.Show("只接受 .zip 安装包（官方 NapCat.Shell.zip，或自编译产物打成的 zip）。\n当前文件：" + Path.GetFileName(local), "手动更新"); return; }
+                long len = 0;
+                try { len = new FileInfo(local).Length; } catch { }
+                if (len < 1048576)
+                { MessageBox.Show("文件只有 " + len + " 字节，不像完整的 NapCat 安装包（应 ≥1MB）。\n" + local, "手动更新"); return; }
+                tag = "manual-" + DateTime.Now.ToString("yyMMddHHmm");
+                string dest = Path.Combine(dlDir, "NapCat_" + tag + ".zip");
+                try
+                {
+                    if (!Directory.Exists(dlDir)) Directory.CreateDirectory(dlDir);
+                    string part = dest + ".part";
+                    File.Copy(local, part, true);
+                    if (File.Exists(dest)) File.Delete(dest);
+                    File.Move(part, dest);
+                    G.Log("手动更新：取用本地包 " + Path.GetFileName(local) + "（" + (len / 1048576) + " MB）→ " + dest);
+                }
+                catch (Exception ex)
+                { MessageBox.Show("复制本地包失败：" + Util.L10N(ex.Message), "手动更新"); return; }
+                src = dest;   // 交给 NapInstallThread：命中缓存分支，不会再联网下载
+            }
+
+            string dir = GetInstallTarget("NapCat", G.CfgGet("NapCatDir"), "NapCat");
+            if (dir == null) { MessageBox.Show("无法解析安装目录：主目录未设置且现有 NapCat 目录无效。", "无法安装"); return; }
+            SaveInstallTarget("NapCatDir", dir);
+            string mirror = ConfigForm.ResolveMirror();
+            if (mirror == null) return;
+            bool fresh = !Directory.Exists(dir) || Directory.GetFileSystemEntries(dir).Length == 0;
+            string confirm = (fresh
+                ? "确定全新安装 NapCat（手动包）？\n\n来源：" + src
+                : "确定用手动包更新 NapCat？\n\n将关闭 NapCat、整目录备份为 .bak 并更新（config 等个人数据保留）。\n\n来源：" + src)
+                + "\n目标目录：" + dir;
+            if (MessageBox.Show(confirm, "手动更新确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try { if (!Directory.Exists(dir)) Directory.CreateDirectory(dir); } catch { }
+            if (!G.BeginInstallJob("NapCat")) return;
+            G.NapCatMuteUntil = DateTime.Now.AddSeconds(180);
+            string mTag = tag, mSrc = src;
+            Task.Run(delegate {
+                ConfigForm.EnsureAutoMirrorPicked();
+                string m2 = ConfigForm.ResolveMirror();
+                NapInstallThread(mTag, mSrc, m2, dlDir, dir, false, fresh, null);
             });
         }
 
