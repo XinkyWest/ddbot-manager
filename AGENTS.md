@@ -2588,7 +2588,7 @@ NoteBlocked 拦截日志带**当前步骤号**（用户日志 18:25:2x Owner 步
 
 ## 2026-11-23 R42/R43：线上「掉线有邮件、二维码弹窗不弹」三处根因与修复
 
-线上实例：轻量 `lhins-5q49tl4b` / `175.178.60.159`（Windows）。生产 exe 血统 `F1377CB3…DC04B4`，回滚点 `DDBOTManagerBeta_prev-R41-20261121.exe`。
+线上实例：轻量 `<instance-id>` / `<server-ip>`（Windows）。生产 exe 血统 `F1377CB3…DC04B4`，回滚点 `DDBOTManagerBeta_prev-R41-20261121.exe`。
 **唯一可部署源码血统**：`D:/Desktop/DDManager/.workbuddy/r41-bugfix-src/DDBOT管理器Beta/`（主树 `DDBOT管理器Beta/` 相对 R41 少 979 行、缺「Unauthorized→受控重启 NapCat」，**禁止部署**）。
 
 ### 三处根因（源码 + manager.log / offline_notify.log 互证）
