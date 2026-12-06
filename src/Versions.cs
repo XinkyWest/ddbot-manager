@@ -1016,7 +1016,10 @@ namespace DDBOTManager
                 }
                 int keep = 3; int.TryParse(G.CfgGet("DDBotBackupKeep"), out keep); if (keep < 1) keep = 3;
                 G.Log("  关闭 DDBOT...");
-                string[] oldNames = Util.KillDDBotNames(ddbotDir);
+                // R9：只停止本安装目录下确知归属的实例（归属核验+正常关闭优先）——
+                // 旧实现按目录枚举 exe 名后全局 Kill，另一套安装的同名进程会被误杀。
+                string[] oldNames = Util.SafeFiles(ddbotDir, "DDBOT*.exe");
+                Util.StopOwnedDDBot(ddbotDir);
                 Thread.Sleep(2000);
                 List<string> moved = new List<string>();
                 foreach (string f in Util.SafeFiles(ddbotDir, "DDBOT*.exe"))
@@ -1032,7 +1035,8 @@ namespace DDBOTManager
                 foreach (string m in moved)
                     G.Log("  已备份旧程序 -> " + m);
                 if (moved.Count > 1)
-                    G.Log("  组件目录中原有 " + moved.Count + " 个 DDBOT 程序（" + string.Join("、", oldNames) +
+                    G.Log("  组件目录中原有 " + moved.Count + " 个 DDBOT 程序（" +
+                          string.Join("、", Array.ConvertAll(oldNames, f => Path.GetFileNameWithoutExtension(f))) +
                           "），已全部移入备份，只保留新版本以免保活找错程序");
                 Util.PruneBackups("DDBOT", keep, ulog);
                 File.Copy(newExe.FullName, Path.Combine(ddbotDir, newExe.Name), true);
@@ -1143,15 +1147,10 @@ public static void StartDDBotRollback()
                     G.Log("  使用备份：" + Path.GetFileName(bak) + "（原始程序名 " + originalName + "）");
                     G.Log("  （回滚先关闭 DDBOT，再把备份程序还原回组件目录；配置/数据库不动）");
                     string targetDir = string.IsNullOrEmpty(dir) ? Path.GetDirectoryName(ddbotExe) : dir;
-                    foreach (Process p in Process.GetProcesses())   // 杀掉目录下所有 DDBOT 变体进程
-                    {
-                        try
-                        {
-                            if (Path.GetDirectoryName(p.MainModule.FileName ?? "").Equals(targetDir, StringComparison.OrdinalIgnoreCase))
-                            { try { p.Kill(); } catch { } }
-                        }
-                        catch { }
-                    }
+                    // R9：统一归属核验后停止本目录的 DDBOT 变体进程（名枚举+身份核验+优雅关闭）。
+                    // 旧实现遍历全进程按"exe 目录相等"硬杀，既可能误伤同目录其他程序，
+                    // 也没有正常关闭与实例复检环节。
+                    Util.StopOwnedDDBot(targetDir);
                     Thread.Sleep(2000);
                     string dest = Path.Combine(targetDir, originalName);
                     // 🔴 还原前先把当前程序移入备份（保留可再回滚的副本），失败也不丢原件
@@ -1313,12 +1312,9 @@ public static void StartDDBotRollback()
                     G.NapCatMuteUntil = DateTime.Now.AddSeconds(180);
                     Net.StopOfflineWS();
                     G.Log("  关闭 NapCat...");
-                    string napName = Path.GetFileName(napcatDir);
-                    foreach (Process c in Util.GetNapCatLauncherCmds())
-                    {
-                        try { Util.StopConsoleWindow(c); } catch { }
-                        try { c.Kill(); } catch { }
-                    }
+                    // R9：只关闭确认属于本 NapCat 目录的启动窗（归属核验+正常关闭优先）——
+                    // 旧实现全局杀所有启动窗，另一套安装/用户自己的 cmd 窗口会误伤。
+                    Util.StopOwnedNapCatLaunchers(napcatDir);
                     Thread.Sleep(3000);
                     if (fresh) G.Log("  全新安装：无旧数据，跳过备份");
                     else
@@ -1438,11 +1434,9 @@ public static void StartDDBotRollback()
                                 : "找不到已备份的目录（可能是全新安装尚未被替换过）"));
                         return;
                     }
-                    foreach (Process c in Util.GetNapCatLauncherCmds())
-                    {
-                        try { Util.StopConsoleWindow(c); } catch { }
-                        try { c.Kill(); } catch { }
-                    }
+                    // R9：只关闭确认属于本 NapCat 目录的启动窗（归属核验+正常关闭优先）——
+                    // 旧实现全局杀所有启动窗，另一套安装/用户自己的 cmd 窗口会误伤。
+                    Util.StopOwnedNapCatLaunchers(napcatDir);
                     Thread.Sleep(3000);
                     // 当前目录挪进备份文件夹（不再留在组件目录旁堆 .broken-*）
                     string backupRoot = Util.GetBackupDir("NapCat");

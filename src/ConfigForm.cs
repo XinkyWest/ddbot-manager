@@ -27,6 +27,8 @@ namespace DDBOTManager
         private ComboBox mirrorCombo;
         private Panel verScrollCover;                  // 系统滚动条遮盖层（verLabel 右缘白条）
         private DlPanel dlPanel;                        // 下载进度面板（教程可见进度，多任务翻页）
+        private int dlContentTop;
+        private bool dlLayoutBusy;
         private Panel[] tabEdgeCovers;                 // TabControl 3D 边框四边遮盖条（系统浅色线）
         private TextBox verLabel;
         private ComboBox ddVerCombo, napVerCombo, qqCombo;
@@ -102,6 +104,10 @@ namespace DDBOTManager
             Button bDetect = PageButton(tp1, 20, y1 + 6, 150, 30, "重新检测路径");
             ctrls["DetectBtn"] = bDetect;
             bDetect.Click += delegate { Util.ResolveAllPaths(); FillFields(); Onboarding.NotifyDetect(); };
+            // R31：迁移按钮与"重新检测路径"同排，避免最小窗口再增高
+            Button bMigrate = PageButton(tp1, 178, y1 + 6, 140, 30, "迁移到主目录…");
+            ctrls["MigrateBtn"] = bMigrate;
+            bMigrate.Click += delegate { StartMigration(bMigrate); };
             Label tip1 = PageLabel(tp1, 326, y1 + 6, 274, 34, "检测顺序：进程 → 目录 → 手动填写\n找不到先启动程序再点重新检测");
             string[] scNames = { "DDBOT", "NapCat", "DD_Screen" };
             for (int i = 0; i < 3; i++)
@@ -318,10 +324,15 @@ namespace DDBOTManager
             // ---- 下载进度面板（用户需求：教程里看不到主页日志；并发多任务翻页） ----
             // 占版本更新页底部空白区（y4+76 起，约 578）；无任务显示灰色提示，有任务画进度条
             dlPanel = new DlPanel();
-            dlPanel.Location = new Point(20, y4 + 76);
+            dlContentTop = tip4.Bottom + 8;
+            dlPanel.Location = new Point(20, dlContentTop);
             dlPanel.Size = new Size(584, 60);
-            dlPanel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            // 页尚未完成嵌入布局，Bottom/Right 锚距会按临时 TabPage 尺寸计算。
+            // 内容按顶端定位，最小窗口通过本页滚动访问完整进度区。
+            dlPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             tp4.Controls.Add(dlPanel);
+            tp4.AutoScroll = true;
+            tp4.ClientSizeChanged += delegate { LayoutDownloadPanel(); };
             dlPanel.BringToFront();
 
             // ---- 底部：开机自启 + 保存 ----
@@ -393,6 +404,7 @@ namespace DDBOTManager
         {
             try
             {
+                LayoutDownloadPanel();
                 // verLabel 随页宽（嵌入模式下 Shown/Resize 未必触发——"文本被遮挡"根因）
                 try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
                 if (verScrollCover != null && verLabel != null)
@@ -407,6 +419,21 @@ namespace DDBOTManager
                 }
             }
             catch { }
+        }
+
+        private void LayoutDownloadPanel()
+        {
+            if (dlLayoutBusy || dlPanel == null || dlPanel.IsDisposed) return;
+            ScrollableControl page = dlPanel.Parent as ScrollableControl;
+            if (page == null) return;
+            dlLayoutBusy = true;
+            try
+            {
+                page.AutoScrollMinSize = new Size(0, dlContentTop + dlPanel.Height + 8);
+                dlPanel.SetBounds(20, dlContentTop + page.AutoScrollPosition.Y,
+                    Math.Max(120, page.ClientSize.Width - 40), dlPanel.Height);
+            }
+            finally { dlLayoutBusy = false; }
         }
 
         // ================= Beta 嵌入模式（ALAS 深色一体化） =================
@@ -515,6 +542,95 @@ namespace DDBOTManager
 
         internal bool DdComboReady() { return ddVerCombo != null && ddVerCombo.Items.Count > 0; }
 
+        /// R27-B：当前选中页名（StepTip 当前页确认用）；无 tabs 返回空串
+        internal string CurrentPageName
+        {
+            get { try { return tabs != null && tabs.SelectedTab != null ? tabs.SelectedTab.Text : ""; } catch { return ""; } }
+        }
+
+        /// R31：迁移入口。主目录未配置时让用户选择（可取消）；组件在跑就中止，不代杀。
+        /// 读界面输入框当前值（没有该字段时回落到配置）
+        internal string FieldText(string key)
+        {
+            try
+            {
+                if (fields.ContainsKey(key) && fields[key] != null && !fields[key].IsDisposed)
+                    return (fields[key].Text ?? "").Trim();
+            }
+            catch { }
+            return (G.CfgGet(key) ?? "").Trim();
+        }
+
+        internal void StartMigration(Button self)
+        {
+            // R32：以界面当前输入为准（用户可能刚改过还没保存），不是旧配置值
+            string home = FieldText("ManagerHome");
+            string curDd = FieldText("DDBotDir"), curNap = FieldText("NapCatDir");
+            if (string.IsNullOrEmpty(home) || !Directory.Exists(home))
+            {
+                if (G.SuppressProcessLaunch) { G.Log("迁移：未配置主目录（隔离模式不弹选择框）"); return; }
+                using (var dlg = new FolderBrowserDialog())
+                {
+                    dlg.Description = "选择主目录（DDBOT 与 NapCat 会复制到它下面）";
+                    if (dlg.ShowDialog(this) != DialogResult.OK) { G.Log("迁移：用户取消选择主目录"); return; }
+                    home = dlg.SelectedPath;
+                }
+                // 选择后只填到输入框，确认迁移成功才落盘（取消/失败都不改 ini）
+                if (fields.ContainsKey("ManagerHome")) fields["ManagerHome"].Text = home;
+            }
+
+            Migration.Plan plan = Migration.BuildPlan(home, curDd, curNap);
+            if (!plan.Ok) { MessageBox.Show(plan.Error, "无法迁移", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (plan.SkipDd && plan.SkipNap) { MessageBox.Show("DDBOT 与 NapCat 已经在主目录下，无需迁移。", "迁移", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+
+            // 组件还在跑就不搬（不代杀、不碰个人 QQ）
+            if (Util.GetDDBotExe(plan.SrcDd) != null && Util.IsRunningFromDir(plan.SrcDd))
+            { MessageBox.Show("DDBOT 正在运行，请先正常退出它再迁移。", "迁移", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (Util.IsNapCatRunningFrom(plan.SrcNap))
+            { MessageBox.Show("NapCat 正在运行，请先正常退出它再迁移。", "迁移", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+
+            string preview =
+                "将复制以下组件到主目录（原目录保留，可回退）：" + Environment.NewLine + Environment.NewLine +
+                "DDBOT：" + plan.SrcDd + Environment.NewLine + "   → " + plan.DstDd + Environment.NewLine +
+                "NapCat：" + plan.SrcNap + Environment.NewLine + "   → " + plan.DstNap + Environment.NewLine + Environment.NewLine +
+                "只搬这两个组件；QQ号、登录凭据、配置与数据库都会一起带过去。" + Environment.NewLine +
+                "完成后组件保持关闭，需要你手动启动。是否继续？";
+            if (MessageBox.Show(preview, "迁移到主目录", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            self.Enabled = false;
+            G.Log("迁移：开始复制到主目录 " + home);
+            Task.Run(delegate
+            {
+                string detail;
+                bool ok = false;
+                try { ok = Migration.Execute(plan, delegate(string m) { G.Log("迁移：" + m); }, out detail); }
+                catch (Exception ex) { detail = "迁移异常：" + ex.Message; }
+                try
+                {
+                    if (IsDisposed) return;
+                    BeginInvoke(new Action(delegate
+                    {
+                        self.Enabled = true;
+                        FillFields();
+                        if (ok)
+                        {
+                            G.CfgSet("ManagerHome", home);
+                            Util.SaveCfg();
+                            G.Log("迁移：成功。" + detail);
+                            MessageBox.Show(detail + Environment.NewLine + Environment.NewLine +
+                                "组件当前未启动，请按需手动启动。", "迁移完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            G.Log("迁移：失败。" + detail);
+                            MessageBox.Show(detail, "迁移失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
         internal void ShowOverlay(string holeKey, string tip) { ShowOverlay(new string[] { holeKey }, tip); }
 
         internal void ShowOverlay(string[] holeKeys, string tip) { ShowOverlay(holeKeys, tip, false); }
@@ -533,6 +649,7 @@ namespace DDBOTManager
             lastBubbleTip = tip;
             LayoutBubble();
             overlayTip.Visible = true;
+            bubbleShown = true;
             overlayTip.BringToFront();
             // 🔴 分层遮罩立即同步 + 延迟一拍再同步（用户实测"首次进教程点检查更新无效、退出再进
             // 就正常"= 遮罩洞的时序问题）：首次 ShowOverlay 时页面可能刚切换、布局未落定，
@@ -541,8 +658,15 @@ namespace DDBOTManager
             try { BeginInvoke(new Action(delegate { LayoutBubble(); Onboarding.UpdateShroud(); })); } catch { }
         }
 
+        /// 气泡是否处于"已要求显示"状态。不能用 overlayTip.Visible 判断：
+        /// WinForms 里父窗体未 Show 时子控件的 Visible 恒为 false（回归不显示窗口）。
+        internal bool BubbleShowing { get { return bubbleShown && overlayTip != null && !overlayTip.IsDisposed; } }
+        /// 当前气泡文案（测试断言指向是否正确；不能叫 BubbleTip，会遮蔽同名控件类）
+        internal string BubbleTipText { get { return lastBubbleTip; } }
+
         internal void HideOverlay()
         {
+            bubbleShown = false;
             overlayHoles = null;
             if (overlayTip != null) overlayTip.Visible = false;
             Onboarding.UpdateShroud();   // 立即收起遮罩（不再误盖页面）
@@ -562,6 +686,7 @@ namespace DDBOTManager
         // 气泡定位：默认优先目标上方（尾巴朝下指向目标）；bubbleBelow=true 强制放所有洞之下
         // （尾巴朝上指 anchor）。横向对准 anchor 中心并夹在窗内。窗口 Resize 时延迟重算。
         private bool bubbleBelow = false;
+        private bool bubbleShown = false;   // 气泡是否已要求显示（与窗口可见性解耦，便于回归断言）
 
         private void LayoutBubble()
         {
@@ -684,6 +809,18 @@ namespace DDBOTManager
             return y;
         }
 
+        // Session completion already runs on the UI thread. General text fields live
+        // in fields; ctrls contains tutorial targets, not the NapCatQQ textbox.
+        internal void SyncNapCatQqFromSession(string qq, string previous)
+        {
+            TextBox box;
+            if (!fields.TryGetValue("NapCatQQ", out box) || box == null || box.IsDisposed) return;
+            // A user may be typing the next account while the HTTP result arrives.
+            // Only replace a field that still represents the previous saved value.
+            if (string.Equals(box.Text.Trim(), (previous ?? "").Trim(), StringComparison.Ordinal))
+                box.Text = qq;
+        }
+
         private void FillFields()
         {
             foreach (var kv in fields) kv.Value.Text = G.CfgGet(kv.Key);
@@ -742,12 +879,14 @@ namespace DDBOTManager
             else if (mt.Contains(".") && !mt.Contains(" ")) G.CfgSet("GithubMirror", "https://" + mt.TrimEnd('/') + "/");   // 域名形态补全 https 前缀
             else G.Log("镜像配置未识别（" + mt + "），保留原值 " + G.CfgGet("GithubMirror"));   // 🔴 不再静默改 auto 丢掉用户输入
             G.CfgSet("ManagerHome", upHomeDir.Text.Trim());
-            if (!Util.SaveCfg()) return;
-            G.Log("配置已保存到 " + G.IniPath);
-            if (Util.WriteNotifyConf())
+            bool iniChanged;
+            if (!Util.SaveCfgWithStatus(out iniChanged)) return;
+            G.Log(iniChanged ? "配置已保存到 " + G.IniPath : "配置内容相同，未改动 " + G.IniPath);
+            bool notifyChanged;
+            if (Util.WriteNotifyConfWithStatus(out notifyChanged))
             {
                 string cp = Util.GetNotifyConfPath();
-                G.Log("已同步配置到 " + cp);
+                G.Log(notifyChanged ? "已同步配置到 " + cp : "通知配置内容相同，未改动 " + cp);
             }
             else G.Log("notify.conf 同步失败（请确认 DDBOT 目录已配置）");
             Util.ResolveAllPaths();
@@ -1428,11 +1567,20 @@ namespace DDBOTManager
             return result;
         }
 
-        public static void SetTokenAndSave(string token)
+        /// 写入 GitHub Token 并落盘。返回 false 表示落盘失败（内存已回滚）。
+        /// 调用方必须消费返回值——旧实现返回 void，落盘失败也照样记录"已保存"。
+        public static bool SetTokenAndSave(string token)
         {
+            string old = G.CfgGet("GithubToken");
             G.CfgSet("GithubToken", token);
-            Util.SaveCfg();
+            if (!Util.SaveCfg())
+            {
+                G.CfgSet("GithubToken", old ?? "");   // 回滚，避免内存与磁盘不一致
+                G.Log("GitHub Token 保存失败，已恢复原值（请检查配置文件是否可写）");
+                return false;
+            }
             if (Instance != null && !Instance.IsDisposed) Instance.fields["GithubToken"].Text = token;
+            return true;
         }
 
         // ================= 清除下载缓存 =================
@@ -1702,12 +1850,19 @@ namespace DDBOTManager
                 Color hot = MainForm.Accent;
                 TextRenderer.DrawText(e.Graphics, PrevText, bf, prevRect, prevHover ? hot : dim);
                 TextRenderer.DrawText(e.Graphics, NextText, bf, nextRect, nextHover ? hot : dim);
+                // R27-A（用户指定文案）：跳步小字提示——按钮行左侧，不与主文案/按钮重叠
+                Size hintSz = TextRenderer.MeasureText(SkipHintText, hintFont);
+                var hintRect = new Rectangle(PadX, by + (18 - hintSz.Height) / 2, hintSz.Width, hintSz.Height);
+                TextRenderer.DrawText(e.Graphics, SkipHintText, hintFont, hintRect, Color.FromArgb(150, 150, 150));
             }
         }
 
         // 跳步按钮（命中区随 Paint 更新；点击经 OnMouseClick 触发事件——教程 Onboarding 订阅）
         internal const string PrevText = "< 上一步";
         internal const string NextText = "下一步 >";
+        // R27-A：用户指定文案的跳步小字（清晰但不抢主文案）
+        internal const string SkipHintText = "需要跳过再点击这里，正常不需要点击右边的按钮";
+        internal static readonly Font hintFont = new Font("Microsoft Sans Serif", 8f);
         internal const int BtnRowH = 22;
         private Rectangle prevRect = Rectangle.Empty, nextRect = Rectangle.Empty;
         private bool prevHover, nextHover;
@@ -1749,9 +1904,15 @@ namespace DDBOTManager
 
         public static Size Measure(string text, int maxW)
         {
-            Font f = new Font("Microsoft Sans Serif", 9.75f, FontStyle.Bold);
-            Size t = TextRenderer.MeasureText(text, f, new Size(maxW - PadX * 2, 0), TextFormatFlags.WordBreak);
-            return new Size(Math.Min(maxW, t.Width + PadX * 2 + 2), t.Height + PadY * 2 + TailH + 2 + BtnRowH);
+            using (Font f = new Font("Microsoft Sans Serif", 9.75f, FontStyle.Bold))
+            using (Font bf = new Font("Microsoft Sans Serif", 8.25f))
+            {
+                Size t = TextRenderer.MeasureText(text, f, new Size(maxW - PadX * 2, 0), TextFormatFlags.WordBreak);
+                int footerWidth = PadX * 2 + TextRenderer.MeasureText(SkipHintText, hintFont).Width
+                    + TextRenderer.MeasureText(PrevText, bf).Width + TextRenderer.MeasureText(NextText, bf).Width + 26;
+                return new Size(Math.Min(maxW, Math.Max(footerWidth, t.Width + PadX * 2 + 2)),
+                    t.Height + PadY * 2 + TailH + 2 + BtnRowH);
+            }
         }
     }
 }
