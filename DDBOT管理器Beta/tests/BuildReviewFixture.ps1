@@ -1,4 +1,4 @@
-# BuildReviewFixture.ps1 -- ALAS theme review screenshot fixture runner (2026-10-17).
+﻿# BuildReviewFixture.ps1 -- ALAS theme review screenshot fixture runner (2026-10-17).
 # Builds BetaUiReviewFixture from tests/UiPolishRegressionTests.cs (real WinForms +
 # CopyFromScreen native screenshots: home/versions/subscriptions/minimum/wide,
 # synthetic data only; no relay/keepalive/real components).
@@ -10,7 +10,7 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Use a new output directory; existing evidence must be retained.' }
 [IO.Directory]::CreateDirectory($output) | Out-Null
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$files = @('Util.cs','Net.cs','Versions.cs','Main.cs','ConfigForm.cs','BotConfig.cs','SubsPage.cs','Templates.cs','Onboarding.cs') | ForEach-Object { Join-Path $source $_ }
+$files = @('Util.cs','Net.cs','Versions.cs','Main.cs','ConfigForm.cs','BotConfig.cs','SubsPage.cs','Templates.cs','Onboarding.cs','CommandsPage.cs','CommandsPageUI.cs') | ForEach-Object { Join-Path $source $_ }
 # BetaUiReviewFixture needs Assert/Run from the partial class family -- compile ALL test files
 # (same set as run-tests.ps1; /main selects BetaUiReviewFixture as the entry point)
 $tests = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName })

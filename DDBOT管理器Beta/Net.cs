@@ -1,6 +1,7 @@
 // Net.cs - 下载器、GitHub API、邮件中继（SMTP 465/587/25 容错）、通知发送、WS 注入、Device Flow
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
@@ -179,6 +180,39 @@ namespace DDBOTManager
             catch { return null; }
         }
 
+        /// 二进制 GET（二维码 PNG 等）：HttpGet 会把 body 按 UTF-8 解成 string，图片会被损坏，
+        /// 所以取图必须走这里拿原始字节。statusCode=0 且返回 null 表示网络层失败。
+        public static byte[] HttpGetBytes(string url, Dictionary<string, string> headers, int timeoutMs, out int statusCode, out string errText)
+        {
+            statusCode = 0; errText = null;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.UserAgent = "DDBOT-Manager";
+                req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
+                ApplyRequestHeaders(req, headers, null);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    statusCode = (int)resp.StatusCode;
+                    using (var rs = resp.GetResponseStream())
+                    using (var ms = new MemoryStream())
+                    {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = rs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                        return ms.ToArray();
+                    }
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse er = wex.Response as HttpWebResponse;
+                if (er != null) statusCode = (int)er.StatusCode;
+                errText = wex.Message;
+                return null;
+            }
+            catch (Exception ex) { errText = ex.Message; return null; }
+        }
+
         /// 只取响应头（HEAD）：GitHub 用 Link 头里的 rel="last" 给出**分页总页数**，
         /// 据此换算真实总数——否则 per_page=100 会被当成"仓库一共 100 个版本"（2026-10-09 用户反馈）。
         public static bool FetchHeaders(string url, string token, int timeoutMs, out Dictionary<string, string> respHeaders)
@@ -329,8 +363,10 @@ namespace DDBOTManager
                 }
                 G.Log("Token 重试验证仍为 401，确认已失效（" + (tok.Length > 12 ? tok.Substring(0, 12) + "…" : tok) + "）");
             }
-            ConfigForm.SetTokenAndSave("");
-            G.Log("失效 Token 已自动清除（ini + 输入框）——请点『登录获取』重新授权");
+            if (ConfigForm.SetTokenAndSave(""))
+                G.Log("失效 Token 已自动清除（ini + 输入框）——请点『登录获取』重新授权");
+            else
+                G.Log("失效 Token 清除失败（配置文件不可写或被占用），请手动清空后重新授权");
             G.Ui(delegate
             {
                 string cid = Util.GetGithubClientId();
@@ -579,6 +615,458 @@ namespace DDBOTManager
             return nv;
         }
 
+        // ================= 控制接口的 15630 入站连接探针（DDM-P01） =================
+        // 语义：DDBOT 在本机 <DDBotWsAddr> 上监听，NapCat 主动连入（WS 模式，wsclient.go:222 服务端只保留最后一条）。
+        // 这里只问"本机是否有一条已建立的 TCP 连接落在那台主机的那个端口上"。
+        // 🔴 不能复用 OfflineWS：那是管理器自己抢占 15630 的注入连接（Net.cs:1111），
+        //    它存在恰恰说明 NapCat 没连上，语义正好相反。
+        public static bool HasInboundWsConnection()
+        {
+            string addr = G.CfgGet("DDBotWsAddr");
+            if (string.IsNullOrEmpty(addr)) addr = "127.0.0.1:15630";
+            string host = addr;
+            int port = 15630;
+            int sep = addr.LastIndexOf(':');
+            if (sep > 0)
+            {
+                host = addr.Substring(0, sep).Trim();
+                int.TryParse(addr.Substring(sep + 1).Trim(), out port);
+            }
+            if (host.Length == 0) host = "127.0.0.1";
+            if (port <= 0 || port > 65535) port = 15630;
+            if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) || host == ".") host = "127.0.0.1";
+
+            System.Net.IPAddress target;
+            // 主机名不回溯 DNS（同步解析会拖住控制接口线程），只有字面 IP 才能精确比对
+            if (!System.Net.IPAddress.TryParse(host, out target)) return false;
+            if (target.Equals(System.Net.IPAddress.Any) || target.Equals(System.Net.IPAddress.IPv6Any)) target = System.Net.IPAddress.Loopback;
+            if (target.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && target.IsIPv4MappedToIPv6)
+                target = target.MapToIPv4();
+
+            try
+            {
+                System.Net.NetworkInformation.TcpConnectionInformation[] conns =
+                    System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections();
+                for (int i = 0; i < conns.Length; i++)
+                {
+                    var c = conns[i];
+                    if (c.State != System.Net.NetworkInformation.TcpState.Established) continue;
+                    // DDBOT 是本机服务端：本地端点 = 监听地址:端口，远端端点 = NapCat 的临时端口
+                    if (c.LocalEndPoint.Port != port) continue;
+                    if (target.Equals(System.Net.IPAddress.Any) || target.Equals(c.LocalEndPoint.Address)) return true;
+                }
+            }
+            catch { return false; }
+            return false;
+        }
+
+        // ================= HTTP 控制接口（DDM-P01 · 本机 127.0.0.1，仅回环） =================
+        // 安全边界（三专家评审 B1-B5 定稿，改动前请先读）：
+        //   · 只绑 127.0.0.1 + 校验 RemoteEndPoint，非回环一律 403
+        //   · 令牌只从 X-DDM-Token 头取，**不支持 ?token= 查询串**（查询串会进代理 Referer、
+        //     访问日志与浏览器历史，GET 端点还能被网页 <img src> 静默触发 = CSRF）
+        //   · 令牌校验在路径分发之前，无令牌/错令牌**同状态码同固定响应体**
+        //   · 启动失败只记日志降级，绝不 MessageBox/Environment.Exit（中继那套吞掉整个管理器）
+        //   · 重启类不新增自己的防重入锁，直接映射既有 DDBotRestartBusy/NapCatRestartBusy/
+        //     DDScrRestartBusy 的 RestartOutcome，避免"双轨锁 → 假成功"
+        public static HttpListener CtrlListener = null;
+        public static Thread CtrlThread = null;
+        public static volatile bool CtrlRunning = false;
+        // 最近一次控制请求的审计口径（测试与排障读取，不参与鉴权）
+        public static volatile string CtrlLastPath = "";
+
+        private const string CtrlForbiddenBody = "{\"code\":403,\"data\":null,\"message\":\"forbidden\"}";
+        // 令牌校验缓存：避免每请求都去配置文件哈希比对
+        private static string ctrlTokenCached = null;
+        private static readonly object CtrlTokenLock = new object();
+
+        // 首启生成令牌并写回 ini（Guid "N" = 32 位十六进制随机串）。
+        // 写入失败必须让调用方知道：令牌没落盘下次启动会变，监听器不能起。
+        public static string CtrlEnsureToken()
+        {
+            lock (CtrlTokenLock)
+            {
+                string t = G.CfgGet("CtrlToken");
+                if (t != null) t = t.Trim();
+                if (!string.IsNullOrEmpty(t) && t.Length >= 16)
+                {
+                    ctrlTokenCached = t;
+                    return t;
+                }
+                t = Guid.NewGuid().ToString("N");
+                G.CfgSet("CtrlToken", t);
+                ctrlTokenCached = t;
+                try
+                {
+                    Util.SaveCfg();
+                    G.Log("控制接口：已生成访问令牌并写入配置文件（CtrlToken）");
+                }
+                catch (Exception ex)
+                {
+                    G.Log("控制接口：令牌写入配置文件失败（" + ex.Message + "），控制接口不启动");
+                    return null;
+                }
+                return t;
+            }
+        }
+
+        private static bool CtrlTokenMatches(HttpListenerContext ctx)
+        {
+            string want = ctrlTokenCached;
+            if (string.IsNullOrEmpty(want)) return false;
+            string got = ctx.Request.Headers["X-DDM-Token"];
+            if (string.IsNullOrEmpty(got)) return false;
+            byte[] a = Encoding.UTF8.GetBytes(got.Trim());
+            byte[] b = Encoding.UTF8.GetBytes(want);
+            if (a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        private static bool CtrlIsLoopback(HttpListenerContext ctx)
+        {
+            try
+            {
+                IPAddress ip = ctx.Request.RemoteEndPoint.Address;
+                if (ip == null) return false;
+                if (IPAddress.IsLoopback(ip)) return true;
+                if (ip.IsIPv4MappedToIPv6) return IPAddress.IsLoopback(ip.MapToIPv4());
+                return false;
+            }
+            catch { return false; }
+        }
+
+        public static bool CtrlStart()
+        {
+            CtrlStop();
+            if (G.CfgGet("CtrlEnabled") != "1")
+            {
+                G.Log("控制接口未启用（CtrlEnabled≠1），跳过");
+                return false;
+            }
+            int cp;
+            string portStr = G.CfgGet("CtrlPort");
+            if (!int.TryParse(portStr, out cp) || cp < 1 || cp > 65535)
+            {
+                cp = 8788;
+                G.CfgSet("CtrlPort", "8788");
+                G.Log("CtrlPort 配置无效（" + portStr + "），已回落默认 8788");
+            }
+            string token = CtrlEnsureToken();
+            if (string.IsNullOrEmpty(token)) return false;   // 令牌没落盘 → 不启动（否则重启即失联）
+            string prefix = "http://127.0.0.1:" + cp + "/";
+            try
+            {
+                CtrlListener = new HttpListener();
+                CtrlListener.Prefixes.Add(prefix);
+                CtrlListener.Start();
+            }
+            catch (Exception ex)
+            {
+                // 🔴 绝不照抄中继的 MessageBox + Environment.Exit(0)：那会连带干掉托盘和保活
+                G.Log("控制接口启动失败（端口 " + cp + " 可能被占用）：" + ex.Message + "，管理器继续运行");
+                try { if (CtrlListener != null) CtrlListener.Close(); } catch { }
+                CtrlListener = null;
+                CtrlRunning = false;
+                return false;
+            }
+            CtrlRunning = true;
+            CtrlThread = new Thread(CtrlLoop);
+            CtrlThread.IsBackground = true;
+            CtrlThread.Start();
+            G.Log("控制接口已启动 (" + prefix + "，令牌见配置文件 CtrlToken)");
+            return true;
+        }
+
+        public static void CtrlStop()
+        {
+            CtrlRunning = false;
+            try { if (CtrlListener != null) { CtrlListener.Stop(); CtrlListener.Close(); } } catch { }
+            CtrlListener = null;
+        }
+
+        private static void CtrlLoop()
+        {
+            // 串行处理（与中继同构）：每请求独立 try/catch，任何异常都不允许掀翻循环
+            HttpListener listener = CtrlListener;
+            while (CtrlRunning && listener != null && listener.IsListening)
+            {
+                HttpListenerContext ctx = null;
+                try { ctx = listener.GetContext(); } catch { break; }
+                try
+                {
+                    CtrlDispatch(ctx);
+                }
+                catch (Exception ex)
+                {
+                    G.Log("控制接口处理异常: " + ex.Message);
+                    try { CtrlWriteJson(ctx, 500, "{\"code\":500,\"data\":null,\"message\":\"internal error\"}"); } catch { }
+                }
+                try { ctx.Response.Close(); } catch { }
+            }
+        }
+
+        private static void CtrlWriteJson(HttpListenerContext ctx, int status, string body)
+        {
+            byte[] buf = Encoding.UTF8.GetBytes(body);
+            ctx.Response.StatusCode = status;
+            ctx.Response.ContentType = "application/json; charset=utf-8";
+            ctx.Response.Headers["Cache-Control"] = "no-store";
+            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            ctx.Response.ContentLength64 = buf.Length;
+            ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+        }
+
+        private static string J(string s)
+        {
+            // 只做最小必要转义，其余交给调用方给的已是合法片段
+            if (s == null) s = "";
+            StringBuilder sb = new StringBuilder(s.Length + 8);
+            foreach (char c in s)
+            {
+                if (c == '"' || c == '\\') { sb.Append('\\'); sb.Append(c); }
+                else if (c == '\r') sb.Append("\\r");
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\t') sb.Append("\\t");
+                else if (c < ' ') sb.Append(' ');
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static void CtrlDispatch(HttpListenerContext ctx)
+        {
+            // ① 回环校验 —— 非本机来源连令牌都不给机会
+            if (!CtrlIsLoopback(ctx))
+            {
+                G.Log("控制接口拒绝非本机来源: " + ctx.Request.RemoteEndPoint);
+                CtrlWriteJson(ctx, 403, CtrlForbiddenBody);
+                return;
+            }
+            // ② 令牌校验必须在路径分发之前，且 6 个端点全覆盖
+            if (!CtrlTokenMatches(ctx))
+            {
+                CtrlWriteJson(ctx, 403, CtrlForbiddenBody);
+                return;
+            }
+            string path = (ctx.Request.Url.AbsolutePath ?? "/").TrimEnd('/');
+            if (path.Length == 0) path = "/";
+            string method = ctx.Request.HttpMethod ?? "GET";
+            CtrlLastPath = method + " " + path;
+            NameValueCollection q = ParseQuery(ctx.Request.Url.Query);
+
+            if (path == "/api/status")
+            {
+                if (method != "GET") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlWriteJson(ctx, 200, "{\"code\":0,\"data\":" + CtrlStatusJson() + "}");
+                return;
+            }
+            if (path == "/api/log/tail")
+            {
+                if (method != "GET") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlWriteJson(ctx, 200, "{\"code\":0,\"data\":" + CtrlLogTailJson(q) + "}");
+                return;
+            }
+            if (path == "/api/screenshot")
+            {
+                if (method != "GET") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlScreenshot(ctx, q);
+                return;
+            }
+            if (path.StartsWith("/api/restart/"))
+            {
+                if (method != "POST") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                string target = path.Substring("/api/restart/".Length).Trim().ToLowerInvariant();
+                CtrlWriteJson(ctx, 200, CtrlRestartJson(target));
+                return;
+            }
+            if (path == "/api/napcat/recover")
+            {
+                if (method != "POST") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlWriteJson(ctx, 200, CtrlNapCatRecoverJson());
+                return;
+            }
+            if (path == "/api/notify/test")
+            {
+                if (method != "POST") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlWriteJson(ctx, 200, CtrlNotifyTestJson());
+                return;
+            }
+            CtrlWriteJson(ctx, 404, "{\"code\":404,\"data\":null,\"message\":\"not found\"}");
+        }
+
+        // ---- /api/status：独立 DTO，绝不扩 MonitorSnap（MonitorLoop 每拍整体重建，加字段会被清零） ----
+        private static string CtrlStatusJson()
+        {
+            MonitorSnap s = null;
+            try { s = MainForm.SnapCopy(); } catch { }
+            StringBuilder sb = new StringBuilder(512);
+            sb.Append('{');
+            sb.Append("\"ready\":").Append(s != null && s.Ready ? "true" : "false");
+            sb.Append(",\"ddbot\":{\"running\":").Append(s != null && s.DdRunning ? "true" : "false")
+              .Append(",\"pid\":").Append(s != null ? s.DdPid.ToString() : "0")
+              .Append(",\"text\":\"").Append(J(s != null ? s.DdText : "")).Append("\"}");
+            sb.Append(",\"napcat\":{\"running\":").Append(s != null && s.NapRunning ? "true" : "false")
+              .Append(",\"text\":\"").Append(J(s != null ? s.NapText : "")).Append("\"}");
+            sb.Append(",\"ddscreen\":{\"running\":").Append(s != null && s.DdsRunning ? "true" : "false")
+              .Append(",\"text\":\"").Append(J(s != null ? s.DdsText : "")).Append("\"}");
+            sb.Append(",\"server\":\"").Append(J(s != null ? s.ServerText : "")).Append('"');
+
+            // 管理器自身进程
+            int pid = 0, sess = 0;
+            try { pid = Process.GetCurrentProcess().Id; } catch { }
+            try { sess = Process.GetCurrentProcess().SessionId; } catch { }
+            sb.Append(",\"manager\":{\"pid\":").Append(pid).Append(",\"sessionId\":").Append(sess).Append('}');
+
+            // QQ 进程
+            int[] qq = new int[0];
+            try { qq = Util.GetProcessIdsByName("QQ"); } catch { if (qq == null) qq = new int[0]; }
+            sb.Append(",\"qq\":{\"running\":").Append(qq.Length > 0 ? "true" : "false").Append(",\"pids\":[").Append(JoinInts(qq)).Append("]}");
+
+            // 15630 连接态：只认"有没有一条连着我方监听端口的连接"，不认 OfflineWS（那是管理器自己的注入连接）
+            bool wsRin = false;
+            try { wsRin = Net.HasInboundWsConnection(); } catch { }
+            sb.Append(",\"ws\":{\"connected\":").Append(wsRin ? "true" : "false")
+              .Append(",\"addr\":\"").Append(J(Util.SafeCfg("DDBotWsAddr"))).Append("\"}");
+
+            // 二维码 mtime
+            string qr = "";
+            long qrTicks = 0;
+            try { qr = Util.EffectiveQrPngPath(); if (!string.IsNullOrEmpty(qr) && File.Exists(qr)) qrTicks = File.GetLastWriteTimeUtc(qr).Ticks; } catch { }
+            sb.Append(",\"qr\":{\"path\":\"").Append(J(qr)).Append("\",\"mtimeTicks\":").Append(qrTicks).Append('}');
+
+            // 冷却/静默标志
+            long mute = 0, qrCool = 0, recoverCool = 0;
+            try { mute = MainForm.SafeTicks(delegate { return G.NapCatMuteUntil; }); } catch { }
+            try { qrCool = MainForm.SafeTicks(delegate { return G.LastQrNotifyAt; }); } catch { }
+            try { recoverCool = MainForm.SafeTicks(delegate { return G.NapCatRecoverAt; }); } catch { }
+            sb.Append(",\"cooldown\":{\"napCatMuteUntilTicks\":").Append(mute)
+              .Append(",\"lastQrNotifyTicks\":").Append(qrCool)
+              .Append(",\"napCatRecoverTicks\":").Append(recoverCool)
+              .Append(",\"recoverFail\":").Append(G.NapCatRecoverFail)
+              .Append('}');
+
+            sb.Append(",\"napAlive\":").Append(Util.SafeBool(delegate { return Util.IsNapCatAlive(null); }) ? "true" : "false");
+            sb.Append('}');
+            return sb.ToString();
+        }
+
+        private static string JoinInts(int[] a)
+        {
+            if (a == null || a.Length == 0) return "";
+            StringBuilder sb = new StringBuilder(a.Length * 6);
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(a[i]);
+            }
+            return sb.ToString();
+        }
+
+        private static string CtrlLogTailJson(NameValueCollection q)
+        {
+            int n;
+            if (!int.TryParse(q["n"], out n)) n = 50;
+            if (n < 1) n = 1;
+            if (n > 500) n = 500;   // 夹紧：不允许一次把整个队列端出去、也不允许 n=0 空转
+            string[] all;
+            long ver;
+            all = G.DrainLog(out ver);   // 快照，不改队列
+            int start = all.Length > n ? all.Length - n : 0;
+            StringBuilder sb = new StringBuilder(64 + n * 48);
+            sb.Append("{\"total\":").Append(all.Length).Append(",\"version\":").Append(ver).Append(",\"lines\":[");
+            for (int i = start; i < all.Length; i++)
+            {
+                if (i > start) sb.Append(',');
+                sb.Append('"').Append(J(all[i])).Append('"');
+            }
+            sb.Append("]}");
+            return sb.ToString();
+        }
+
+        private static string CtrlRestartJson(string target)
+        {
+            MainForm.RestartOutcome o;
+            if (target == "ddbot") o = MainForm.RestartFromApi(0);
+            else if (target == "napcat") o = MainForm.RestartFromApi(1);
+            else if (target == "ddscreen") o = MainForm.RestartFromApi(2);
+            else if (target == "all") o = MainForm.RestartFromApi(3);
+            else return "{\"code\":404,\"data\":null,\"message\":\"unknown restart target\"}";
+            string name = target;
+            G.Log("[ctrl] POST /api/restart/" + name + " -> " + o);
+            int code;
+            string msg;
+            if (o == MainForm.RestartOutcome.Started) { code = 0; msg = "started"; }
+            else if (o == MainForm.RestartOutcome.BusySkipped) { code = 409; msg = "busy"; }
+            else { code = 412; msg = "precondition failed"; }
+            return "{\"code\":" + code + ",\"data\":{\"target\":\"" + J(name) + "\",\"outcome\":\"" + o + "\"},\"message\":\"" + msg + "\"}";
+        }
+
+        private static string CtrlNapCatRecoverJson()
+        {
+            bool ok = false;
+            try { ok = MainForm.RecoverNapCatFromApi(); } catch (Exception ex) { G.Log("[ctrl] napcat/recover 异常: " + ex.Message); }
+            G.Log("[ctrl] POST /api/napcat/recover -> " + (ok ? "accepted" : "rejected"));
+            if (!ok) return "{\"code\":412,\"data\":null,\"message\":\"recover not started (isolation, busy, or cooldown)\"}";
+            return "{\"code\":0,\"data\":{\"accepted\":true},\"message\":\"accepted\"}";
+        }
+
+        private static string CtrlNotifyTestJson()
+        {
+            try { SendNotifyAsync("管理器测试通知", "这是一条来自 HTTP 控制接口的测试通知（" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "）"); }
+            catch (Exception ex) { G.Log("[ctrl] notify/test 异常: " + ex.Message); return "{\"code\":500,\"data\":null,\"message\":\"notify dispatch failed\"}"; }
+            G.Log("[ctrl] POST /api/notify/test -> 已投递后台发送");
+            return "{\"code\":0,\"data\":{\"queued\":true},\"message\":\"queued\"}";
+        }
+
+        // 截图：整屏 CopyFromScreen -> JPEG -> base64（?q= 夹紧 [1,100]）
+        private static void CtrlScreenshot(HttpListenerContext ctx, NameValueCollection q)
+        {
+            int quality = 70;
+            string qs = q["q"];
+            int qv;
+            if (!string.IsNullOrEmpty(qs) && int.TryParse(qs, out qv))
+            {
+                quality = qv < 1 ? 1 : (qv > 100 ? 100 : qv);
+            }
+            try
+            {
+                System.Drawing.Rectangle r = System.Windows.Forms.SystemInformation.VirtualScreen;
+                long tag = 0L;
+                using (System.Drawing.Bitmap bmp = new System.Drawing.Bitmap(r.Width, r.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    using (System.Drawing.Graphics g = System.Drawing.Graphics.FromImage(bmp))
+                        g.CopyFromScreen(r.Left, r.Top, 0, 0, r.Size);
+                    using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+                    {
+                        System.Drawing.Imaging.ImageCodecInfo[] codecs = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders();
+                        System.Drawing.Imaging.ImageCodecInfo jpg = null;
+                        foreach (System.Drawing.Imaging.ImageCodecInfo ci in codecs)
+                            if (ci.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid) { jpg = ci; break; }
+                        using (System.Drawing.Imaging.EncoderParameters p = new System.Drawing.Imaging.EncoderParameters(1))
+                        {
+                            p.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
+                            bmp.Save(ms, jpg, p);
+                        }
+                        tag = ms.Length;
+                        string b64 = Convert.ToBase64String(ms.ToArray());
+                        string body = "{\"code\":0,\"data\":{\"format\":\"jpeg\",\"quality\":" + quality
+                            + ",\"width\":" + r.Width + ",\"height\":" + r.Height
+                            + ",\"bytes\":" + tag + ",\"base64\":\"" + b64 + "\"}}";
+                        CtrlWriteJson(ctx, 200, body);
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                G.Log("[ctrl] 截图失败: " + ex.Message);
+                CtrlWriteJson(ctx, 500, "{\"code\":500,\"data\":null,\"message\":\"screenshot failed\"}");
+            }
+        }
+
+
         // SMTP 465 隐式 SSL 原生客户端（SmtpClient 不支持 465，必须 SslStream 手写会话）
         public static void SendSmtp465(string to, string subject, string bodyText)
         {
@@ -716,7 +1204,7 @@ namespace DDBOTManager
         {
             if (G.CfgGet("InjectOffline") != "1")
             {
-                G.Log("注入掉线事件：未启用（InjectOffline='" + G.CfgGet("InjectOffline") + "'，需设为 1）");
+                G.Log("掉线事件注入未开启（设置→组件路径 可开启；不影响正常使用）");
                 return false;
             }
             if (string.IsNullOrEmpty(G.CfgGet("DDBotWsAddr"))) { G.Log("注入掉线事件：未配置 DDBOT WS 地址"); return false; }
@@ -728,7 +1216,7 @@ namespace DDBOTManager
                     // 旧连接已失效（NapCat 重连抢占/服务端断开）：清掉重建，避免拿死连接发帧
                     if (ws != null) { try { ws.Abort(); } catch { } try { ws.Dispose(); } catch { } OfflineWS = null; }
                     ClientWebSocket cws = new ClientWebSocket();
-                    ws = cws;   // 先挂上引用：ConnectAsync 抛异常时 catch 里也能 Abort/Dispose，不泄漏 socket
+                    ws = cws;   // 先挂引用：ConnectAsync 抛异常时 catch 里也能释放，不泄漏 socket
                     G.Log("注入 bot_offline 事件到 DDBOT (ws://" + G.CfgGet("DDBotWsAddr") + "/)...");
                     if (!string.IsNullOrEmpty(G.CfgGet("DDBotWsToken")))
                         cws.Options.SetRequestHeader("Authorization", "Bearer " + G.CfgGet("DDBotWsToken"));
@@ -740,13 +1228,12 @@ namespace DDBOTManager
                     OfflineWS = ws;
                 }
                 // 🔴 即使已有连接也必须每轮重发一帧：原实现 OfflineWS!=null 直接 return true，
-                //    自动重启冷却期内（NapCatQrRecover 提前 return 不断 WS）后续掉线一帧都不发，静默。
+                //    自动重启冷却期内后续掉线一帧都不发，静默。
                 long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
                 string frame = "{\"post_type\":\"notice\",\"notice_type\":\"bot_offline\",\"sub_type\":\"\",\"self_id\":0,\"user_id\":0,\"time\":" + ts + "}";
                 byte[] bytes = Encoding.UTF8.GetBytes(frame);
                 ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None).GetAwaiter().GetResult();
-                // 🔴 措辞修正：SendAsync 只把帧交给本机内核缓冲，DDBOT 异步读取后才算送达；
-                //    是否真正触发 offline 模板以 DDBOT 日志/offline_notify.log 为准（2026-11-20 实锤）。
+                // 🔴 SendAsync 只把帧交给本机内核缓冲；是否触发 offline 模板以 DDBOT 日志/offline_notify.log 为准。
                 G.Log("  bot_offline 帧已写入 WS（" + bytes.Length + " 字节；DDBOT 异步消费，执行结果以其日志/offline_notify.log 为准）");
                 return true;
             }
@@ -765,16 +1252,29 @@ namespace DDBOTManager
         // ================= GitHub Device Flow（后台轮询，UI 不卡） =================
         public static void StartDeviceFlow(string clientId)
         {
+            int gen;
             lock (G.ResLock)
             {
                 if (G.DevFlowBusy) return;
                 G.DevFlowBusy = true;
                 G.DevFlowCancel = false;
+                G.DevFlowGen++;   // R14：新会话代次（取消/关闭/迟到结果据此作废）
+                gen = G.DevFlowGen;
+                MainForm.ResetDeviceFlowSession();   // R02：新一轮授权，清掉上一轮结束标记
             }
             G.Log("GitHub 登录：正在请求设备码...");
             Task.Run(delegate
             {
-                Action<DevFlowResult> set = delegate(DevFlowResult r) { lock (G.ResLock) { G.PendingDevFlow = r; } };
+                // R14：结果发布前核对会话代次——取消/新会话后旧 done/code/error 一律丢弃
+                Action<DevFlowResult> set = delegate(DevFlowResult r)
+                {
+                    r.Gen = gen;
+                    lock (G.ResLock)
+                    {
+                        if (G.DevFlowGen != gen) return;   // 本会话已作废（用户取消/新会话/窗已关）
+                        G.PendingDevFlow = r;
+                    }
+                };
                 try
                 {
                     string body = "client_id=" + Uri.EscapeDataString(clientId) + "&scope=repo";

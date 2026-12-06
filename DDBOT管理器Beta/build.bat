@@ -17,10 +17,10 @@ if not exist "%CSC%" (
   /resource:avatars\04-night.png,DDBOTManager.Avatars.04-night.png ^
   /resource:avatars\06-normal.png,DDBOTManager.Avatars.06-normal.png ^
   /resource:avatars\06-night.png,DDBOTManager.Avatars.06-night.png ^
-  /out:DDBOTManagerBeta.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs
+  /out:DDBOTManagerBeta.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs
 if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1
 )
-echo Build OK: DDBOTManagerBeta.exe
+echo Build OK 0 error - DDBOTManagerBeta.exe
 endlocal

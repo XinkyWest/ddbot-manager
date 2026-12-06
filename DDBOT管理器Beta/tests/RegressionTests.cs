@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -9,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 using DDBOTManager;
 
 namespace DDBOTManagerTests
@@ -23,7 +25,20 @@ namespace DDBOTManagerTests
         {
             // 🔴 探针模式：跳过 PE 自检与真实启动（测试假包/假 exe 本非有效 PE——2026-10-17）
             G.SuppressProcessLaunch = true;
-            if (args.Length != 2) { Console.Error.WriteLine("Usage: RegressionTests.exe <new-sandbox-directory> <results.json>"); return 2; }
+            // R9S-010 窗口夹具子进程模式：本 exe 自我重开为 WinForms 计数窗（FormClosing 计数
+            // 并取消，收到 exit.flag 才真退）——父用例借此断言 StopProcessGraceful 在身份
+            // 缺失/不一致时 0 次 WM_CLOSE（无窗口假进程证明不了 CloseMainWindow 路径）
+            if (args.Length == 2 && args[0] == "--window-guard-child")
+            {
+                return WindowGuardChild(args[1]);
+            }
+            // R11-010 微博看图窗屏蔽 RED/GREEN 夹具：标题从 <flagDir>\title.txt 读，
+            // FormClosing 写 closed 旗标（被安全规则关窗时可观测），exit.flag 才自退
+            if (args.Length == 2 && args[0] == "--titled-child")
+            {
+                return TitledChildWindow(args[1]);
+            }
+            if (args.Length != 2 && args.Length != 3) { Console.Error.WriteLine("Usage: RegressionTests.exe <new-sandbox-directory> <results.json> [case-id-filter]"); return 2; }
             root = Path.GetFullPath(args[0]);
             if (Directory.Exists(root) || File.Exists(root)) { Console.Error.WriteLine("Sandbox must not already exist."); return 2; }
             Directory.CreateDirectory(root);
@@ -35,6 +50,7 @@ namespace DDBOTManagerTests
                 Directory.CreateDirectory(temp);
                 Environment.SetEnvironmentVariable("TEMP", temp);
                 Environment.SetEnvironmentVariable("TMP", temp);
+                if (args.Length > 2 && !string.IsNullOrEmpty(args[2])) Only = args[2];
                 Run("AUTO-LOG-001", "首次写入保留已有日志", ExistingLog);
                 Run("AUTO-LOG-002", "并发日志不丢行且不产生伪写入失败", ConcurrentLog);
                 Run("AUTO-LOG-003", "超过阈值的历史日志轮转而非清空", RotateLog);
@@ -52,6 +68,7 @@ namespace DDBOTManagerTests
                 Run("AUTO-CFG-001", "ini中文与等号值往返", IniRoundTrip);
                 Run("AUTO-CFG-002", "notify.conf位于根目录且非法冷却回落", NotifyConf);
                 Run("AUTO-CFG-003", "空配置的自动行为默认值", DefaultsCheck);
+                Run("AUTO-CFG-004", "配置与通知同步相同内容不改写且不同内容原子覆盖", SyncWriteIdempotent);
                 Run("AUTO-NET-001", "对象根与数组根的嵌套JSON数组兼容", JsonArrays);
                 Run("AUTO-TPL-001", "内嵌模板无凭据并保留冷却守卫", TemplatesCheck);
                 Run("AUTO-IO-001", "缓存独占打开检测", FileUsable);
@@ -61,7 +78,25 @@ namespace DDBOTManagerTests
                 RunUiPolish();
                 RunLoginControls();
                 RunQrBugfixRegression();
+                RunOnboardingQr();
+                RunYamlPreflight();
+                RunNapCatSession();
+                RunAutoPull();
+                RunWindowTiming();
+                RunHttpInteraction();
+                RunResumeAndNav();
+                RunOnlineLoop();
+                RunOwnership();
+                RunR31();
+                RunR32();
+                RunR35();
+                RunR35Onboarding();
+                RunR35Matrix();
+                RunR9StopEntry();
+                RunStopOwnership();
                 RunAvatarTests();
+                RunTaskbarTests();
+                RunCtrl();
             }
             finally
             {
@@ -84,8 +119,15 @@ namespace DDBOTManagerTests
             return failed == 0 ? 0 : 1;
         }
 
+        /// 可选过滤：第三个参数为用例 id 前缀/子串，只跑匹配项（定位卡死用）
+        static string Only = null;
+
         private static void Run(string id, string name, Action test)
         {
+            if (Only != null && id.IndexOf(Only, StringComparison.OrdinalIgnoreCase) < 0) return;
+            // 先落一行 START：整轮被模态挂死时，最后一条 START 就是卡住的那一例
+            Console.WriteLine("START " + id + " " + name);
+            Console.Out.Flush();
             DateTime start = DateTime.UtcNow;
             string status = "PASS", detail = "全部断言满足";
             try { test(); }
@@ -95,6 +137,20 @@ namespace DDBOTManagerTests
                 while (ex is TargetInvocationException && ex.InnerException != null) ex = ex.InnerException;
                 detail = (ex.GetType().Name + ": " + ex.Message).Replace(root, "<sandbox>");
             }
+            // R42：用例内 ShowLoginQrPopup / TickQrPopupCore 可能留下未被用例自管的扫码窗，
+            // 每例结束统一收尾，避免污染后续用例的全局断言（如 AUTO-R11-002 的“不得残留可见 TopMost 窗”）。
+            try
+            {
+                foreach (Form lf in Application.OpenForms.Cast<Form>().ToArray())
+                {
+                    if (lf == null || lf.IsDisposed) continue;
+                    string lt = "";
+                    try { lt = lf.Text ?? ""; } catch { }
+                    if (lt.IndexOf("扫码", StringComparison.Ordinal) < 0) continue;
+                    try { lf.Hide(); lf.Close(); lf.Dispose(); } catch { }
+                }
+            }
+            catch { }
             results.Add(new Dictionary<string, object> {
                 {"id", id}, {"name", name}, {"status", status}, {"detail", detail},
                 {"durationMs", (long)(DateTime.UtcNow - start).TotalMilliseconds}
@@ -122,6 +178,29 @@ namespace DDBOTManagerTests
             typeof(G).GetField("LogQ", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null)
                 .GetType().GetMethod("Clear").Invoke(typeof(G).GetField("LogQ", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null), null);
             G.LogVersion = 0;
+            ResetStatics();
+        }
+
+        /// 静态状态归零：测试注入点、教程状态、暂停/静默时间点。
+        /// 每例开始都清——前一例残留是 AUTO-LOGIN-006 间歇失败的排查重点
+        /// （旧实现只清配置字典，注入点与教程状态会跨例泄漏）。
+        private static void ResetStatics()
+        {
+            NapCatApi.OnlineOverride = null;
+            NapCatApi.QqNumberOverride = null;
+            NapCatApi.ScannedOverride = null;
+            G.NapCatMuteUntil = null;
+            G.LastQrMtime = null;
+            G.MigrationInProgress = false;
+            Onboarding.DetectCompletionForTest = false;   // R10 原生验收：检测完成隔离路径默认关闭（用例显式启用）
+            G.UiForm = null;   // 🔴 用例间泄漏的 G.UiForm 会让 ApplyStep 在已销毁窗体上导航（实测 016 TIMEOUT 根因之一）
+            Util.StopObserveHook = null;      // R9：可计数停止适配器，每例清零
+            Util.StopActHook = null;
+            Util.NapAliveProbe = null;   // DDM-P01：存活判定注入点必须逐例归零，否则真实进程判定被桩挡住
+            Onboarding.SuppressDialogs = true;
+            Onboarding.NapIdentityPersisted = false;   // R32：会话级身份标记必须逐例归零   // 回归进程无消息循环，任何模态框都会挂死整轮
+            G.SuppressProcessLaunch = true;      // 绝不启动/杀真实组件（RestartNapCatSafe 会按名杀进程）
+            try { Onboarding.ExitTutorial(); } catch { }
         }
 
         private static void ExistingLog()
@@ -325,10 +404,35 @@ namespace DDBOTManagerTests
             Assert(File.ReadAllText(Path.Combine(p, "notify.conf")).Contains("cd_offline=1h30m"), "合法组合冷却未保留");
         }
 
+        private static void SyncWriteIdempotent()
+        {
+            string p = Fixture("config-sync-idempotent"); Reset(p);
+            G.CfgSet("DDBotDir", p); G.CfgSet("ExampleKey", "same"); G.CfgSet("OfflineCoolMin", "15m");
+            Assert(Util.SaveCfg(), "前置：ini 首次保存失败");
+            Assert(Util.WriteNotifyConf(), "前置：notify.conf 首次同步失败");
+            string ini = G.IniPath, conf = Path.Combine(p, "notify.conf");
+            DateTime stamp = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(ini, stamp); File.SetLastWriteTimeUtc(conf, stamp);
+            Assert(Util.SaveCfg(), "相同内容再次保存失败");
+            Assert(Util.WriteNotifyConf(), "相同内容再次同步失败");
+            Assert(File.GetLastWriteTimeUtc(ini) == stamp, "ini 内容相同仍被改写（时间戳已变化）");
+            Assert(File.GetLastWriteTimeUtc(conf) == stamp, "notify.conf 内容相同仍被改写（时间戳已变化）");
+
+            G.CfgSet("ExampleKey", "different"); G.CfgSet("OfflineCoolMin", "1h30m");
+            Assert(Util.SaveCfg(), "不同内容覆盖 ini 失败");
+            Assert(Util.WriteNotifyConf(), "不同内容覆盖 notify.conf 失败");
+            Assert(File.ReadAllText(ini).Contains("ExampleKey=different"), "ini 不同内容未覆盖");
+            Assert(File.ReadAllText(conf).Contains("cd_offline=1h30m"), "notify.conf 不同内容未覆盖");
+            Assert(File.GetLastWriteTimeUtc(ini) > stamp && File.GetLastWriteTimeUtc(conf) > stamp, "不同内容覆盖后时间戳未更新");
+            Assert(!Directory.GetFiles(p, "*.tmp").Any(), "原子覆盖后遗留临时文件");
+        }
+
         private static void DefaultsCheck()
         {
             Reset(Fixture("defaults"));
-            Assert(G.CfgGet("DDBotAutoPull") == "1", "DDBOT默认自动拉起应开启");
+            // R12（2026-10-21）改版：新装默认两个自动拉起均为关，由用户在最终指令窗显式开启。
+            // 用例保留，只更新期望值——原期望"默认开启"与新需求冲突。
+            Assert(G.CfgGet("DDBotAutoPull") == "0", "DDBOT默认自动拉起应为关闭（R12）");
             Assert(G.CfgGet("DDScrAutoPull") == "0" && G.CfgGet("NapCatAutoRestart") == "0", "其他组件默认自动拉起应关闭");
             Assert(G.CfgGet("DDBotVariant") == "cgo", "默认安装变体应为cgo");
             foreach (string k in new[] { "GithubToken", "GithubClientId", "MailFrom", "SmtpUser", "SmtpPass", "NotifyTo", "ColaUid", "ColaAppKey" })

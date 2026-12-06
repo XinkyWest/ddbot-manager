@@ -17,9 +17,40 @@ namespace DDBOTManager
 {
     static class Program
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string cls, string win);
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
+
+        internal const string TaskbarAppUserModelId = "DDBOT.Manager.Beta";
+
+        internal static void ApplyTaskbarIdentity()
+        {
+            try { SetCurrentProcessExplicitAppUserModelID(TaskbarAppUserModelId); } catch { }
+        }
+
+        internal static void WakeExistingInstance()
+        {
+            try
+            {
+                IntPtr target = FindWindow(null, "DDBOT 管理器 Beta");
+                if (target != IntPtr.Zero)
+                {
+                    PostMessage(target, MainForm.ShowWindowMessage, IntPtr.Zero, IntPtr.Zero);
+                    return;
+                }
+            }
+            catch { }
+            MessageBox.Show("DDBOT 管理器已在运行。", "提示");
+        }
+
         [STAThread]
         static void Main()
         {
+            ApplyTaskbarIdentity();
             bool createdNew;
             // 🔴 单实例用命名 Mutex；Global 被拒的环境回退 Local（审查 LOW）
             Mutex m = null;
@@ -31,7 +62,7 @@ namespace DDBOTManager
             }
             if (!createdNew)
             {
-                try { if (!m.WaitOne(500, false)) { MessageBox.Show("DDBOT 管理器已在运行。", "提示"); return; } createdNew = true; }
+                try { if (!m.WaitOne(500, false)) { WakeExistingInstance(); return; } createdNew = true; }
                 catch (AbandonedMutexException) { }
             }
             Application.EnableVisualStyles();
@@ -73,6 +104,20 @@ namespace DDBOTManager
         public string NapText = "[..] NapCat 检测中"; public bool NapRunning;
         public string DdsText = "[..] DD_Screen 检测中"; public bool DdsRunning;
         public string ServerText = "";
+
+        // DDM-P01：MonitorLoop 每拍整体 new 一个新实例（不就地改字段），
+        // 所以对外交付必须走浅拷贝——直接把 snap 引用交出去，读取期间被换掉不会崩，
+        // 但字段级撕裂（DdRunning=true 读到、DdPid 还是旧值）会发生。HTTP /api/status 走拷贝。
+        public MonitorSnap Copy()
+        {
+            MonitorSnap c = new MonitorSnap();
+            c.Ready = Ready;
+            c.DdText = DdText; c.DdRunning = DdRunning; c.DdPid = DdPid;
+            c.NapText = NapText; c.NapRunning = NapRunning;
+            c.DdsText = DdsText; c.DdsRunning = DdsRunning;
+            c.ServerText = ServerText;
+            return c;
+        }
     }
 
     public class MainForm : Form
@@ -84,7 +129,33 @@ namespace DDBOTManager
         private int logShown = 0;
         private PictureBox titleAvatar;
         private ContextMenuStrip avatarMenu;
+        private Icon avatarWindowIcon;
+        private Icon avatarTrayIcon;
         private static readonly string[] AvatarChoices = { "04-normal", "04-night", "06-normal", "06-night" };
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegisterWindowMessage(string name);
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr handle);
+
+        internal static readonly int ShowWindowMessage = RegisterWindowMessage("DDBOTManagerBeta_ShowWindow");
+        private static readonly int TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
+
+        internal bool TrayVisible { get { return tray != null && tray.Visible; } }
+        internal Icon CurrentTrayIcon { get { return tray == null ? null : tray.Icon; } }
+
+        private static Icon CreateAvatarIcon(Bitmap avatar, int size)
+        {
+            using (Bitmap bitmap = new Bitmap(avatar, size, size))
+            {
+                IntPtr handle = bitmap.GetHicon();
+                try
+                {
+                    using (Icon source = Icon.FromHandle(handle)) return (Icon)source.Clone();
+                }
+                finally { DestroyIcon(handle); }
+            }
+        }
 
         private bool ApplyAvatar(string choice, bool save)
         {
@@ -102,8 +173,34 @@ namespace DDBOTManager
                 if (!Util.SaveCfg()) { G.CfgSet("AvatarStyle", previous ?? ""); next.Dispose(); return false; }
             }
             Image old = titleAvatar.Image;
+            Icon oldWindowIcon = avatarWindowIcon;
+            Icon oldTrayIcon = avatarTrayIcon;
+            Icon nextWindowIcon = null;
+            Icon nextTrayIcon = null;
+            try
+            {
+                nextWindowIcon = CreateAvatarIcon(next, 32);
+                if (tray != null) nextTrayIcon = CreateAvatarIcon(next, 16);
+            }
+            catch
+            {
+                next.Dispose();
+                if (nextWindowIcon != null) nextWindowIcon.Dispose();
+                if (nextTrayIcon != null) nextTrayIcon.Dispose();
+                return false;
+            }
+
             titleAvatar.Image = next; titleAvatar.Tag = choice;
+            avatarWindowIcon = nextWindowIcon;
+            Icon = nextWindowIcon;
+            if (tray != null)
+            {
+                avatarTrayIcon = nextTrayIcon;
+                tray.Icon = nextTrayIcon;
+            }
             if (old != null) old.Dispose();
+            if (oldWindowIcon != null) oldWindowIcon.Dispose();
+            if (oldTrayIcon != null) oldTrayIcon.Dispose();
             foreach (ToolStripMenuItem item in avatarMenu.Items) item.Checked = (string)item.Tag == choice;
             return true;
         }
@@ -131,6 +228,8 @@ namespace DDBOTManager
             Disposed += delegate
             {
                 if (titleAvatar.Image != null) { titleAvatar.Image.Dispose(); titleAvatar.Image = null; }
+                if (avatarWindowIcon != null) { avatarWindowIcon.Dispose(); avatarWindowIcon = null; }
+                DisposeTray();
                 avatarMenu.Dispose();
             };
         }
@@ -143,9 +242,9 @@ namespace DDBOTManager
         public MainForm() : this(false) { }
 
         // Isolated UI fixtures use the real controls without relay, timers, or component launches.
-        internal MainForm(bool uiOnly)
+        internal MainForm(bool uiOnly, bool withTray = false)
         {
-            if (uiOnly) { BuildUi(); return; }
+            if (uiOnly) { BuildUi(); if (withTray) BuildTray(); return; }
             Util.Init();
             bool iniExisted = Util.ReadIni();
             if (!iniExisted)
@@ -161,6 +260,7 @@ namespace DDBOTManager
             BuildUi();
             BuildTray();
             G.UiForm = this;
+            InstallYamlRepairConfirm();   // R6：生产安装"是否自动修复缩进"询问（测试经 ResetStatics 置 null 拒绝）
             // 🔴 主题修正：DarkMode_Explorer/DarkScrollbar 的 SetWindowTheme 需要句柄已创建——
             // BuildUi 时多数控件句柄未建，滚动条/箭头仍是浅色；Shown（句柄齐）后再应用一轮
             Shown += delegate { try { G.ApplyDarkThemeRecursive(this); } catch { } };
@@ -174,7 +274,8 @@ namespace DDBOTManager
                 try { Util.SetAutoStart(true, true); } catch { }   // 静默补建（存在则不动），启动期不刷日志
             }
             // NapCat 掉线监控基线：首拍不发误报
-            MainForm.NapCatWasRunning = Util.GetNapCatLauncherCmds().Count > 0;
+            // DDM-P01 §1.3：与 MonitorLoop 同口径（boot 在 + QQ/WS），否则首拍就会"假掉线"或"假存活"
+            MainForm.NapCatWasRunning = Util.IsNapCatAlive(null);
             try { if (G.CfgGet("QrPngPath") != null && File.Exists(G.CfgGet("QrPngPath"))) G.LastQrMtime = File.GetLastWriteTime(G.CfgGet("QrPngPath")); } catch { }
 
             // 自动拉起 DDBOT（首启）
@@ -201,15 +302,20 @@ namespace DDBOTManager
             Thread mon = new Thread(MonitorLoop);
             mon.IsBackground = true;
             mon.Start();
+
+            // DDM-P01 §1.2：HTTP 控制接口最后启动——它一活跃就要能读到上面所有已就绪的状态
+            // （图标、路径、首轮监控）。失败只记日志降级，绝不影响管理器本体启动。
+            try { Net.CtrlStart(); } catch (Exception ex) { G.Log("控制接口启动异常（已忽略）：" + ex.Message); }
         }
 
         // ================= Beta UI：ALAS 式一体深色窗（无边框 + 自绘标题栏 + 侧边导航 + 卡片） =================
-        private Panel navPanel, homePanel, cfgPanel, titleBar;
+        private Panel navPanel, homePanel, cfgPanel, cmdPanel, titleBar;
+        private CommandsPage cmdPage;
         private Label stateDot = null, stateText = null;
         private ConfigForm cfgForm = null;
         private readonly List<Button> navBtns = new List<Button>();
-        private static readonly string[] NavItems = { "主页", "组件路径", "邮件凭据", "备用通道", "机器人订阅", "版本更新" };
-        private static readonly string[] NavPages = { "", "组件路径", "邮件凭据", "备用通道与模板", "机器人订阅", "版本更新" };
+        private static readonly string[] NavItems = { "主页", "组件路径", "邮件凭据", "备用通道", "机器人订阅", "命令定制", "版本更新" };
+        private static readonly string[] NavPages = { "", "组件路径", "邮件凭据", "备用通道与模板", "机器人订阅", "", "版本更新" };
 
         // ALAS 真值色板（dark-alas.css + 真机截图 2026-10-17 修正：中性灰 + 克制紫，否定旧蓝黑高对比）
         internal static readonly Color Back = Color.FromArgb(54, 57, 63);      // #36393F 主内容
@@ -360,6 +466,29 @@ namespace DDBOTManager
             exitTut.Click += delegate { Onboarding.ExitTutorial(); NavSelect(0); };
             navPanel.Controls.Add(exitTut);
             exitTut.BringToFront();
+            // 「退出教程」只在教程进行中显示（教程结束后残留按钮会让用户困惑）
+            btnExitTutorial = exitTut;
+            btnExitTutorial.Visible = Onboarding.Active;
+
+            // R07：「返回教程」——进度 flag 非 0 才显示；点了按 flag 恢复步骤。
+            // 重开程序不会盲目启动组件，只给这个可返回入口。
+            Button resumeTut = new Button();
+            resumeTut.Text = "返回教程";
+            resumeTut.TextAlign = ContentAlignment.MiddleLeft;
+            resumeTut.Padding = new Padding(22, 0, 0, 0);
+            resumeTut.Font = new Font("Microsoft YaHei UI", 10);
+            resumeTut.Size = new Size(NavW, 44);
+            resumeTut.Location = new Point(0, navPanel.Height - 132);
+            resumeTut.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            resumeTut.FlatStyle = FlatStyle.Flat;
+            resumeTut.FlatAppearance.BorderSize = 0;
+            resumeTut.BackColor = NavBack;
+            resumeTut.ForeColor = FgDim;
+            resumeTut.Click += delegate { Onboarding.ResumeTutorial(); };
+            resumeTut.Visible = Onboarding.SavedStepFlag() != 0;
+            navPanel.Controls.Add(resumeTut);
+            resumeTut.BringToFront();
+            btnResumeTutorial = resumeTut;
 
             Button exitNav = new Button();
             exitNav.Text = "退出管理器";
@@ -557,7 +686,15 @@ namespace DDBOTManager
             cfgForm.Dock = DockStyle.Fill;
             cfgPanel.Controls.Add(cfgForm);
             cfgForm.Show();
-            cfgForm.EmbedMode();   // Beta：隐藏 tabs 头 + 深色化
+            cfgForm.EmbedMode();
+            // R35：命令定制页（独立嵌入页，不弹旧 ConfigForm）
+            cmdPanel = new Panel();
+            cmdPanel.Dock = DockStyle.Fill;
+            cmdPanel.Visible = false;
+            cmdPanel.BackColor = Back;
+            content.Controls.Add(cmdPanel);
+            // 命令页懒加载：首次进入「命令定制」才构建（低配机启动开销）
+               // Beta：隐藏 tabs 头 + 深色化
             // 🔴 主题修正：SetWindowTheme 需要句柄存在——强制先建关键控件句柄再应用，
             // 否则"Shown 后再应用一轮"也依赖时序（实测主页日志滚动条仍白）
             try { var _ = logBox.Handle; } catch { }
@@ -629,6 +766,16 @@ namespace DDBOTManager
         // 无边框窗边缘拉伸：WM_NCHITTEST 把窗缘 8px 判成对应 HT* 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == ShowWindowMessage)
+            {
+                try { BeginInvoke(new MethodInvoker(ShowStatusWindow)); } catch { }
+                return;
+            }
+            if (m.Msg == TaskbarCreatedMessage)
+            {
+                try { BeginInvoke(new MethodInvoker(RestoreTray)); } catch { }
+                return;
+            }
             // 🔴 非前台首击直达控件（用户实测"侧栏要连点两下"：从其他窗口切回时第一次点击
             // 只激活窗口不触发按钮 Click）。显式回 MA_ACTIVATE=激活并照常派发本次点击
             if (m.Msg == 0x21)   // WM_MOUSEACTIVATE
@@ -680,6 +827,11 @@ namespace DDBOTManager
             NavSelect(1);
         }
 
+        /// R35：导航到「命令定制」页（真实走侧栏选中逻辑）
+        internal void OpenCommandsPage() { NavSelect(5); }
+        internal bool CommandsPageVisible { get { return navSel == 5 && cmdPanel != null; } }
+        internal CommandsPage CommandsPageInstance { get { return cmdPage; } }
+
         private void NavSelect(int i)
         {
             navSel = i;
@@ -692,16 +844,42 @@ namespace DDBOTManager
                 navBtns[j].AccessibleDescription = j == i ? "当前页面" : "切换到" + NavItems[j];
             }
             bool home = i == 0;
+            bool commands = i == 5;
+            if (commands && cmdPage == null && cmdPanel != null)
+            {
+                cmdPage = new CommandsPage();
+                cmdPanel.Controls.Add(cmdPage);
+            }
             homePanel.Visible = home;
-            cfgPanel.Visible = !home;
-            if (!home)
+            cfgPanel.Visible = !home && !commands;
+            if (cmdPanel != null) cmdPanel.Visible = commands;
+            // R04：通知教程当前页，错页收起气泡并提示回正确页
+            try { Onboarding.OnNavigate(NavItems[i]); } catch { }
+            if (!home && !commands)
             {
                 try { cfgForm.SelectTab(NavPages[i]); } catch { }
             }
         }
 
+        private void DisposeTray()
+        {
+            try { if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; } } catch { }
+            try { if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } } catch { }
+            try { if (avatarTrayIcon != null) { avatarTrayIcon.Dispose(); avatarTrayIcon = null; } } catch { }
+        }
+
+        private void RestoreTray()
+        {
+            if (tray == null) return;
+            string text = tray.Text;
+            DisposeTray();
+            BuildTray();
+            if (tray != null && !string.IsNullOrEmpty(text)) tray.Text = text;
+        }
+
         private void BuildTray()
         {
+            DisposeTray();
             trayMenu = new ContextMenu();
             trayMenu.MenuItems.Add("打开主窗口", delegate { ShowStatusWindow(); });
             trayMenu.MenuItems.Add("-");
@@ -712,7 +890,11 @@ namespace DDBOTManager
             trayMenu.MenuItems.Add("测试邮件", delegate { TestMailAsync(); });
             trayMenu.MenuItems.Add("退出管理器", delegate { SafeExit(); });
             tray = new NotifyIcon();
-            tray.Icon = SystemIcons.Application;
+            if (titleAvatar != null && titleAvatar.Image is Bitmap)
+                avatarTrayIcon = CreateAvatarIcon((Bitmap)titleAvatar.Image, 16);
+            else
+                avatarTrayIcon = (Icon)SystemIcons.Application.Clone();
+            tray.Icon = avatarTrayIcon;
             tray.Text = "DDBOT 管理器";
             tray.ContextMenu = trayMenu;
             tray.Visible = true;
@@ -721,20 +903,23 @@ namespace DDBOTManager
 
         private void ShowStatusWindow()
         {
-            Show(); WindowState = FormWindowState.Normal; Activate();
+            try { ShowInTaskbar = true; Show(); WindowState = FormWindowState.Normal; Activate(); } catch { }
         }
 
         private void SafeExit()
         {
-            Net.RelayStop();
+            try { CloseDeviceCodeWindow(); } catch { }
+            try { Net.RelayStop(); }
+            catch { }
             Net.StopOfflineWS();
-            try { tray.Visible = false; tray.Dispose(); } catch { }
+            DisposeTray();
             RefreshTrayArea();
             Application.Exit();
         }
 
         // ================= 日志渲染（增量追加 + 视口保持，bug 47 全套修复） =================
         private long lastLogVersion = -1;
+        private string[] renderedLogSnapshot = new string[0];
 
         private void RenderLog()
         {
@@ -742,13 +927,16 @@ namespace DDBOTManager
             string[] arr = G.DrainLog(out version);
             if (arr.Length == 0 && logShown == 0) return;
             if (version == lastLogVersion) return;
+            long appended = lastLogVersion >= 0 && version >= lastLogVersion ? version - lastLogVersion : 0;
+            int droppedEntries = (int)Math.Min((long)logShown,
+                Math.Max(0L, (long)logShown + appended - arr.Length));
             lastLogVersion = version;
             bool atBottom;
             int first = 0;
             const int EM_GETFIRSTVISIBLELINE = 0x00CE, EM_LINESCROLL = 0x00B6, EM_GETLINECOUNT = 0x00BA, WM_SETREDRAW = 0x000B;
             int lineH = (int)Math.Ceiling(logBox.Font.GetHeight()) + 1;
             int visLines = Math.Max(1, logBox.ClientSize.Height / lineH);
-            if (logShown > 0 && logShown < arr.Length && arr.Length - logShown < 200)
+            if (droppedEntries == 0 && logShown > 0 && logShown < arr.Length && arr.Length - logShown < 200)
             {
                 // ---- 增量追加：新行必然是尾部切片 ----
                 first = (int)SendMessage(logBox.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero).ToInt32();
@@ -792,13 +980,18 @@ namespace DDBOTManager
                 first = 0;
                 try { first = (int)SendMessage(logBox.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero).ToInt32(); } catch { }
                 atBottom = (first + visLines + 2) >= oldPhys;
-                // deleted 用逻辑条目数（上一帧内容 = logShown 条）：物理行与逻辑行在折行下不相等，
-                // 旧写法 oldPhys-arr.Length 会把"折行多出来的物理行"误当裁剪位移 → 视口锚定偏高
-                int deleted = Math.Max(0, logShown - arr.Length);
-                int target = Math.Max(0, first - deleted);
+                // 队列满时长度不变，需按版本差算实际丢弃条目；不能仅比较两帧长度。
+                // 用字符锚点映射折行后的物理行，避免把一个多行条目当成一行扣除。
+                int firstChar = Math.Max(0, logBox.GetFirstCharIndexFromLine(first));
+                string[] previous = renderedLogSnapshot.Length == logShown ? renderedLogSnapshot : logBox.Lines;
+                long removedChars = 0;
+                for (int i = 0; i < droppedEntries && i < previous.Length; i++)
+                    removedChars += previous[i].Length + 2;   // RenderLog 的条目分隔符为 CRLF
+                int targetChar = (int)Math.Max(0L, (long)firstChar - removedChars);
                 SendMessage(logBox.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
                 logBox.Lines = arr;
                 SendMessage(logBox.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                int target = logBox.GetLineFromCharIndex(Math.Min(targetChar, logBox.TextLength));
                 if (atBottom)
                 {
                     SendMessage(logBox.Handle, EM_LINESCROLL, IntPtr.Zero, (IntPtr)1000000);
@@ -821,6 +1014,7 @@ namespace DDBOTManager
                 }
             }
             logShown = arr.Length;
+            renderedLogSnapshot = arr;
         }
 
         // ================= 后台监控线程（WMI 全离场，UI 零查询） =================
@@ -852,11 +1046,26 @@ namespace DDBOTManager
                         // 版本并到状态行（用户 2026-10-10 需求）：DDBOT=Go 构建时间·变体；NapCat=Core Version
                         string ddVer = G.DDBotVersionText;
                         s.DdText = ddVer.Length > 0 ? s.DdText + " " + ddVer : s.DdText;
+                        // DDM-P01 §1.3 / 方案B：NapCat 存活改判"boot 在 +（QQ 在 或 15630 已连）"。
+                        // 旧判据（存在 quickLogin/launcher 的 cmd 壳即算活）会把"壳还在、boot 已死"
+                        // 误报成正常，也会把"boot 在、只是还没登录"误判死——两者都逮不到。
+                        // cmd 壳查询降级为**纯展示信号**：壳在而 boot 不在 = UI 与真实状态打架，必须显式告警。
                         try
                         {
                             var cmds = Util.GetNapCatLauncherCmds();
-                            if (cmds.Count > 0) { s.NapRunning = true; s.NapText = "[OK] NapCat (窗口 PID " + cmds[0].Id + ")"; }
-                            else { s.NapRunning = false; s.NapText = "[--] NapCat 未运行"; }
+                            bool alive = Util.IsNapCatAlive(null);
+                            s.NapRunning = alive;
+                            if (alive)
+                            {
+                                Process[] boots = Process.GetProcessesByName("NapCatWinBootMain");
+                                s.NapText = "[OK] NapCat (PID " + (boots.Length > 0 ? boots[0].Id : 0) + (cmds.Count > 0 ? "·壳 " + cmds[0].Id : "") + ")";
+                            }
+                            else if (cmds.Count > 0)
+                            {
+                                // 壳还在但 boot 不在：NapCat 实际已死，残留启动窗需要清理
+                                s.NapText = "[!!] NapCat 异常：只剩启动窗 PID " + cmds[0].Id + "，boot 进程已退出";
+                            }
+                            else { s.NapText = "[--] NapCat 未运行"; }
                         }
                         catch { s.NapRunning = false; s.NapText = "[--] NapCat 未运行"; }
                         string napVer = G.NapCatVersionText;
@@ -1017,32 +1226,70 @@ namespace DDBOTManager
                         DevFlowResult df = G.TakeDeviceFlowResult();
                         // 🔴 弹窗/剪贴板等 UI 动作投递到锁外执行——持 ResLock 弹模态框会阻塞
                         //    后台线程的结果投递（审查 #14）
-                        if (df.Stage == "code")
+                        // R15：全部 stage 消费前校验代次+取消（此前只给 done 做了 guard）——
+                        // 旧 code/error/badclient 不得弹旧窗/关新窗/弹向导（Codex 独立 2FAIL）
+                        if (df.Gen != G.DevFlowGen || G.DevFlowCancel)
+                        {
+                            G.Log("GitHub 授权结果已过期（会话取消或已开新会话），忽略迟到的 " + df.Stage + " 消息");
+                        }
+                        else if (df.Stage == "code")
                         {
                             G.Ui(delegate {
+                                // R15：排队期间用户可能已取消/换会话——落地时二次校验
+                                if (df.Gen != G.DevFlowGen || G.DevFlowCancel)
+                                {
+                                    G.Log("GitHub 授权已取消或已开启新会话，忽略迟到的用户码消息（不弹窗）");
+                                    return;
+                                }
+                                // R02：授权已结束（先成功后迟到的 code 消息）不得再弹窗
+                                if (deviceFlowCompleted)
+                                {
+                                    G.Log("GitHub 授权已结束，忽略迟到的用户码消息");
+                                    return;
+                                }
                                 try { Clipboard.SetText(df.UserCode); } catch { }
                                 try { if (df.VerifyUri.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)) Process.Start(df.VerifyUri); else G.Log("授权页地址异常（非 github.com），已拒绝打开: " + df.VerifyUri); } catch { }
                                 G.Log("GitHub 登录：等待浏览器授权（用户码 " + df.UserCode + "）");
-                                MessageBox.Show("浏览器已打开 GitHub 授权页（github.com/login/device）。\n\n在页面输入用户码并点 Authorize：\n\n    " + df.UserCode + "\n\n（用户码已复制到剪贴板；授权成功后 Token 会自动填入并保存）", "浏览器登录 GitHub", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                ShowDeviceCodeWindow(df.UserCode);   // R02：非阻塞、可持有引用、成功即自动关
                             });
                         }
                         else if (df.Stage == "done")
                         {
-                            ConfigForm.SetTokenAndSave(df.Token);
-                            G.Log("GitHub Token 已通过浏览器登录获取（已写入 ini，输入框已同步）");
-                            G.Ui(delegate { MessageBox.Show("Token 已获取并保存生效（无需再点『保存并同步』）。", "成功", MessageBoxButtons.OK, MessageBoxIcon.Information); });
+                            // R02：保存结果必须被消费——旧实现无条件记录"已保存"并关窗
+                            // R14：消费前核对会话代次与取消——用户取消后迟到的 done 不得落盘
+                            G.Ui(delegate {
+                                if (df.Gen != G.DevFlowGen || G.DevFlowCancel)
+                                {
+                                    G.Log("GitHub 授权已取消或已开启新会话，忽略迟到的授权结果（Token 不写入）");
+                                    return;
+                                }
+                                bool saved = ApplyDeviceFlowToken(df.Token);
+                                if (!saved)
+                                {
+                                    // R20：失败提示统一走 G.UiMsg（模态框由 UI 线程投递弹出；
+                                    // 无泵测试宿主下 G.Ui 投递不阻塞生产链路，产品行为不变）
+                                    G.UiMsg("授权已成功，但配置写入失败，Token 未保存。\r\n\r\n" +
+                                        "请确认程序目录可写、配置文件未被占用后，重新点【登录获取】。",
+                                        "保存失败");
+                                }
+                            });
                         }
                         else
                         {
+                            deviceFlowCompleted = true;   // R02：失败也算本轮结束，迟到 code 不再弹窗
                             G.Log("GitHub 登录失败: " + df.Msg);
                             if (df.Stage == "badclient")
                             {
                                 G.Ui(delegate {
+                                    if (df.Gen != G.DevFlowGen || G.DevFlowCancel) return;   // R15：旧 badclient 不弹新向导
                                     string nc = ConfigForm.ShowClientIdDialog(df.Msg + "请核对 Client ID 是否完整，应用设置页是否已勾选 Enable Device Flow。");
                                     if (nc != null) Net.StartDeviceFlow(nc);
                                 });
                             }
-                            else G.Ui(delegate { MessageBox.Show(df.Msg, "登录失败", MessageBoxButtons.OK, MessageBoxIcon.Warning); });
+                            else G.Ui(delegate {
+                                if (df.Gen != G.DevFlowGen || G.DevFlowCancel) return;   // R15：旧错误不关新窗
+                                CloseDeviceCodeWindow(); MessageBox.Show(df.Msg, "登录失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            });
                         }
                     }
                 }
@@ -1057,9 +1304,429 @@ namespace DDBOTManager
         internal QrPopup napQrPop = null, ddbQrPop = null;   // internal：教程 N_Qr 成功时关闭登录码窗口
         private DateTime? LastWeiboQrMtime = null, NapQrPopMtime = null;   // NapQrPopMtime=已弹过窗的码（首次出现/变化/管理器中途启动三场景都弹一次）
         private DateTime? DDBotQrPopMtime = null;   // DDBOT qrcode.png（QQ/B站共用）已弹过窗的码
+        // R6：平台码窗的"本轮基线"放在 QrPopup 实例上（PlatformOpenedEmptyAt）——
+        // 开窗/重开时凭据为空才记录；成功关窗要求：基线存在 + 本轮凭据变有效 + 平台成功事件不早于基线。
+        // 旧非空 Cookie 开窗（基线 null）、单字段、旧回调、其他平台事件都不会误关。
+
+        /// 二维码弹窗抑制开关：教程引导窗/认主框显示期间置 true。        /// 两者都是 TopMost，叠加后上层窗口会把鼠标点击全部吃掉（实测"按钮点不动"）。
+        internal bool QrPopSuppressed = false;
+
+        // ---- R02：GitHub Device Flow 用户码窗（非阻塞、可持有引用、成功自动关）----
+        private Form deviceCodeForm = null;
+        private Label deviceCodeLbl = null;
+        /// R02：本次授权是否已结束（done/fail）。结束后迟到的 code 消息不得再弹窗。
+        private bool deviceFlowCompleted = false;
+
+        /// 显示（或复用）用户码窗。不再用阻塞 MessageBox：
+        /// 阻塞框会让"后台已拿到 Token"无法落 UI，且用户必须先点确定才能继续。
+        internal void ShowDeviceCodeWindow(string code)
+        {
+            try
+            {
+                if (deviceCodeForm != null && !deviceCodeForm.IsDisposed)
+                {
+                    if (deviceCodeLbl != null && !deviceCodeLbl.IsDisposed) deviceCodeLbl.Text = code;
+                    deviceCodeForm.Activate();
+                    return;
+                }
+                Form f = new Form();
+                f.Text = "浏览器登录 GitHub";
+                f.ClientSize = new Size(430, 216);
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.MinimizeBox = false; f.MaximizeBox = false;
+                f.Font = new Font("Microsoft Sans Serif", 9.5f);
+                Label l = new Label();
+                l.Text = "浏览器已打开 github.com/login/device。\r\n在页面输入下面的用户码，然后点 Authorize：";
+                l.Location = new Point(18, 14); l.Size = new Size(394, 42);
+                Label codeLbl = new Label();
+                codeLbl.Text = code;
+                codeLbl.Font = new Font("Consolas", 16f, FontStyle.Bold);
+                codeLbl.TextAlign = ContentAlignment.MiddleCenter;
+                codeLbl.Location = new Point(18, 62); codeLbl.Size = new Size(394, 36);
+                Label hint = new Label();
+                hint.Text = "用户码已复制到剪贴板。授权成功后本窗口会自动关闭。";
+                hint.ForeColor = Color.DimGray;
+                hint.Location = new Point(18, 104); hint.Size = new Size(394, 24);
+                Button cancel = new Button();
+                cancel.Text = "取消";
+                cancel.Size = new Size(104, 30);
+                cancel.Location = new Point(163, 152);
+                cancel.Click += delegate { f.Close(); };
+                f.Controls.Add(l); f.Controls.Add(codeLbl); f.Controls.Add(hint); f.Controls.Add(cancel);
+                int formGen = G.DevFlowGen;   // R16：记录创建代会话——旧窗延迟关闭不污染新会话
+                f.FormClosed += delegate
+                {
+                    if (deviceCodeForm == f) { deviceCodeForm = null; deviceCodeLbl = null; }
+                    // R14：窗关闭（用户取消/X/结束）→ 本轮授权作废：代次自增+置取消+释放 Busy。
+                    // 成功路径 ApplyDeviceFlowToken 已先落盘再关窗，代次自增只影响后续迟到消息（无害）。
+                    // R16：仅当仍是本窗的会话时才作废——新会话已开始（Gen 已变）则零修改。
+                    lock (G.ResLock)
+                    {
+                        if (G.DevFlowGen != formGen) return;
+                        G.DevFlowGen++;
+                        G.DevFlowCancel = true;
+                        G.DevFlowBusy = false;
+                    }
+                    G.Log("GitHub 用户码窗已关闭（" + (deviceFlowCompleted ? "授权流程结束" : "用户取消") + "），本轮授权作废；重新登录请再点【登录获取】");
+                };
+                deviceCodeForm = f; deviceCodeLbl = codeLbl;
+                f.Show(this);   // 非阻塞
+            }
+            catch { }
+        }
+
+        /// 关闭用户码窗（成功/失败/退出设置时调用）。只关自己持有的那个实例。
+        /// 是否仍有用户码窗（测试与退出清理用）
+        internal bool HasDeviceCodeWindow { get { return deviceCodeForm != null && !deviceCodeForm.IsDisposed; } }
+        internal bool DeviceFlowCompleted { get { return deviceFlowCompleted; } }
+
+        /// R02：新一轮授权开始，清掉上一轮结束标记（否则新一轮的 code 消息会被当成迟到消息丢掉）
+        internal static void ResetDeviceFlowSession()
+        {
+            MainForm mf = G.UiForm as MainForm;
+            if (mf != null && !mf.IsDisposed) mf.ResetDeviceFlow();
+        }
+
+        internal void ResetDeviceFlow() { deviceFlowCompleted = false; }
+
+        /// R02：消费 done 终态——保存 Token 并关闭用户码窗，返回是否真正落盘。
+        /// 必须在 UI 线程调用（会操作窗控件）；失败提示由调用方弹，避免测试被模态框卡住。
+        internal bool ApplyDeviceFlowToken(string token)
+        {
+            deviceFlowCompleted = true;
+            bool saved = ConfigForm.SetTokenAndSave(token);
+            if (saved) G.Log("GitHub Token 已通过浏览器登录获取（已写入 ini，输入框已同步）");
+            else G.Log("GitHub Token 已获取但保存失败（配置文件不可写或被占用），未写入磁盘");
+            CloseDeviceCodeWindow();   // 成功/失败都关：继续挂着会误导"还在等授权"
+            return saved;
+        }
+
+        internal void CloseDeviceCodeWindow()
+        {
+            try
+            {
+                if (deviceCodeForm != null && !deviceCodeForm.IsDisposed) deviceCodeForm.Close();
+            }
+            catch { }
+            deviceCodeForm = null; deviceCodeLbl = null;
+        }
+
+        /// 二维码刷新会话代次：每次发起刷新自增；关窗/退出教程/再次刷新都会让旧任务失效。
+        private int qrRefreshGen = 0;
+        /// R09：每个在线周期只回填一次——成功落盘后才置位（取号失败不置位，允许退避重试）
+        private bool napQqFilled = false;
+        /// R09：取号/落盘失败后的退避时间点（15s），到点才允许本在线周期内再试
+        private DateTime? napQqRetryAt = null;
+        /// R09：在线会话代次——掉线自增，在途回调据此丢弃，避免旧账号结果写进新会话
+        private int napQqGen = 0;
+        /// 测试用：让回填同步执行（生产恒 false）
+        internal static bool NapQqSyncForTest = false;
+
+        /// R09：回填在途标记——防止 tick 每 1s 重复发起取号（接口最长 2s 超时会叠出多个并发）
+        private bool napQqPending = false;
+        /// R09：在途请求身份。旧请求晚到时必须靠它确认归属，
+        /// 否则会把新请求的 pending 清掉，下一 tick 又发一次并发取号（review-r4 00:15）。
+        private int napQqReqId = 0;
+        private int napQqPendingReq = 0;
+
+        private Button btnExitTutorial = null;   // 左侧「退出教程」，仅教程进行中可见
+        private Button btnResumeTutorial = null;  // R07 左侧「返回教程」，进度非 0 才可见
+
+        /// 教程开始/结束时切换「退出教程」按钮可见性
+        internal void SetTutorialExitVisible(bool visible)
+        {
+            try { if (btnExitTutorial != null && !btnExitTutorial.IsDisposed) btnExitTutorial.Visible = visible; } catch { }
+            // R07：退出/完成教程后 flag 归 0，「返回教程」同步隐藏；意外中断则保留入口
+            try
+            {
+                if (btnResumeTutorial != null && !btnResumeTutorial.IsDisposed)
+                    btnResumeTutorial.Visible = Onboarding.SavedStepFlag() != 0;
+            }
+            catch { }
+        }
+
+        private Label toastLbl = null;
+        private System.Windows.Forms.Timer toastTimer = null;
+
+        /// 轻量浮层提示：教程拦截点击时给可见反馈（只写日志用户看不到）
+        internal void ShowToast(string text)
+        {
+            if (InvokeRequired) { try { BeginInvoke(new Action(delegate { ShowToast(text); })); } catch { } return; }
+            try
+            {
+                if (toastLbl == null || toastLbl.IsDisposed)
+                {
+                    toastLbl = new Label();
+                    toastLbl.AutoSize = false;
+                    toastLbl.TextAlign = ContentAlignment.MiddleCenter;
+                    toastLbl.BackColor = Color.FromArgb(58, 60, 68);
+                    toastLbl.ForeColor = Color.White;
+                    toastLbl.Font = new Font("Microsoft YaHei UI", 9.5f);
+                    toastLbl.Visible = false;
+                    Controls.Add(toastLbl);
+                }
+                toastLbl.Text = text;
+                int w = Math.Min(560, TextRenderer.MeasureText(text, toastLbl.Font).Width + 44);
+                toastLbl.Size = new Size(w, 34);
+                toastLbl.Location = new Point((ClientSize.Width - w) / 2, ClientSize.Height - 132);
+                toastLbl.Visible = true;
+                toastLbl.BringToFront();
+                if (toastTimer == null)
+                {
+                    toastTimer = new System.Windows.Forms.Timer();
+                    toastTimer.Interval = 2200;
+                    toastTimer.Tick += delegate
+                    {
+                        toastTimer.Stop();
+                        if (toastLbl != null && !toastLbl.IsDisposed) toastLbl.Visible = false;
+                    };
+                }
+                toastTimer.Stop(); toastTimer.Start();
+            }
+            catch { }
+        }
+
+        /// 立即关闭已弹出的二维码窗（教程弹窗出现前调用）。
+        /// 必须 Close 而不是 Hide：实测 Hide() 后隐藏窗口仍占着前台，新弹出的模态框拿不到激活，
+        /// 用户第一次点击会被"激活窗口"吃掉。
+        internal void HideQrPopups()
+        {
+            qrRefreshGen++;   // 关窗即取消在途刷新，旧任务回来不得重启组件
+            try
+            {
+                if (napQrPop != null && !napQrPop.IsDisposed)
+                {
+                    bool wasVisible = napQrPop.Visible;
+                    napQrPop.Close(); napQrPop = null;
+                    if (wasVisible) G.Log("已关闭 NapCat 二维码窗口（避免与教程弹窗叠加遮挡点击）");
+                }
+                if (ddbQrPop != null && !ddbQrPop.IsDisposed)
+                {
+                    bool wasVisible = ddbQrPop.Visible;
+                    ddbQrPop.Close(); ddbQrPop = null;
+                    if (wasVisible) G.Log("已关闭 DDBOT 二维码窗口（避免与教程弹窗叠加遮挡点击）");
+                }
+            }
+            catch { }
+        }
+
+        /// 允许二维码窗重新弹出（清掉"已弹过的码"记录）。        /// 不清的话，被教程弹窗压住的码要等组件下次重出码（最长约 120s）才会再出现。
+        /// R08：「刷新二维码」——优先 NapCat 官方接口（不重启、不换窗），
+        /// 接口失败/不可用才受控重启该安装目录的 NapCat 一次。
+        /// 🔴 每次刷新带 generation：关窗/退出教程/再次点击都会让旧任务失效，
+        ///    旧任务回来后既不更新 UI 也不触发重启（避免并发重启与复活已关窗口）。
+        private bool RefreshNapCatQrAsync()
+        {
+            int gen = ++qrRefreshGen;
+            Task.Run(delegate
+            {
+                string err;
+                try { err = NapCatApi.RefreshQr(); }
+                catch (Exception ex) { err = "刷新异常：" + Util.L10N(ex.Message); }
+                if (IsDisposed || gen != qrRefreshGen)
+                {
+                    G.Log("二维码刷新结果已过期（窗口关闭或已发起新刷新），忽略本次结果");
+                    return;
+                }
+                if (err == null)
+                {
+                    G.Log("已通过 NapCat 官方接口刷新二维码（未重启）");
+                    return;
+                }
+                if (err == NapCatApi.RestartingMsg)
+                {
+                    // 服务端正在重启：属于正常中间态，等待它自己出新码，绝不再叠加重启
+                    G.Log("NapCat 正在重启，等待其自行生成新二维码（不重复重启）");
+                    return;
+                }
+                G.Log("官方刷新未成功（" + err + "），改为受控重启 NapCat 一次");
+                try
+                {
+                    if (!IsDisposed)
+                        BeginInvoke(new Action(delegate
+                        {
+                            if (gen == qrRefreshGen) RestartNapCatSafe();
+                        }));
+                }
+                catch { }
+            });
+            return true;
+        }
+
+        /// R09：登录成功后回填机器人 QQ 号（后台线程取，UI 线程写）。
+        /// 🔴 必须落盘：G.CfgSet 只改内存，不调 SaveCfg 等于没保存；
+        ///    保存失败要回滚内存值并提示，不能谎称"已保存"。
+        /// R09：会话状态推进——只依赖真实在线状态，不看二维码文件、不看码窗。
+        /// 返回 true 表示本 tick 发起了回填（测试据此断言"无码也能触发"）。
+        internal bool TickNapCatSession()
+        {
+            if (NapCatApi.OnlineAny())
+            {
+                // 🔴 真实在线=本轮掉线结束：清零扫码告警冷却与掉线计时，
+                //    下次真掉线必须立刻发首封（禁止跨故障实例继承冷却）。
+                if (G.QrOutageSince != null || G.LastQrNotifyAt != null)
+                {
+                    G.Log("NapCat 已在线，重置掉线通知冷却与本轮掉线计时");
+                    G.LastQrNotifyAt = null; G.LastNapCatNotify = null; G.QrOutageSince = null;
+                    G.NapCatQrRecoverAt = null; G.NapCatRecoverAt = null; G.NapCatRecoverFail = 0;
+                    // R60：登录成功后复位主动取码状态，下次掉线可立即重新取码
+                    G.QrProbeMissingSince = null; G.QrProbeAt = null; G.QrProbeFail = 0;
+                }
+                if (!napQqFilled && !napQqPending && (napQqRetryAt == null || DateTime.Now >= napQqRetryAt.Value))
+                {
+                    FillNapCatQqAsync();
+                    return true;
+                }
+                return false;
+            }
+            // 掉线/切号：作废在途回填，重置本周期状态
+            if (napQqFilled || napQqRetryAt != null || napQqPending) napQqGen++;
+            napQqFilled = false; napQqRetryAt = null; napQqPending = false; napQqPendingReq = 0;
+            Onboarding.NapIdentityPersisted = false;
+            return false;
+        }
+
+        /// R09：回填是否已完成（测试与诊断用）
+        internal bool NapQqFilled { get { return napQqFilled; } }
+        internal DateTime? NapQqRetryAt { get { return napQqRetryAt; } }
+        internal int NapQqGen { get { return napQqGen; } }
+        internal bool NapQqPending { get { return napQqPending; } }
+        internal int NapQqPendingReq { get { return napQqPendingReq; } }
+        /// 最近一次发起的请求编号（测试用来构造"旧请求晚到"）
+        internal int NapQqReqIdSnapshot { get { return napQqReqId; } }
+
+        private void FillNapCatQqAsync()
+        {
+            int gen = napQqGen;
+            int req = ++napQqReqId;
+            napQqPending = true; napQqPendingReq = req;
+            if (NapQqSyncForTest)
+            {
+                // 测试路径：同步走完"取号 → 落地"，无需消息循环也能验证整条链路
+                string q0 = null;
+                try { q0 = NapCatApi.GetQQNumber(); } catch { q0 = null; }
+                ApplyNapCatQq(gen, req, q0);
+                return;
+            }
+            Task.Run(delegate
+            {
+                string qq = null;
+                try { qq = NapCatApi.GetQQNumber(); }
+                catch { qq = null; }
+                try
+                {
+                    if (IsDisposed) { ClearPendingIfOwner(req); return; }
+                    // 所有状态改写统一回 UI 线程，避免后台线程写 DateTime?/bool 的撕裂
+                    BeginInvoke(new Action(delegate { ApplyNapCatQq(gen, req, qq); }));
+                }
+                catch { ClearPendingIfOwner(req); }
+            });
+        }
+
+        /// 后台异常/Dispose 分支也不得越权：只清自己那次请求的 pending
+        private void ClearPendingIfOwner(int req)
+        {
+            if (req != napQqPendingReq) return;
+            napQqPending = false; napQqPendingReq = 0;
+        }
+
+        /// R09：回填落地。仅在会话代次未变时写入；取号失败或落盘失败都退避 15s 再试，
+        /// 成功（含值未变化）才置 napQqFilled，保证本在线周期不再重复取号。
+        internal void ApplyNapCatQq(int gen, int req, string qq)
+        {
+            // 🔴 归属确认必须最先做：旧会话/旧请求的回调不得改新会话任何字段（含 pending）。
+            //    旧实现先写 napQqPending=false 再判 gen，会把新请求的在途标记清掉。
+            // R27-C：过期回调不触碰 pending/retryAt（新会话的在途标记属于新请求）——
+            // 唯一例外是掉线置位的退避残留：本回调若因掉线竞态过期且 Online 仍真，
+            // 由下一个 tick 重新发起（TickNapCatSession 的 !pending 判断天然允许）。
+            if (req == 0 || gen != napQqGen || req != napQqPendingReq)
+            {
+                G.Log("机器人QQ号回填已过期（期间掉线、切换账号或已发起新请求），丢弃本次结果");
+                return;
+            }
+            napQqPending = false; napQqPendingReq = 0;
+            if (string.IsNullOrEmpty(qq))
+            {
+                napQqRetryAt = DateTime.Now.AddSeconds(15);
+                G.Log("未能从 NapCat 取到机器人QQ号，15 秒后重试（保留原值）");
+                return;
+            }
+            string old = G.CfgGet("NapCatQQ");
+            if (string.Equals(old, qq, StringComparison.Ordinal))
+            {
+                napQqFilled = true;
+                Onboarding.NapIdentityPersisted = true;
+                napQqRetryAt = null;   // 本周期已确认，清掉之前失败留下的退避
+                SyncNapCatQqField(qq, old);
+                G.Log("机器人QQ号未变化，无需保存");
+                return;
+            }
+            G.CfgSet("NapCatQQ", qq);
+            if (!Util.SaveCfg())
+            {
+                G.CfgSet("NapCatQQ", old ?? "");   // 回滚，避免内存/磁盘不一致
+                napQqRetryAt = DateTime.Now.AddSeconds(15);
+                G.Log("机器人QQ号保存失败，已恢复原值并 15 秒后重试（请检查配置文件是否可写）");
+                return;
+            }
+            napQqFilled = true;
+            Onboarding.NapIdentityPersisted = true;
+            napQqRetryAt = null;   // 成功落盘，清掉退避
+            SyncNapCatQqField(qq, old);
+            G.Log(string.IsNullOrEmpty(old)
+                ? "已回填机器人QQ号并保存"
+                : "机器人QQ号已更新（检测到账号切换）并保存");
+        }
+
+        /// 把 QQ 号同步到配置页可见输入框（存在时）
+        private void SyncNapCatQqField(string qq, string previous)
+        {
+            try
+            {
+                ConfigForm cf = ConfigForm.Instance;
+                if (cf == null || cf.IsDisposed) return;
+                cf.SyncNapCatQqFromSession(qq, previous);
+            }
+            catch { }
+        }
+
+        internal void AllowQrRepopup() { NapQrPopMtime = null; DDBotQrPopMtime = null; }
+
+        /// 刷新会话代次（测试断言收尾是否作废在途刷新）
+        internal int QrRefreshGen { get { return qrRefreshGen; } }
+
+        // 弹出（或聚焦已存在的）登录二维码窗口；检测在 UI 定时器线程，直接操作控件
+        /// 2026-10-25 Codex R11 审查：外部看图窗自动关闭分支已整体移除（归属不可证=零触碰，
+        /// 安全限制记录于 TickQrPopupCore 调用点注释）。P/Invoke 一并清理。
+
+        /// 2026-10-24 死锁修复：线程模态（ShowDialog/MessageBox）会禁用同线程所有窗，
+        /// TopMost 码窗盖在模态上=谁都点不到。模态前降置顶（窗保持打开、各自独立），
+        /// 模态关闭后还原置顶。SubsPage 登录窗经 loginWindows 一并处理。
+        internal void DemoteQrPopups()
+        {
+            try
+            {
+                foreach (QrPopup p in new QrPopup[] { napQrPop, ddbQrPop })
+                    if (p != null && !p.IsDisposed) p.TopMost = false;
+                SubsPage.DemoteAllLoginWindows(false);
+            }
+            catch { }
+        }
+
+        internal void RestoreQrTopMost()
+        {
+            try
+            {
+                foreach (QrPopup p in new QrPopup[] { napQrPop, ddbQrPop })
+                    if (p != null && !p.IsDisposed) p.TopMost = true;
+                SubsPage.DemoteAllLoginWindows(true);
+            }
+            catch { }
+        }
 
         // 清理"上轮残留"的过期二维码 png（服务器实锤：qrcode.png 停在 11-17、weibo_debug.png 停在 11-19）。
-        // 🔴 只删明确列出的三个二维码 png，绝不触碰 application.yaml 的 B站/微博凭证、
+        // 🔴 只删明确列出的两个二维码 png 文件名，绝不触碰 application.yaml 的 B站/微博凭证、
         //    NapCat cache 里的 device.json/登录态，也不杀进程——换码由既有 RestartDDBot/重启流程负责。
         private static void RemoveStaleQrPng(string path, string label)
         {
@@ -1076,10 +1743,11 @@ namespace DDBOTManager
             catch { }
         }
 
-        // 弹出（或聚焦已存在的）登录二维码窗口；检测在 UI 定时器线程，直接操作控件
-        private void ShowLoginQrPopup(ref QrPopup slot, string title, string file, string tip)        {
+        internal void ShowLoginQrPopup(ref QrPopup slot, string title, string file, string tip)
+        {
             try
             {
+                if (QrPopSuppressed) return;   // 教程弹窗显示期间不弹码窗，避免 TopMost 叠加吞点击
                 if (title.StartsWith("DDBOT -", StringComparison.Ordinal))
                     slot = SubsPage.CreatePlatformQr(Path.GetFileName(file).Equals("weibo_debug.png", StringComparison.OrdinalIgnoreCase) ? "weibo" : "bilibili", file, SubsPage.RefreshAll);
                 else if (slot == null || slot.IsDisposed) slot = new QrPopup(title, file, tip, true);
@@ -1091,9 +1759,160 @@ namespace DDBOTManager
             catch { }
         }
 
+        /// R6：生产环境的"是否自动修复缩进"询问。测试通过 ResetStatics 置 null（默认拒绝），
+        /// 需要接受的用例自行注入，避免无消息循环时弹模态挂死。
+        /// R7：决策阶段可能跑在后台写入线程（文件在决策后被改动时的再校验路径）——
+        /// 确认框必须 Invoke 编组到 UI 线程并有所属窗口，不允许无主模态。
+        private static void InstallYamlRepairConfirm()
+        {
+            BotConfig.RepairConfirm = delegate(string detail) { return AskYamlRepair(detail); };
+        }
+        internal static bool AskYamlRepair(string detail)
+        {
+            if (G.SuppressProcessLaunch) return false;
+            Form ui = G.UiForm;
+            if (ui != null && !ui.IsDisposed && ui.IsHandleCreated && ui.InvokeRequired)
+            {
+                bool result = false;
+                try { ui.Invoke((MethodInvoker)delegate { result = AskYamlRepair(detail); }); } catch { }
+                return result;
+            }
+            IWin32Window owner = (ui != null && !ui.IsDisposed && ui.IsHandleCreated) ? ui : null;
+            return MessageBox.Show(owner, detail + Environment.NewLine + Environment.NewLine +
+                    "是否自动补齐缩进（先备份原文件，其它内容不动）？",
+                    "配置缩进异常", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+        }
+
+        /// 是否应提示扫码：只有"确知离线"才算需要扫；
+        /// 状态未知（WebUI 不可达 / WS 断开）且已记录过机器人QQ号时，视为已登录、不弹旧码，
+        /// 否则一次网络抖动就会把已登录用户重新拉回扫码。
+        internal bool CanPromptScan()
+        {
+            // R32：三态 + 会话事实，不再拿"配置里有没有号码"当在线证据。
+            if (NapCatApi.OnlineAny()) return false;                       // 已登录（含 DDBOT 日志兜底）
+            if (NapCatApi.ScannedAny()) return false;                      // 已扫码待确认（含日志兜底）：不重扫
+            if (napQqFilled) return false;                                  // 本次会话已确认登录成功，不因抖动重扫
+            return true;   // 真的没登录：新码该显示；同一张旧码由 NapQrPopMtime 基线拦住
+        }
+
+        /// R43：二维码弹窗用的"NapCat 是否还活着"判据。
+        /// 后台 monitor 的 NapRunning 最多 5s 才刷新一次，新码刚写入时缓存可能仍是"未运行"；
+        /// 只认缓存就会走 else 分支重置基线、永不弹窗（线上 2026-11-22 14:29:55 起 NapCat、
+        /// 14:30:00 写出新码，manager.log 无任何"检测到二维码变化"记录）。
+        /// 所以缓存为假时再看真实进程。ProcessExistsProbe 仅供隔离回归注入进程表，
+        /// 生产恒为 null——不伪造进程名，避免掩盖真实的"NapCat 进程已消失"。
+        internal static Func<string, bool> ProcessExistsProbe;
+
+        internal static bool NapAliveForQr(bool napRunning)
+        {
+            if (napRunning) return true;
+            try
+            {
+                Func<string, bool> probe = ProcessExistsProbe;
+                if (probe != null) return probe("NapCatWinBootMain");
+                return Process.GetProcessesByName("NapCatWinBootMain").Length > 0;
+            }
+            catch { return napRunning; }
+        }
+
+        // R43：二维码变化分支是否成立（进程活着 + 码文件在位）。抽成显式判据只为让隔离回归能直接
+        // 断言"进程在 5s 窗口内退出 => 不进弹窗分支"，避免用例直接调 TickQrPopupCore 绕过这道门
+        // 而造成假通过/假失败。
+        internal static bool QrChangeApplicable(bool napAlive, string qr)
+        {
+            return napAlive && !string.IsNullOrEmpty(qr) && File.Exists(qr);
+        }
+
+        /// R11/R09：二维码窗的三态决策（弹码 / 待确认 / 登录成功关窗）。
+        /// 从 BotTimerTick 抽出，输入全部由调用方给出，便于用真实 QrPopup 做闭环回归；
+        /// 生产调用点仍是 tick 用真实进程/文件/接口状态计算后传入。
+        internal void TickQrPopupCore(string qr, DateTime mt, bool fresh)
+        {
+                    if (fresh && CanPromptScan() && (NapQrPopMtime == null || mt > NapQrPopMtime.Value))
+                    {
+                        ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ",
+                            qr, "用手机QQ扫描下方二维码，登录机器人QQ（建议勾选「默认登录」，之后的快速登录才免确认）。");
+                        // R05/R08：码窗提供「刷新二维码」，走 NapCat 官方接口（不重启）；
+                        // 只有接口失败才受控重启一次。刷新在后台线程，不冻 UI。
+                        if (napQrPop != null && !napQrPop.IsDisposed)
+                        {
+                            napQrPop.ConfigureRefresh(delegate { return RefreshNapCatQrAsync(); });
+                            // P1：用户点 X 关窗同样要作废在途刷新（否则关窗后仍可能触发重启）
+                            napQrPop.FormClosed += delegate { qrRefreshGen++; };
+                        }
+                        // 必须"弹成功后再记 mtime"：被教程弹窗抑制时这里不会弹，
+                        // 提前记会让抑制解除后再也不弹，只能等 NapCat 下次重出码（约 120s）
+                        if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible)
+                        {
+                            NapQrPopMtime = mt;
+                            // R61：把「这张码已展示过」落到 ini（NapCat 日志文件名+出码时刻做签名），
+                            // 管理器关掉再开也不会把同一张码重弹一次。
+                            NapCatQrLog.MarkShown();
+                        }
+                    }
+                    // 🔴 P1 修复：只有"真实登录成功"才关窗取号。
+                    //    扫码接受（qrLoginAccepted / SCANNED）只代表手机已确认，core 还没就绪，
+                    //    此时取号必然失败；用它关窗会造成"窗关了、号没回填、也没有下一次机会"。
+                    if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible && NapCatApi.OnlineAny())
+                    {
+                        G.Log("机器人QQ已登录（" + (NapCatApi.Available ? "NapCat 直查 phase=" + NapCatApi.Phase : "DDBOT 日志 Bot online") + "）——关闭二维码窗口");
+                        napQrPop.NotifySuccess();
+                        // 记住"这张码已被消费"而不是清空：NapCat 登录后不一定立刻删码文件
+                        // （真人实测扫码成功时 qrcode.png 仍在），清空会让下一 tick 把同一张旧码再弹出来。
+                        NapQrPopMtime = mt;
+                        qrRefreshGen++;   // 取消在途刷新，避免关窗后仍触发重启
+                    }
+                    else if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible && NapCatApi.ScannedAny())
+                    {
+                        // 已扫码待确认：保持窗口，只更新提示，不关窗、不当作登录成功
+                        napQrPop.ShowPendingConfirm();
+                    }
+        }
+
+        /// R6：B站/微博码窗的本轮成功关窗（NapCat 走 TickQrPopupCore，平台码窗走这里）。
+        /// 三条件缺一不可：
+        /// ① 窗口本轮基线存在（QrPopup.PlatformOpenedEmptyAt——创建/重开时凭据为空才记录；
+        ///    旧非空 Cookie 开窗基线为 null，永不自动关）；
+        /// ② 本轮凭据从空变为有效（B站=SESSDATA+bili_jct 双字段齐备；微博=sub 非空）；
+        /// ③ 平台一致的成功事件发生在基线之后（NapCat/对方平台/旧回调/文件消失都不算）。
+        /// 即便二维码文件仍在也关（Success 内部 900ms 后 Close）；关窗后旧码因 mtime 已消费不再重弹。
+        internal void TickPlatformQrSuccess(QrPopup pop, string section)
+        {
+            try
+            {
+                if (pop == null || pop.IsDisposed || !pop.Visible) return;
+                DateTime? openedAt = pop.PlatformOpenedEmptyAt;
+                bool configured = section == "bilibili" ? BotConfig.BiliConfigured() : BotConfig.WeiboConfigured();
+                if (!configured) { G.Log("[" + section + "码窗] 未检测到本轮凭据，继续等待"); return; }
+                DateTime? okAt = section == "bilibili" ? DdbotLog.LastBiliScanOkAt : DdbotLog.LastWeiboScanOkAt;
+                if (okAt == null) { G.Log("[" + section + "码窗] 凭据已写入但尚未收到 DDBOT 成功日志，继续等待"); return; }
+                // 2026-10-24 用户实测：已有凭据时开窗（切换账号）基线为 null 永不自动关——
+                // 补快照通道：凭据值相对开窗快照已变化（=换了号）且成功事件晚于开窗 → 同样关窗；
+                // 同号重登（值不变）不自动关，避免旧会话误关。
+                bool baselineOk;
+                if (openedAt != null) baselineOk = okAt.Value >= openedAt.Value;
+                else if (pop.PlatformCredSnapshot != null)
+                    baselineOk = okAt.Value >= pop.PlatformOpenedAt && BotConfig.CredSnapshot(section) != pop.PlatformCredSnapshot;
+                else { G.Log("[" + section + "码窗] 开窗时已有凭据且无快照基线，不自动关窗"); return; }
+                if (!baselineOk) { G.Log("[" + section + "码窗] 成功事件早于本轮开窗或凭据未变化，继续等待"); return; }
+                G.Log((section == "bilibili" ? "B站" : "微博") + "扫码登录成功（本轮凭据已写入且 DDBOT 已确认）——关闭二维码窗口");
+                pop.PlatformOpenedEmptyAt = null;   // 消费即作废，防同轮重复触发
+                pop.PlatformCredSnapshot = null;    // 快照同样消费（切换账号通道）
+                pop.NotifySuccess();               // QrPopup.Success 幂等（Scanned 防重入），UI 线程直调安全
+            }
+            catch { }
+        }
+
         private void BotTimerTick(object sender, EventArgs e)
         {
             if (G.MigrationInProgress) return;
+            // 看门狗：抑制标志必须跟着"教程模态窗是否真的开着"走，
+            // 否则某条路径漏了复位，码窗会被永久压住（用户看不到码、无法登录）。
+            if (QrPopSuppressed && !Onboarding.HasModalOpen) QrPopSuppressed = false;
+            // 只读消费 DDBOT 日志增量：上线/扫码成功事件由日志驱动，不碰任何文件
+            DdbotLog.Pump();
+            // 直接问 NapCat（WebUI CheckLoginStatus）——最权威状态源，后台线程、不阻塞界面
+            NapCatApi.Kick();
             try
             {
                 MonitorSnap s;
@@ -1162,6 +1981,10 @@ namespace DDBOTManager
                         }
                     }
                 }
+                // ---- R09：机器人QQ会话状态（与码窗/二维码文件完全解耦）----
+                //  真正无码的快速登录也必须能回填；接口临时失败要有界重试。
+                TickNapCatSession();
+
                 // ---- NapCat 监控（进程消失=崩溃通知；人工重启期间静默） ----
                 bool muted = G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value;
                 bool napRunning = s.NapRunning;
@@ -1183,7 +2006,12 @@ namespace DDBOTManager
                 }
                 // ---- 二维码变化 = 需扫码（独立冷却；人工重启期间刷新不算） ----
                 string qr = G.CfgGet("QrPngPath");
-                if (napRunning && !string.IsNullOrEmpty(qr) && File.Exists(qr))
+                // R43：弹窗判据不再只看后台 monitor 的缓存标志（最多 5s 才刷新一次）——新码写入时
+                // 若缓存仍是"未运行"，会走下面的 else 重置基线不弹窗；等下拍标志转真，快速登录多半
+                // 已经成功（CanPromptScan 为假），扫码窗就永远不出现了（线上 2026-11-22 14:29:55
+                // 起 NapCat、14:30:00 写出新码，manager.log 里无任何"检测到二维码变化"记录）。
+                bool napAlive = NapAliveForQr(napRunning);
+                if (QrChangeApplicable(napAlive, qr))
                 {
                     // 只弹"本次启动后生成的新码"：码 mtime 早于 NapCat 进程启动时间 = 上轮残留的
                     // 过期码，弹了也是扫不上的废码（用户实测反馈）；登录成功后 NapCat 会清码文件
@@ -1196,21 +2024,28 @@ namespace DDBOTManager
                     }
                     catch { }
                     DateTime mt = File.GetLastWriteTime(qr);
-                    bool fresh = napStart != DateTime.MinValue && mt >= napStart.AddSeconds(-2);
-                    if (!fresh && napStart != DateTime.MinValue)
+                    // R42：fresh 判据加固——NapCat 进程取不到（刚起/权限/换 PID）时不再直接判"过期"，
+                    // 否则刚写出的新码会被当成上轮残留清掉，用户看到的扫码窗是空白
+                    // （线上 2026-11-22 14:03:19 / 14:11:39 两次"已清理上轮残留的过期QQ二维码图片"实锤）。
+                    bool fresh;
+                    if (napStart != DateTime.MinValue) fresh = mt >= napStart.AddSeconds(-2);
+                    else fresh = (DateTime.Now - mt).TotalSeconds <= 180;
+                    // R61：日志证据门（NapCat 侧）——「有没有出码 / 这个码是否已被消费 / 是不是同一张码」
+                    // 只认 NapCat 日志，本地 qrcode.png 的 mtime 退为交叉校验（NapCatQrLog.ShouldShow）。
+                    // fresh 仍按 mtime 算，只用于下面「确实很旧才清 png」；真正弹不弹看 showQr。
+                    string napWhy;
+                    bool napLogOk = NapCatQrLog.ShouldShow(qr, out napWhy);
+                    if (!napLogOk && NapCatQrLog.ShouldLogSkip(napWhy)) G.Log("[QQ码] 不展示：" + napWhy);
+                    bool showQr = fresh && napLogOk;
+                    if (!fresh && (DateTime.Now - mt).TotalSeconds > 180)
                     {
-                        // mtime 早于 NapCat 本次启动 = 上轮残留废码（服务器实锤 QQ 码也曾残留多日）。
-                        // 只删这一张 png：不碰 cache 里的 device.json/登录态，不误删本次启动的有效码。
+                        // 只有"确实很旧"（超过 3 分钟）才当上轮残留废码清掉；只删这一张 png，
+                        // 不碰 cache 里的 device.json/登录态，不误删本次启动的有效码。
                         RemoveStaleQrPng(qr, "QQ");
                         if (napQrPop != null && !napQrPop.IsDisposed) napQrPop.ClearQrImage("旧二维码已失效，等待新码…");
                     }
-                    else if (fresh && (NapQrPopMtime == null || mt > NapQrPopMtime.Value))
-                    {
-                        NapQrPopMtime = mt;
-                        ShowLoginQrPopup(ref napQrPop, "NapCat 登录扫码",
-                            qr, "手机 QQ 扫码后，请勾选「默认登录」再点授权——之后的快速登录才免确认。");
-                    }
-                    if (G.LastQrMtime != null && mt > G.LastQrMtime.Value)
+                    TickQrPopupCore(qr, mt, showQr);
+                    if (showQr && CanPromptScan() && G.LastQrMtime != null && mt > G.LastQrMtime.Value)
                     {
                         if (muted) G.Log("检测到二维码变化（人工重启中，静默）");
                         else
@@ -1233,16 +2068,11 @@ namespace DDBOTManager
                     }
                     G.LastQrMtime = mt;
                 }
-                else if (napRunning && !muted && NapQrPopMtime != null)
-                {
-                    // NapCat 在跑 + 本轮新码已消失 = 扫码登录成功（或上轮残留已被清理），本轮结束：
-                    // 清零冷却与重启计数，下次真掉线必须立刻告警（禁止跨故障实例继承冷却）
-                    G.Log("NapCat 二维码文件已不存在，重置掉线通知冷却");
-                    G.LastQrNotifyAt = null; G.LastNapCatNotify = null; G.QrOutageSince = null;
-                    G.NapCatQrRecoverAt = null; G.NapCatRecoverAt = null; G.NapCatRecoverFail = 0;
-                    NapQrPopMtime = null;
-                }
-                else if (!napRunning) NapQrPopMtime = null;   // NapCat 重启后新码必然 mtime 更新，重置防漏弹
+                else if (!napAlive) NapQrPopMtime = null;   // NapCat 重启后新码必然 mtime 更新，重置防漏弹
+                // ---- R60 掉线主动取码（用户 2026-12-05）：
+                //  被踢下线/凭证失效时 NapCat 进程仍在，但不会重写 qrcode.png —— 上面只认 mtime 变化的
+                //  旧链路既不弹窗也不自动重启。这里按"进程在但未登录"主动取码并弹窗。
+                TickQrOutageRecover(napAlive);
                 // ---- DDBOT 扫码码（源码全景，2026-10-12 实查 DDBOT-WSa-next-dev）：
                 //  ① <DDBotDir>\qrcode.png —— DDBOT 本体 QQ 登录码（token 失效时 bot/bot/login.go）
                 //     与 B 站扫码登录码（lsp/bilibili/qrlogin.go）共用同一文件名，登录流程结束即删；
@@ -1282,26 +2112,50 @@ namespace DDBOTManager
                             }
                         }
                         else DDBotQrPopMtime = null;
-                        // ② 微博登录码
+                        // R6：码窗存在期间每 tick 消费一次本轮成功事件（二维码文件仍在也关）
+                        TickPlatformQrSuccess(SubsPage.GetLoginWindow("bilibili"), "bilibili");
+                        // ② 微博登录码（R61：日志证据 + 新鲜度 + 跨重启幂等 + 有效性；判据见 DdbotLog.WeiboQrShouldShow）
                         string wqr = Path.Combine(ddDir, "weibo_debug.png");
                         if (File.Exists(wqr))
                         {
                             DateTime wmt = File.GetLastWriteTime(wqr);
-                            if (wmt < dStart.AddSeconds(-2))
-                            {
-                                // 上轮残留（服务器实锤：weibo_debug.png 停留 11-19），只删这张 png
-                                RemoveStaleQrPng(wqr, "微博");
-                                LastWeiboQrMtime = null;
-                            }
-                            else if (LastWeiboQrMtime == null || wmt > LastWeiboQrMtime.Value)
+                            string wWhy;
+                            if (DdbotLog.WeiboQrShouldShow(wqr, out wWhy))
                             {
                                 LastWeiboQrMtime = wmt;
-                                G.Log("检测到微博登录二维码（DDBOT 生成）");
+                                G.Log("检测到微博登录二维码（qrid=" + (DdbotLog.LastWeiboQrid ?? "手动") +
+                                      "，取码时刻 " + (DdbotLog.LastWeiboQrAt != null ? DdbotLog.LastWeiboQrAt.Value.ToString("HH:mm:ss") : "手动触发") + "）");
+                                // 2026-10-25 Codex 审查（R11）：外部看图窗自动关闭分支**整体移除**——
+                                // 时间/标题阈值无法证明窗口归属（用户刚打开的同名图片/编辑器同样
+                                // "晚于出码启动"），同步 WM_CLOSE 还有卡死 UI 线程风险。
+                                // 安全限制（记录）：DDBOT AutoOpen 的原图窗可能出现，与管理器码窗并存；
+                                // 管理器码窗为唯一受管界面，用户可直接关掉系统看图窗。
                                 ShowLoginQrPopup(ref ddbQrPop, "DDBOT - 微博扫码登录",
                                     wqr, "请用手机微博 App 扫描下方二维码登录（为防风险，请使用小号）。");
+                                // 幂等键落盘：管理器重启后同一张码不再弹（除非用户手动「重新获取」）
+                                if (!string.IsNullOrEmpty(DdbotLog.LastWeiboQrid))
+                                {
+                                    G.CfgSet("WeiboQrShownQrid", DdbotLog.LastWeiboQrid);
+                                    Util.SaveCfg();
+                                }
+                            }
+                            else
+                            {
+                                if (wmt < dStart.AddSeconds(-2))
+                                {
+                                    // 上轮残留（服务器实锤：weibo_debug.png 停留 11-19），只删这张 png
+                                    RemoveStaleQrPng(wqr, "微博");
+                                    LastWeiboQrMtime = null;
+                                }
+                                else if (LastWeiboQrMtime == null || wmt > LastWeiboQrMtime.Value)
+                                {
+                                    LastWeiboQrMtime = wmt;   // 只记观察值，不弹
+                                    G.Log("[微博码] 不展示：" + wWhy);
+                                }
                             }
                         }
                         else LastWeiboQrMtime = null;
+                        TickPlatformQrSuccess(SubsPage.GetLoginWindow("weibo"), "weibo");
                     }
                 }
             }
@@ -1319,6 +2173,8 @@ namespace DDBOTManager
                     if (!warned.ContainsKey("ddbot")) { G.Log("DDBOT 目录未配置或不存在: " + dir); warned["ddbot"] = true; }
                     return false;
                 }
+                // R10：启动前预检 application.yaml（缩进/歧义）；拒绝修复或存在歧义则不启动
+                if (!EnsureYamlReady()) return false;
                 string exe = Util.GetDDBotExe(dir);
                 if (string.IsNullOrEmpty(exe)) { G.Log("DDBOT 目录下未找到 exe（已按 DDBOT-WSa/DDBOT_windows_amd64/DDBOT.exe 精确 + DDBOT* 模糊在该目录内查找）: " + dir); return false; }
                 // 验证用实际 exe 的进程名——G.DDBotExeName 可能因装新版而与本次启动的名字不符
@@ -1374,6 +2230,88 @@ namespace DDBOTManager
         }
 
         // 拉起（后台执行：有 3 秒验证 sleep；防重拉起 bug 49）
+        /// R10：启动前检查 YAML。Valid 放行；Repairable 询问后局部补齐；Ambiguous/拒绝 中止启动。
+        /// R10 启动闸门判定结果（与 UI 解耦，便于回归直接覆盖）
+        internal enum YamlGate { Pass, AskRepair, Abort }
+
+        internal static YamlGate GateOf(BotConfig.YamlState st)
+        {
+            if (st == BotConfig.YamlState.Valid) return YamlGate.Pass;
+            if (st == BotConfig.YamlState.Repairable) return YamlGate.AskRepair;
+            return YamlGate.Abort;   // Ambiguous 及任何未知状态一律中止
+        }
+
+        /// R10：预检异常必须 Abort——旧实现 catch 后 return true 会放行坏配置。
+        internal static YamlGate PreflightGate(out string detail, out List<int> lines)
+        {
+            try { return GateOf(BotConfig.PreflightYaml(out detail, out lines)); }
+            catch (Exception ex)
+            {
+                detail = "预检异常：" + Util.L10N(ex.Message);
+                lines = null;
+                return YamlGate.Abort;
+            }
+        }
+
+        private bool EnsureYamlReady()
+        {
+            string detail; List<int> lines;
+            BotConfig.YamlState st;
+            YamlGate gate;
+            try { gate = PreflightGate(out detail, out lines); }
+            catch (Exception ex)
+            {
+                // 预检本身异常不能当"没问题"放行——坏配置启动后只会更难排查
+                G.Log("YAML 预检异常，已中止启动：" + Util.L10N(ex.Message));
+                MessageBox.Show("检查 application.yaml 时出错，已中止本次启动：\r\n\r\n" + Util.L10N(ex.Message),
+                    "配置检查失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            if (gate == YamlGate.Pass) return true;
+            if (gate == YamlGate.Abort)
+            {
+                // 隔离/探针模式：不弹模态（无消息循环会挂死），只记日志并中止启动
+                if (G.SuppressProcessLaunch) { G.Log("YAML 预检未通过（隔离模式，不弹窗），已中止启动：" + detail); return false; }
+                G.Log("YAML 预检未通过，已中止启动：" + detail);
+                MessageBox.Show("application.yaml 存在需要人工确认的格式问题，已中止本次启动：\r\n\r\n" + detail,
+                    "配置格式异常", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            if (MessageBox.Show(detail + "\r\n\r\n是否自动补齐（先备份原文件，其它内容不动）？", "配置缩进异常",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                G.Log("用户拒绝修复 YAML 缩进，已中止本次启动");
+                return false;
+            }
+            string rd;
+            if (!BotConfig.RepairYamlIndent(lines, out rd))
+            {
+                G.Log("YAML 修复失败：" + rd);
+                MessageBox.Show("修复失败，已中止本次启动：\r\n\r\n" + rd, "修复失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            // 修完必须重新解析验证：写进去的东西不能只凭"补了两个空格"就当成功
+            string afterDetail; List<int> afterLines;
+            BotConfig.YamlState after;
+            try { after = BotConfig.PreflightYaml(out afterDetail, out afterLines); }
+            catch (Exception ex)
+            {
+                G.Log("YAML 修复后复检异常，已中止启动：" + Util.L10N(ex.Message));
+                MessageBox.Show("修复后复检出错，已中止本次启动：\r\n\r\n" + Util.L10N(ex.Message),
+                    "修复复检失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            if (after != BotConfig.YamlState.Valid)
+            {
+                G.Log("YAML 修复后复检未通过（" + after + "），已中止启动：" + afterDetail);
+                MessageBox.Show("修复后复检仍未通过，已中止本次启动：\r\n\r\n" + afterDetail,
+                    "修复未生效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            G.Log("YAML 缩进已修复并复检通过：" + rd);
+            return true;
+        }
+
         private void PullDDBot()
         {
             try
@@ -1398,14 +2336,66 @@ namespace DDBOTManager
         // 重启防重入标志（1=进行中；按钮点击走 UI 线程，启动+验证在后台跑——
         // 🔴 验证含 3~30s 的 sleep/轮询，放 UI 线程整窗"未响应"（用户实测抓到））
         private static int DDBotRestartBusy = 0, NapCatRestartBusy = 0, DDScrRestartBusy = 0;
+        /// R36-FAIL3：DDBOT 重启是否真实在途（供 Onboarding Owner 阶段守卫；
+        /// 只在本类内部读写底层 int 字段）
+        internal static bool DDBotRestartInFlight { get { return System.Threading.Volatile.Read(ref DDBotRestartBusy) == 1; } }
+        // R38→R39：重启请求所有权模型——每次 RestartDDBotSafe 发起都分配唯一递增 ID；
+        // 完成时按精确 ID 记录结果到有界字典（R39 修复：旧失败不被新成功覆盖，
+        // 查询不匹配的 ID 返回 pending）。字典有界（最多保留 32 条），超出淘汰最旧。
+        internal static int DDBotRestartReqId = 0;
+        internal static System.Collections.Generic.Dictionary<int, bool> DDBotRestartResults =
+            new System.Collections.Generic.Dictionary<int, bool>();
+        private static readonly object DDBotRestartResultLock = new object();
+        /// 读取指定请求的结果：1=成功，0=失败，-1=该请求尚未完成（或结果已被淘汰）
+        internal static int DDBotRestartResultOf(int reqId)
+        {
+            if (reqId <= 0) return -1;
+            lock (DDBotRestartResultLock)
+            {
+                bool ok;
+                if (DDBotRestartResults.TryGetValue(reqId, out ok)) return ok ? 1 : 0;
+                return -1;   // 精确 ID 无记录 = 未完成或已淘汰——绝不冒充其他请求的结果
+            }
+        }
+        private static void RecordRestartResult(int reqId, bool ok)
+        {
+            if (reqId <= 0) return;
+            lock (DDBotRestartResultLock)
+            {
+                DDBotRestartResults[reqId] = ok;
+                // 有界淘汰：超过 32 条移除最小 ID（最旧的已完成请求，不会再被查询）
+                if (DDBotRestartResults.Count > 32)
+                {
+                    int min = int.MaxValue;
+                    foreach (int k in DDBotRestartResults.Keys) if (k < min) min = k;
+                    DDBotRestartResults.Remove(min);
+                }
+            }
+        }
 
         // 登录变更先停止本安装目录的进程，防止旧进程把 Cookie 写回；后台执行不阻塞扫码窗。
-        internal bool RestartDDBotForLogin(Func<bool> prepare, Action<bool> completed, bool startIfStopped = true)
+        /// R7 测试钩子（生产恒 null=真实停/启路径）：注入后停/启被替换为可计数桩，
+        /// 回归可断言"拒绝/歧义时零停零启"，绝不触碰真实组件。
+        internal static Func<string, bool> StopOwnedDDBotHook = null;   // 参数=配置目录，返回 wasRunning
+        internal static Func<bool> StartDDBotHook = null;
+
+        /// R7：登录变更的"只读决策"阶段必须先于任何破坏性步骤（停组件/写凭据/删二维码/重启）——
+        /// 拒绝修复或歧义配置时零副作用。decide=null 时退回旧时序（仅兼容，产品路径都传）。
+        internal bool RestartDDBotForLogin(Func<bool> prepare, Action<bool> completed, bool startIfStopped = true, Func<bool> decide = null)
         {
             string configuredDir = G.CfgGet("DDBotDir");
             if (string.IsNullOrEmpty(configuredDir) || !Directory.Exists(configuredDir) || !BotConfig.Exists())
             { MessageBox.Show("请先设置有效的 DDBOT 目录和 application.yaml。", "操作未执行"); return false; }
             string expectedDir = Path.GetFullPath(configuredDir);
+            // R7：决策（读+预检+修复询问）在 UI 线程同步执行——RepairConfirm 模态必须有所属窗口，
+            // 且拒绝/歧义在此直接返回 false，后面 Task 根本不入队（停/启计数为 0）。
+            if (decide != null)
+            {
+                bool decision;
+                try { decision = decide(); }
+                catch (Exception dex) { MessageBox.Show("登录变更检查未完成：" + dex.Message, "操作未执行"); return false; }
+                if (!decision) return false;
+            }
             if (Interlocked.CompareExchange(ref DDBotRestartBusy, 1, 0) != 0)
             { MessageBox.Show("DDBOT 正在重启，请稍后重试。", "操作未执行"); return false; }
             bool oldHold = G.DDBotHold; G.DDBotHold = true;
@@ -1417,26 +2407,28 @@ namespace DDBOTManager
                     string dir = expectedDir;
                     if (G.InstallInProgress || G.MigrationInProgress || !string.Equals(Path.GetFullPath(G.CfgGet("DDBotDir")), dir, StringComparison.OrdinalIgnoreCase))
                         throw new IOException("组件目录或安装状态已改变，请稍后重新操作");
-                    if (!G.SuppressProcessLaunch)
+                    if (StopOwnedDDBotHook != null)
                     {
-                        foreach (Process process in Process.GetProcesses())
-                        using (process)
-                        {
-                            if (!process.ProcessName.StartsWith("DDBOT", StringComparison.OrdinalIgnoreCase)) continue;
-                            string exe;
-                            try { exe = process.MainModule.FileName; }
-                            catch { throw new IOException("无法确认 DDBOT 进程所属目录，请关闭对应实例后重试"); }
-                            if (!string.Equals(Path.GetDirectoryName(exe), dir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) continue;
-                            wasRunning = true; process.Kill();
-                            if (!process.WaitForExit(5000)) throw new IOException("DDBOT 尚未退出，请稍后重试");
-                        }
+                        wasRunning = StopOwnedDDBotHook(dir);   // 测试桩：可计数/可门控，不碰真实进程
+                    }
+                    else if (!G.SuppressProcessLaunch)
+                    {
+                        // R9：统一走目录归属核验的停止（名枚举+身份核验+正常关闭优先+停止前实例复检）。
+                        // 无法确认归属的候选保守跳过（旧实现遍历全进程、遇不可读目录直接抛错中止）；
+                        // 归属确认但未能确认退出才抛错，保证旧进程不会把 Cookie 写回。
+                        Util.StopReport rep = Util.StopOwnedDDBot(dir);
+                        wasRunning = rep.Stopped > 0;
+                        if (rep.Failed > 0) throw new IOException("DDBOT 尚未退出，请稍后重试");
                     }
                     if (!string.Equals(Path.GetFullPath(G.CfgGet("DDBotDir")), dir, StringComparison.OrdinalIgnoreCase))
                         throw new IOException("DDBOT 目录已改变，未修改登录配置");
+                    // R7：写入前的再校验在 ClearLogin 内部（EnsureYamlReadyForWrite 快路径）——
+                    // 决策后文件又被改动时会再次走预检，不会把旧列表写回。
                     ok = prepare();
                     if (wasRunning || (ok && startIfStopped))
                     {
-                        if (!StartDDBot()) ok = false;
+                        bool started = StartDDBotHook != null ? StartDDBotHook() : StartDDBot();
+                        if (!started) ok = false;
                     }
                 }
                 catch (Exception ex) { G.Log("登录变更未完成: " + ex.Message); }
@@ -1450,69 +2442,441 @@ namespace DDBOTManager
             return true;
         }
 
-        public void RestartDDBotSafe()
+        // DDM-P01 §1.2：重启入口改为返回结果枚举——HTTP 控制面据 Started/BusySkipped/
+        // PreconditionFailed 回 202/409/412（busy 不再静默，调用方必须能区分三种结局）。
+        public enum RestartOutcome { Started = 0, BusySkipped = 1, PreconditionFailed = 2 }
+
+        public RestartOutcome RestartDDBotSafe()
         {
-            if (Interlocked.CompareExchange(ref DDBotRestartBusy, 1, 0) == 1) { G.Log("DDBOT 重启进行中，忽略本次点击"); return; }
+            int reqId;
+            if (Interlocked.CompareExchange(ref DDBotRestartBusy, 1, 0) == 1) { G.Log("DDBOT 重启进行中，忽略本次点击"); return RestartOutcome.BusySkipped; }
             try
             {
                 // 手动重启 = 显式恢复保活接管（解除"等待手动启动"挂起）
                 G.DDBotHold = false;
-                G.Log("DDBOT 重启中...");
-                Util.KillProcessesByName(G.DDBotExeName);
-                // exe 名可能刚变过（装完新版），按目录全部 DDBOT* 再清一次
+                G.Log("DDBOT 重启中...（后台停止本目录确知归属的旧实例，UI 不阻塞）");
+                // R38：接受新请求时先建立当前请求身份（递增 ID）——消费者据此绑定
+                // 本次请求的真实结果，旧结果不会污染新请求
+                lock (DDBotRestartResultLock) { reqId = ++DDBotRestartReqId; }
                 string dir = G.CfgGet("DDBotDir");
-                if (!string.IsNullOrEmpty(dir)) Util.KillDDBotNames(dir);
                 Task.Run(delegate
                 {
+                    // R37-FAIL2：记录本次重启请求的最终结果——busy 清 0 不等于启动成功；
+                    // Onboarding Owner phase 推进守卫读取该结果，失败停留在连接阶段允许重试
+                    bool restartOk = false;
                     try
                     {
+                        // R9：只停止配置安装目录下确知归属的实例（名枚举+目录/exe/命令行/进程身份核验，
+                        // 正常关闭优先）。其他安装、无法确认归属的进程一律不碰——旧实现
+                        // KillProcessesByName+KillDDBotNames 全局按名杀，两套安装并存时必误杀
+                        // （R9 发布阻断，AUTO-R9E-002 复现）。
+                        // R10 原生验收（20261024）：停止移入后台——同步执行在慢关窗实例上阻塞
+                        // UI ≥3 秒/实例（AUTO-R9S-011 实测 3244ms），核验语义与跳过日志不变。
+                        if (!string.IsNullOrEmpty(dir))
+                        {
+                            Util.StopReport rep = Util.StopOwnedDDBot(dir);
+                            if (rep.Skipped > 0) G.Log("DDBOT 重启：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
+                        }
+                        else G.Log("DDBOT 目录未配置：无法确认进程归属，跳过停止（不按名称全局终止）");
                         Thread.Sleep(2000);
-                        StartDDBot();
+                        restartOk = StartDDBot();
+                        if (!restartOk) G.Log("DDBOT 重启：StartDDBot 返回失败（exe 缺失/启动验证失败）——本次重启不视为成功");
                         RefreshTrayArea();
                     }
                     catch (Exception ex) { G.Log("DDBOT 重启异常: " + ex.Message); }
-                    finally { Interlocked.Exchange(ref DDBotRestartBusy, 0); }
+                    finally
+                    {
+                        // R39：按精确请求 ID 记录结果到有界字典——旧失败不被新成功覆盖，
+                        // 旧成功不被新失败覆盖；查询按精确 ID 匹配
+                        RecordRestartResult(reqId, restartOk);
+                        Interlocked.Exchange(ref DDBotRestartBusy, 0);
+                    }
                 });
+                return RestartOutcome.Started;
             }
             catch { Interlocked.Exchange(ref DDBotRestartBusy, 0); throw; }
         }
 
-        public void RestartNapCatSafe()
+        // r5 的 NapCat 归属判定已合并为 Util.IsOwnedByDir（R9 统一入口：目录规范化 +
+        // exe 路径/命令行真实脚本引用 + 进程身份四重核验）。此处不再保留第二套判定，
+        // 避免两套语义不一致——旧函数按"命令行包含目录字符串"判归属，会把仅提及路径的
+        // 无关 cmd 窗算成我们的（R9 审查要求：不能照搬字符串提及就算归属）。
+
+        public RestartOutcome RestartNapCatSafe()
         {
+            // 隔离/测试模式：绝不能按进程名杀用户真实组件（GetProcessesByName 是全局的）。
+            // 这条守卫同时挡住回归里误触教程第 5 步把用户 NapCat 杀掉的事故。
+            if (G.SuppressProcessLaunch)
+            {
+                G.Log("（隔离模式：跳过 NapCat 重启与进程清理，不接触真实组件）");
+                return RestartOutcome.PreconditionFailed;
+            }
+            // DDM-P01 §1.2 / 方案B：重启同时清"残留 cmd 壳"。判定口径换成 IsNapCatAlive 后，
+            // 壳存在已不等于 NapCat 活着，重启必须先把壳与 boot 一并归位，否则新实例会被旧壳挡住
+            // （StopOwnedNapCatLaunchers 走 IsOwnedByDir 归属核验，只清确属本目录的 cmd 壳）。
             string dir = G.CfgGet("NapCatDir");
-            if (string.IsNullOrEmpty(dir)) { G.Log("NapCat 目录未配置，请先在设置中指定"); return; }
-            if (Interlocked.CompareExchange(ref NapCatRestartBusy, 1, 0) == 1) { G.Log("NapCat 重启进行中，忽略本次点击"); return; }
+            if (string.IsNullOrEmpty(dir)) { G.Log("NapCat 目录未配置，请先在设置中指定"); return RestartOutcome.PreconditionFailed; }
+            if (Interlocked.CompareExchange(ref NapCatRestartBusy, 1, 0) == 1) { G.Log("NapCat 重启进行中，忽略本次点击"); return RestartOutcome.BusySkipped; }
             try
             {
                 // 人工重启期间静默（进程消失与二维码刷新是预期行为）
                 G.NapCatMuteUntil = DateTime.Now.AddSeconds(240);
-                G.Log("NapCat 重启中...");
+                G.Log("NapCat 重启中...（后台停止本目录确知归属的启动窗，UI 不阻塞）");
                 Net.StopOfflineWS();
-                foreach (Process c in Util.GetNapCatLauncherCmds())
-                {
-                    try { Util.StopConsoleWindow(c); } catch { }
-                    try { c.Kill(); } catch { }
-                }
                 Task.Run(delegate
                 {
                     try
                     {
+                        // R9：统一归属核验后停止启动窗（正常关闭优先、超时且仍属同一实例才强杀）；
+                        // 不可确认归属的进程一律不动（不再全局按名杀）。
+                        // R10 原生验收（20261024）：与 RestartDDBotSafe 同构——停止移入后台，
+                        // 同步执行在慢关窗实例上阻塞 UI ≥3 秒/实例（AUTO-R9S-012 实测单实例成本）。
+                        Util.StopReport rep = Util.StopOwnedNapCatLaunchers(dir);
+                        if (rep.Skipped > 0) G.Log("NapCat 重启：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                         Thread.Sleep(3000);
                         // 清孤儿 boot 进程：cmd 窗口被用户手关后 NapCatWinBootMain 可能残留，
-                        // 新实例会连已死管道报 connect ENOENT（用户实测）——QQ 不杀（用户可能聊天用）
-                        foreach (Process p in Process.GetProcessesByName("NapCatWinBootMain"))
-                        {
-                            try { G.Log("  清理残留 NapCat 进程 PID " + p.Id); p.Kill(); } catch { }
-                        }
+                        // 新实例会连已死管道报 connect ENOENT（用户实测）。
+                        // 同样只清理确认属于本目录的实例（R9 统一归属核验）。
+                        Util.StopReport rep2 = Util.StopOwnedNapCatBoot(dir);
+                        if (rep2.Skipped > 0) G.Log("NapCat 重启：跳过 " + rep2.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                         Thread.Sleep(1000);
+                        // 用户 2026-11-29 明确要求：点击重启 NapCat 时先强制结束 QQ，再重新拉起。
+                        int qqExit = StopQQForNapCatRestart();
+                        if (qqExit != 0) G.Log("NapCat 重启：QQ 清理返回 " + qqExit + "（QQ 可能未运行；继续启动 NapCat）");
                         StartNapCatChecked(dir, "NapCat 重启");
                         RefreshTrayArea();
                     }
                     catch (Exception ex) { G.Log("NapCat 重启异常: " + ex.Message); }
                     finally { Interlocked.Exchange(ref NapCatRestartBusy, 0); }
                 });
+                return RestartOutcome.Started;
             }
             catch { Interlocked.Exchange(ref NapCatRestartBusy, 0); throw; }
+        }
+
+        /// R60：掉线（NapCat 进程在、QQ 未登录）时主动取码并弹窗。
+        /// 旧链路只认 qrcode.png 的 mtime 变化；被踢/凭证失效时 NapCat 不重写该文件，
+        /// 于是既不弹窗也不走 NapCatQrRecover。这里先调 WebUI 刷新二维码并落盘弹窗，
+        /// 刷新失败（接口无响应/正在重启）才按开关考虑重启 NapCat。
+        /// 冷却 120s；连续失败 3 次本轮停止自动尝试（避免与用户手动操作打架）。
+        internal void TickQrOutageRecover(bool napAlive)
+        {
+            if (G.CfgGet("QrAutoRecover") == "0") return;
+            if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return;
+            if (!napAlive) { G.QrProbeMissingSince = null; return; }
+            if (!CanPromptScan()) { G.QrProbeMissingSince = null; G.QrProbeFail = 0; return; }
+            if (G.QrProbeMissingSince == null) { G.QrProbeMissingSince = DateTime.Now; return; }
+            if ((DateTime.Now - G.QrProbeMissingSince.Value).TotalSeconds < 12) return;
+            if (G.QrProbeFail >= 3) return;
+            if (G.QrProbeAt != null && (DateTime.Now - G.QrProbeAt.Value).TotalSeconds < 120) return;
+            G.QrProbeAt = DateTime.Now;
+
+            string err;
+            try { err = NapCatApi.RefreshQr(); }
+            catch (Exception ex) { err = "刷新接口异常：" + ex.Message; }
+
+            if (err == NapCatApi.RestartingMsg)
+            {
+                G.Log("掉线取码：NapCat 正在重启，等待新码…");
+                return;
+            }
+            if (err == null)
+            {
+                string dir = G.CfgGet("NapCatDir");
+                if (string.IsNullOrEmpty(dir)) dir = Path.GetTempPath();
+                string png = Path.Combine(dir, "qrcode_manager.png");
+                string ferr = NapCatApi.FetchQrToFile(png);
+                if (ferr == null)
+                {
+                    G.QrProbeFail = 0;
+                    G.Log("掉线取码：已获取新二维码，弹出扫码窗口引导登录");
+                    ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ", png,
+                        "机器人 QQ 已掉线（或登录凭证失效）。\n用手机 QQ 扫描下方二维码重新登录，登录成功后本窗口自动关闭。");
+                    return;
+                }
+                err = ferr;
+            }
+
+            G.QrProbeFail++;
+            G.Log("掉线取码失败（第 " + G.QrProbeFail + "/3 次）：" + err);
+            if (G.QrProbeFail < 3)
+            {
+                if (G.CfgGet("NapCatAutoRestart") == "1")
+                {
+                    G.Log("掉线取码失败，按配置自动重启 NapCat（重启会清理 QQ 进程，使新码生效）");
+                    NapCatQrRecover();
+                }
+                else G.Log("自动重启未开启（NapCatAutoRestart=1 可开启）；可点『重启 NapCat』手动扫码");
+            }
+            else G.Log("掉线取码连续 3 次失败，本轮停止自动尝试；请手动重启 NapCat 或检查 NapCat WebUI 配置");
+        }
+
+        // R60：重启 NapCat 前清理 QQ 进程。
+        // 🔴 用户 2026-12-05 实测：旧实现只打一行 taskkill，没有计数/复核，
+        //    且已编译 exe 里根本没有这段代码（二进制 taskkill 命中 0）——点重启时 QQ 还在，
+        //    NapCat 复用旧登录态、不产生新二维码。此处改为「先数 → 杀 → 复核 → 兜底 → 如实上报」。
+        // ================= R62：重新登录QQ（清凭据 → 重启 NapCat → 等新码 → 强制弹窗） =================
+        // 与自动巡检的分界（派工口径）：
+        //   手动路径＝用户明确要换码 ⇒ 绕过二维码新鲜度门与「已展示过」幂等门，拿到新码必弹；
+        //   自动巡检仍走四行判据表（DdbotLog.WeiboQrShouldShow / NapCatQrLog.ShouldShow），
+        //   不会因为加了本按钮就放开自动弹窗。两条路径日志前缀分别是 [手动重新登录QQ] / [自动巡检]。
+        private static int QqReloginBusy = 0;
+
+        /// <summary>
+        /// 返回 true＝已开始（后台线程执行）；false＝拒绝（重复点击 / 环境不满足，原因已写日志）。
+        /// </summary>
+        internal bool RestartQqLogin(string trigger)
+        {
+            string tag = trigger == "manual" ? "[手动重新登录QQ]" : "[自动巡检]";
+            if (Interlocked.CompareExchange(ref QqReloginBusy, 1, 0) != 0)
+            {
+                G.Log(tag + " 已在进行中，忽略本次请求（防连点）");
+                return false;
+            }
+            string dir = G.CfgGet("NapCatDir");
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                G.Log(tag + " 未执行：NapCat 路径未配置或不存在（" + (string.IsNullOrEmpty(dir) ? "空" : dir) + "）");
+                Interlocked.Exchange(ref QqReloginBusy, 0);
+                return false;
+            }
+            G.Log(tag + " 开始：备份并清除本机 QQ 免扫码凭据 → 重启 NapCat → 等待新二维码");
+            Task.Run(delegate
+            {
+                bool ok = false;
+                try { ok = RunQqRelogin(dir, tag); }
+                catch (Exception ex) { G.Log(tag + " 异常中止：" + ex.Message); }
+                finally
+                {
+                    Interlocked.Exchange(ref QqReloginBusy, 0);
+                    G.Log(tag + " 结束：" + (ok ? "成功" : "未完成，原因见上面各步"));
+                }
+            });
+            return true;
+        }
+
+        private static void LogLines(List<string> lines)
+        {
+            if (lines == null) return;
+            for (int i = 0; i < lines.Count; i++) G.Log(lines[i]);
+            lines.Clear();
+        }
+
+        /// <summary>五步顺序执行；每步失败都带步号，能直接定位到哪一步。</summary>
+        private bool RunQqRelogin(string dir, string tag)
+        {
+            var lines = new List<string>();
+            // 🔴 R62 实测抓到的真 bug：NapCat 的码写在 <NapCatDir>\cache\qrcode.png，
+            //    不是 NapCat 根目录（Onboarding.cs:744/952 一直用 cache\ 子目录）。
+            //    这里若写成 Path.Combine(dir,"qrcode.png")，第 5 步轮询永远看不到码 → 必超时。
+            string png = Path.Combine(Path.Combine(dir, "cache"), "qrcode.png");
+            string pngLegacy = Path.Combine(dir, "qrcode.png");   // 兼容早期把码写根目录的版本
+
+            // ---- 第 1 步：备份（失败即中止，绝不删） ----
+            G.Log(tag + " [1/5] 备份登录态…");
+            // 🔴 真实落点订正（2026-12-07 实测）：活跃凭据在 %APPDATA%\Tencent\QQNTOpenSDK\<acct>\sdk_db\，
+            //    我的文档 nt_db 只剩旧版 stub；两处一起清才算清干净（详见 Util.QqLoginState）。
+            G.Log(tag + "   目标：活跃账号 " + (QqLoginState.ActiveAcct() ?? "(未找到)") +
+                  "，待清 " + QqLoginState.Present() + " 个文件（含我的文档 nt_db 旧位）");
+            string backupDir, err;
+            if (!QqLoginState.Backup(dir, lines, out backupDir, out err))
+            {
+                LogLines(lines);
+                G.Log(tag + " [1/5] 失败，已中止（未删除任何文件）：" + err);
+                return false;
+            }
+            LogLines(lines);
+            G.Log(tag + " [1/5] 备份完成 → " + backupDir);
+
+            // ---- 第 2 步：停进程（QQ 必须停，否则复用旧登录态不出新码） ----
+            G.Log(tag + " [2/5] 结束进程…");
+            int qqBefore = CountQQProcesses();
+            int napBefore;
+            try { napBefore = Process.GetProcessesByName("NapCatWinBootMain").Length; } catch { napBefore = -1; }
+            G.Log(tag + "   进程数(改前)：QQ=" + qqBefore + " NapCat=" + napBefore);
+
+            if (qqBefore > 0)
+            {
+                int code = RunTaskkillQQ();
+                int qqAfter = CountQQProcesses();
+                if (qqAfter > 0) { KillQQByApi(); qqAfter = CountQQProcesses(); }
+                G.Log(tag + "   结束 QQ：taskkill exit=" + code + "，剩余 " + (qqAfter < 0 ? "未知" : qqAfter.ToString()) + " 个");
+                if (qqAfter != 0)
+                {
+                    G.Log(tag + " [2/5] 失败：QQ 进程未能全部结束（残留 " + qqAfter + " 个），中止以免复用旧登录态");
+                    return false;
+                }
+            }
+            else G.Log(tag + "   QQ 未在运行，无需结束");
+
+            Util.StopReport rep = Util.StopOwnedNapCat(dir);
+            if (rep.Skipped > 0) G.Log(tag + "   跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
+            bool napGone = false;
+            for (int i = 0; i < 16; i++)
+            {
+                Thread.Sleep(500);
+                try { if (Process.GetProcessesByName("NapCatWinBootMain").Length == 0) { napGone = true; break; } } catch { }
+            }
+            int napAfter;
+            try { napAfter = Process.GetProcessesByName("NapCatWinBootMain").Length; } catch { napAfter = -1; }
+            G.Log(tag + "   进程数(停后)：NapCat=" + napAfter + (napGone ? "（已退出）" : "（8 秒内未退出，继续）"));
+
+            // ---- 第 3 步：清凭据 + 旧码图 ----
+            G.Log(tag + " [3/5] 清除登录态…");
+            int cleared = QqLoginState.Clear(lines, out err);
+            LogLines(lines);
+            if (err != null)
+            {
+                G.Log(tag + " [3/5] 失败：" + err);
+                return false;
+            }
+            G.Log(tag + " [3/5] 已删除凭据文件 " + cleared + " 个，并复核确已不存在");
+            try
+            {
+                if (File.Exists(png)) { File.Delete(png); G.Log(tag + "   已删除旧码图 " + png); }
+                if (File.Exists(pngLegacy)) { File.Delete(pngLegacy); G.Log(tag + "   已删除旧码图 " + pngLegacy); }
+            }
+            catch (Exception ex) { G.Log(tag + "   删旧码图失败（继续）：" + ex.Message); }
+
+            // ---- 第 4 步：起 NapCat（不带 QQ 号 = 走扫码，不走 quickLogin 自动登录） ----
+            // 🔴 quickLogin.bat 把 QQ 号当位置参数固化（needs a prior local login）；
+            //    凭据刚被清掉，走它必失败，所以这里必须 allowQuickLogin=false。
+            string bat = Util.ResolveNapCatBat(dir, false);
+            if (bat == null)
+            {
+                G.Log(tag + " [4/5] 失败：目录下找不到启动脚本（napcat.bat / launcher*.bat）");
+                return false;
+            }
+            DateTime started = DateTime.Now;
+            Net.StopOfflineWS();   // 启动前让位，避免新 NapCat 连不上 DDBOT
+            G.Log(tag + " [4/5] 启动 " + Path.GetFileName(bat) + "（不带 QQ 号=走扫码登录）");
+            Util.StartBat(bat, "", dir, Util.GetNapCatWindowTitle());
+
+            // ---- 第 5 步：轮询新码（1s 间隔 / 90s 超时） ----
+            G.Log(tag + " [5/5] 等待新二维码（每 1 秒检查，最多 90 秒）…");
+            DateTime? qrAt = null;
+            for (int i = 0; i < 90; i++)
+            {
+                Thread.Sleep(1000);
+                try
+                {
+                    string probe = File.Exists(png) ? png : (File.Exists(pngLegacy) ? pngLegacy : png);
+                    if (File.Exists(probe))
+                    {
+                        DateTime mt = File.GetLastWriteTime(probe);
+                        if (mt >= started.AddSeconds(-2)) { qrAt = mt; png = probe; break; }
+                    }
+                }
+                catch { }
+                // 交叉校验：NapCat 日志出现本次启动之后的「二维码已保存到」
+                try
+                {
+                    string lg; DateTime lat; bool consumed; string why;
+                    if (NapCatQrLog.TryRead(out lg, out lat, out consumed, out why) && !consumed && lat >= started.AddSeconds(-2))
+                    { qrAt = lat; break; }
+                }
+                catch { }
+            }
+            if (qrAt == null)
+            {
+                G.Log(tag + " [5/5] 超时：90 秒内未生成新二维码（NapCat 已启动但没出码，请看 NapCat 目录 logs\\ 最新日志）");
+                return false;
+            }
+            double sec = (DateTime.Now - started).TotalSeconds;
+            G.Log(tag + " [5/5] 新码已生成：出码时刻 " + qrAt.Value.ToString("yyyy-MM-dd HH:mm:ss")
+                + "，码文件 " + png + "，距点击 " + sec.ToString("F0") + " 秒");
+
+            // ---- 弹窗（手动路径：绕过新鲜度/幂等门） ----
+            string pngPath = png;
+            DateTime mtForPop = qrAt.Value;
+            try { BeginInvoke(new Action(delegate { ShowNapQrForced(pngPath, mtForPop); })); }
+            catch (Exception ex) { G.Log(tag + " 弹窗失败：" + ex.Message); return false; }
+
+            if (sec >= 60) { G.Log(tag + " 注意：出码耗时 " + sec.ToString("F0") + " 秒，超过 60 秒硬指标"); return false; }
+            return true;
+        }
+
+        /// <summary>手动路径专用：跳过新鲜度门与「已展示过」幂等门，直接弹码窗。</summary>
+        private void ShowNapQrForced(string png, DateTime mt)
+        {
+            if (IsDisposed) return;
+            ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ（手动重新登录）", png,
+                "已清除本机免扫码登录凭据并重启 NapCat。\n用手机 QQ 扫描下方二维码登录机器人 QQ，登录成功后本窗口自动关闭。");
+            if (napQrPop == null || napQrPop.IsDisposed) return;
+            napQrPop.ConfigureRefresh(delegate { return RefreshNapCatQrAsync(); });
+            napQrPop.FormClosed += delegate { qrRefreshGen++; };
+            if (napQrPop.Visible)
+            {
+                NapQrPopMtime = mt;
+                NapCatQrLog.MarkShown();
+            }
+        }
+
+        private static int StopQQForNapCatRestart()
+        {
+            if (G.CfgGet("KillQQOnNapCatRestart") == "0")
+            {
+                G.Log("NapCat 重启：按配置跳过 QQ 进程清理（KillQQOnNapCatRestart=0）");
+                return 0;
+            }
+            int before = CountQQProcesses();
+            if (before == 0)
+            {
+                G.Log("NapCat 重启：QQ 未在运行，无需清理");
+                return 0;
+            }
+            G.Log("NapCat 重启：正在结束 QQ 进程 " + before + " 个（不清 QQ 会复用旧登录态、不产生新二维码）");
+            int code = RunTaskkillQQ();
+            int after = CountQQProcesses();
+            if (after > 0)
+            {
+                G.Log("NapCat 重启：taskkill 后仍残留 QQ 进程 " + after + " 个（exit=" + code + "），改用进程接口兜底");
+                KillQQByApi();
+                after = CountQQProcesses();
+            }
+            if (after != 0)
+            {
+                G.Log("NapCat 重启：QQ 清理未完成（残留 " + (after < 0 ? "数量未知，枚举失败" : after + " 个") + "），NapCat 可能复用旧登录态");
+                return -1;
+            }
+            G.Log("NapCat 重启：已结束 QQ 进程 " + before + " 个，确保重启后走扫码流程");
+            return 0;
+        }
+
+        private static int CountQQProcesses()
+        {
+            try { return Process.GetProcessesByName("QQ").Length; }
+            catch (Exception ex) { G.Log("NapCat 重启：枚举 QQ 进程失败 " + ex.Message); return -1; }
+        }
+
+        private static int RunTaskkillQQ()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("taskkill.exe", "/F /IM QQ.exe");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return -1;
+                    if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } return -1; }
+                    return p.ExitCode;
+                }
+            }
+            catch (Exception ex) { G.Log("NapCat 重启：taskkill 调用异常 " + ex.Message); return -1; }
+        }
+
+        private static void KillQQByApi()
+        {
+            Process[] ps;
+            try { ps = Process.GetProcessesByName("QQ"); }
+            catch (Exception ex) { G.Log("NapCat 重启：进程接口兜底失败 " + ex.Message); return; }
+            for (int i = 0; i < ps.Length; i++)
+            {
+                try { if (!ps[i].HasExited) ps[i].Kill(); }
+                catch (Exception ex) { G.Log("NapCat 重启：结束 QQ 进程 " + ps[i].Id + " 失败 " + ex.Message); }
+            }
+            try { System.Threading.Thread.Sleep(1500); } catch { }
         }
 
         // NapCat 启动统一入口（手动重启/自动恢复共用）：
@@ -1582,19 +2946,9 @@ namespace DDBOTManager
             {
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
                 G.Log("DD_Screen 保活：清理残留窗口...");
-                string dirName = Path.GetFileName(dir);
-                try
-                {
-                    foreach (ManagementObject o in new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='cmd.exe'").Get())
-                    {
-                        string cl = o["CommandLine"] as string;
-                        if (cl != null && (cl.IndexOf("DD_Screen", StringComparison.OrdinalIgnoreCase) >= 0 || cl.IndexOf(dirName, StringComparison.OrdinalIgnoreCase) >= 0))
-                        {
-                            try { Process.GetProcessById(Convert.ToInt32(o["ProcessId"])).Kill(); } catch { }
-                        }
-                    }
-                }
-                catch { }
+                // R9：只清理命令行引用本 DD_Screen 目录下真实脚本的 cmd 窗（归属核验）。
+                // 旧实现按"命令行含 DD_Screen 或目录名"子串杀，会误伤用户自己的 cmd 窗口。
+                Util.StopOwnedDdScreenCmds(dir);
                 Thread.Sleep(1000);
                 string bat = null;
                 foreach (string cand in new string[] { "DD_Screen.bat", "start.bat", "run.bat", "启动.bat" })
@@ -1615,30 +2969,20 @@ namespace DDBOTManager
             catch { }
         }
 
-        public void RestartDDScreenSafe()
+        public RestartOutcome RestartDDScreenSafe()
         {
             string dir = G.CfgGet("DDScrDir");
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) { G.Log("DD_Screen 目录未配置，跳过"); return; }
-            if (Interlocked.CompareExchange(ref DDScrRestartBusy, 1, 0) == 1) { G.Log("DD_Screen 重启进行中，忽略本次点击"); return; }
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) { G.Log("DD_Screen 目录未配置，跳过"); return RestartOutcome.PreconditionFailed; }
+            if (Interlocked.CompareExchange(ref DDScrRestartBusy, 1, 0) == 1) { G.Log("DD_Screen 重启进行中，忽略本次点击"); return RestartOutcome.BusySkipped; }
             // WMI 查询 + 清理 + 验证全在后台（UI 线程禁长活，同 DDBOT/NapCat 重启）
             Task.Run(delegate
             {
                 try
                 {
                     G.Log("重启 DD_Screen：清理残留窗口...");
-                    string dirName = Path.GetFileName(dir);
-                    try
-                    {
-                        foreach (ManagementObject o in new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='cmd.exe'").Get())
-                        {
-                            string cl = o["CommandLine"] as string;
-                            if (cl != null && (cl.IndexOf("DD_Screen", StringComparison.OrdinalIgnoreCase) >= 0 || cl.IndexOf(dirName, StringComparison.OrdinalIgnoreCase) >= 0))
-                            {
-                                try { Process.GetProcessById(Convert.ToInt32(o["ProcessId"])).Kill(); } catch { }
-                            }
-                        }
-                    }
-                    catch { }
+                    // R9：只清理命令行引用本 DD_Screen 目录下真实脚本的 cmd 窗（归属核验）。
+                    // 旧实现按"命令行含 DD_Screen 或目录名"子串杀，会误伤用户自己的 cmd 窗口。
+                    Util.StopOwnedDdScreenCmds(dir);
                     Thread.Sleep(1000);
                     string bat = null;
                     foreach (string cand in new string[] { "DD_Screen.bat", "start.bat", "run.bat", "启动.bat" })
@@ -1656,23 +3000,128 @@ namespace DDBOTManager
                 catch (Exception ex) { G.Log("DD_Screen 拉起异常: " + ex.Message); }
                 finally { Interlocked.Exchange(ref DDScrRestartBusy, 0); }
             });
+            return RestartOutcome.Started;
         }
 
-        public void RestartAllSafe()
+        // DDM-P01 §1.2 / 安全 B5：一键重启必须是"全有或全无"——三锁任一被占整体 409，
+        // 绝不部分执行（旧实现三连调可部分成功，HTTP 层无法如实回报结果）。
+        public RestartOutcome RestartAllSafe()
         {
+            if (Interlocked.CompareExchange(ref DDBotRestartBusy, 1, 0) == 1 || Interlocked.CompareExchange(ref DDScrRestartBusy, 1, 0) == 1 || Interlocked.CompareExchange(ref NapCatRestartBusy, 1, 0) == 1)
+            {
+                // 预检失败：把已占到的锁全部退回，不做任何重启
+                if (Interlocked.CompareExchange(ref DDBotRestartBusy, 0, 1) == 0) { }
+                if (Interlocked.CompareExchange(ref DDScrRestartBusy, 0, 1) == 0) { }
+                if (Interlocked.CompareExchange(ref NapCatRestartBusy, 0, 1) == 0) { }
+                G.Log("一键重启：有组件正在重启，本次请求整体跳过（不部分执行）");
+                return RestartOutcome.BusySkipped;
+            }
+            // 三锁已由本方法持有——交给各组件自己的后台任务前先释放，
+            // 避免"父持锁 + 子忙判定"互锁（子重入会把本次请求判成 busy 静默丢弃）。
+            Interlocked.Exchange(ref DDBotRestartBusy, 0);
+            Interlocked.Exchange(ref DDScrRestartBusy, 0);
+            Interlocked.Exchange(ref NapCatRestartBusy, 0);
             G.Log("=== 一键重启开始 ===");
-            RestartDDBotSafe();
-            RestartDDScreenSafe();
-            RestartNapCatSafe();
+            RestartOutcome a = RestartDDBotSafe();
+            RestartOutcome b = RestartDDScreenSafe();
+            RestartOutcome c = RestartNapCatSafe();
             RefreshTrayArea();
             G.Log("=== 已提交各组件重启，请查看各组件启动结果 ===");
+            // 释放后仍可能被别的入口抢先（并发点击）：此时整体按 busy 回报，不谎报成功
+            if (a == RestartOutcome.BusySkipped || b == RestartOutcome.BusySkipped || c == RestartOutcome.BusySkipped)
+                return RestartOutcome.BusySkipped;
+            return RestartOutcome.Started;
         }
+
+        // ================= HTTP 控制接口（DDM-P01）支撑：状态快照 / 时间戳 / 重启 / 自愈 =================
+        // 全部 static：控制接口线程不是 UI 线程，也不持有 MainForm 引用。
+        // 实例方法经 G.UiForm 取；无窗体（回归进程直接引用产品源、或管理器正在关闭）时给出明确的
+        // PreconditionFailed / false，绝不假装成功。
+
+        /// 当前监控快照的整体副本：MonitorLoop 每 5s 用 new MonitorSnap 重建并整体替换，逐字段读会出现
+        /// 跨代撕裂（Ready 与各 *Running 来自不同扫描），所以一律走 Copy()。
+        public static MonitorSnap SnapCopy()
+        {
+            lock (snapLock) { return snap == null ? new MonitorSnap() : snap.Copy(); }
+        }
+
+        /// DateTime? → long ticks（null 记 0），调用方的匿名委托可能抛（跨线程读静态字段本身不会，
+        /// 但 Keep 一致性优先），异常一律按"未知"处理，不让一个时间戳把整个 /api/status 打成 500。
+        public static long SafeTicks(Func<DateTime?> f)
+        {
+            try { DateTime? v = f(); return v == null ? 0L : v.Value.Ticks; }
+            catch { return 0L; }
+        }
+
+        /// 控制接口的重启入口：本身不做业务判断，只把"谁在调"翻译成对应组件。
+        /// 0=DDBOT 1=NapCat 2=DD_Screen 3=全部。真正的 busy 判定与防重入全在 Restart*Safe 内部
+        /// （Interlocked），这里不得再加一套计数器——两套锁会出现"202 假成功"。
+        public static RestartOutcome RestartFromApi(int which)
+        {
+            MainForm form = G.UiForm as MainForm;
+            if (form == null)
+            {
+                G.Log("控制接口：管理器窗体未就绪，重启请求被拒绝");
+                return RestartOutcome.PreconditionFailed;
+            }
+            switch (which)
+            {
+                case 0: return form.RestartDDBotSafe();
+                case 1: return form.RestartNapCatSafe();
+                case 2: return form.RestartDDScreenSafe();
+                case 3: return form.RestartAllSafe();
+                default:
+                    G.Log("控制接口：未知的重启目标 " + which);
+                    return RestartOutcome.PreconditionFailed;
+            }
+        }
+
+        /// 控制接口触发的 NapCat 自愈：与 botTimer 那条路径共用同一套前置判据，
+        /// 避免"界面不自愈、HTTP 却把扫码中的 NapCat 重启掉"（设计 §1.3）。
+        public static bool RecoverNapCatFromApi()
+        {
+            MainForm form = G.UiForm as MainForm;
+            if (form == null)
+            {
+                G.Log("控制接口：管理器窗体未就绪，napcat/recover 被拒绝");
+                return false;
+            }
+            string dir = G.CfgGet("NapCatDir");
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                G.Log("控制接口：NapCat 目录未配置或不存在，napcat/recover 被拒绝");
+                return false;
+            }
+            if (Util.BootAliveOnly())
+            {
+                G.Log("控制接口：NapCat 启动器仍在（可能是扫码中），按设计 §1.3 不自愈");
+                return false;
+            }
+            if (G.NapCatRecoverAt != null && DateTime.Now < G.NapCatRecoverAt.Value)
+            {
+                G.Log("控制接口：NapCat 自愈冷却中，本次忽略");
+                return false;
+            }
+            int maxR = 5; int.TryParse(G.CfgGet("NapCatMaxRecover"), out maxR); if (maxR <= 0) maxR = 5;
+            if (G.NapCatRecoverFail >= maxR)
+            {
+                G.Log("控制接口：NapCat 自动恢复已连续失败 " + G.NapCatRecoverFail + " 次，需人工检查");
+                return false;
+            }
+            form.NapCatAutoRecover();
+            G.Log("控制接口：已提交 NapCat 自愈请求");
+            return true;
+        }
+
 
         // ================= NapCat 自动恢复（退避 10/30/60/120s，上限可配） =================
         private void NapCatAutoRecover()
         {
             string dir = G.CfgGet("NapCatDir");
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            // DDM-P01 §1.3：boot 还在（只是未登录/扫码中）时绝不自愈重启——
+            // 重启会打断扫码并把退避计数烧光（设计 §1.3 明确要求）。
+            if (Util.BootAliveOnly()) return;
             if (G.CfgGet("NapCatAutoRestart") != "1") return;
             DateTime now = DateTime.Now;
             if (G.NapCatRecoverAt != null && now < G.NapCatRecoverAt.Value) return;
@@ -1695,8 +3144,10 @@ namespace DDBOTManager
                 {
                     Thread.Sleep(10000);
                     G.Log("  自动恢复：关闭残留窗口...");
-                    foreach (Process c in Util.GetNapCatLauncherCmds()) { try { c.Kill(); } catch { } }
-                    foreach (Process p in Process.GetProcessesByName("NapCatWinBootMain")) { try { p.Kill(); } catch { } }   // 清孤儿 boot 进程（连已死管道会 ENOENT）
+                    // R9：只停确认属于本 NapCat 目录的启动窗与 boot 进程（归属核验+正常关闭优先），
+                    // 不再全局杀所有启动窗/所有 NapCatWinBootMain（两套安装必误杀）。
+                    Util.StopReport rep = Util.StopOwnedNapCat(d);
+                    if (rep.Skipped > 0) G.Log("  自动恢复：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                     Thread.Sleep(2000);
                     // 统一入口：QQ 前置检测 + quickLogin.bat（固化 QQ 号）+ 启动验证
                     if (!StartNapCatChecked(d, "NapCat 自动恢复")) G.NapCatRecoverFail++;
@@ -1716,22 +3167,31 @@ namespace DDBOTManager
             if (G.NapCatQrRecoverAt != null && now < G.NapCatQrRecoverAt.Value) return;
             G.NapCatQrRecoverAt = now.AddSeconds(180);
             G.Log("检测到需扫码，自动重启 NapCat 以弹出登录窗口...");
-            // 🔴 不要在这里立刻断开注入 WS！SendOfflineEventViaWS 的 SendAsync 只是把帧交给本机
-            //    内核缓冲，DDBOT 的 readLoop 是异步读取：立即 Abort()（TCP RST）会连带丢弃这帧，
-            //    日志实锤 21:51:35 / 21:55:50 管理器打印"已发送106字节"但 DDBOT 侧从未出现
-            //    handleMessage/Bot offline（只有 unexpected end of JSON input），offline 模板未执行。
-            //    改到后台线程、启动 NapCat 前再断开：现有 sleep 天然给了 DDBOT 读取处理的时间。
+            // 🔴 不要在这里立刻断开注入 WS！SendAsync 只把帧交给本机内核缓冲，DDBOT 的 readLoop
+            //    是异步读取：立即 Abort()（TCP RST）会连带丢弃这帧（21:51/21:55 实锤）。
+            //    改到后台线程、启动 NapCat 前再断开，现有 sleep 给 DDBOT 消费时间。
             G.NapCatMuteUntil = now.AddSeconds(180);   // 静默期覆盖整个重启过程
             Task.Run(delegate
             {
                 try
                 {
-                    foreach (Process c in Util.GetNapCatLauncherCmds())
+                    // R42：先把扫码窗口留给用户 60 秒——线上实测"重启到已在线"只有 5~10 秒，
+                    // 原先立刻重启会把刚弹出的二维码窗瞬间关掉，用户根本来不及扫（观感="二维码不弹"）。
+                    // 这 60 秒内一旦自动登录成功就取消本轮重启，什么都不做。
+                    for (int i = 0; i < 60; i++)
                     {
-                        G.Log("  关闭旧启动窗口 PID " + c.Id + "...");
-                        try { c.Kill(); } catch { }
+                        if (NapCatApi.OnlineAny())
+                        {
+                            G.Log("  扫码窗口已恢复在线，取消本轮自动重启");
+                            return;
+                        }
+                        Thread.Sleep(1000);
                     }
-                    Thread.Sleep(4000);   // 等待期间注入 WS 保持打开，DDBOT 可完整消费 bot_offline 帧
+                    // R9：只关闭确认属于本 NapCat 目录的启动窗（归属核验+正常关闭优先），
+                    // 不再全局杀所有启动窗（另一套安装/用户自己的 cmd 窗会误伤）。
+                    Util.StopReport rep = Util.StopOwnedNapCatLaunchers(dir);
+                    if (rep.Skipped > 0) G.Log("  扫码恢复：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
+                    Thread.Sleep(4000);   // 期间注入 WS 保持打开，DDBOT 可完整消费 bot_offline 帧
                     Net.StopOfflineWS();   // 启动 NapCat 前才让位，避免新 NapCat 连不上 DDBOT
                     // 扫码恢复不带 QQ 号（quickLogin.bat 固化了自动登录 QQ 号，会跳过扫码）——直调官方 launcher 弹二维码
                     string bat = Util.ResolveNapCatBat(dir, false);
@@ -1746,6 +3206,14 @@ namespace DDBOTManager
         // ================= 通知发送 =================
         private void NapCatCrashNotify()
         {
+            // DDM-P01 §1.3：NapRunning 口径已扩为"boot 在 +（QQ 在 或 15630 已连）"，
+            // 因此"boot 活着但还没扫码登录"也会落进掉线分支。此时进程并没有消失，
+            // 发"进程已消失"是假告警，自动重启更会把扫码窗口踢掉——两种都只提示、不动作。
+            if (Util.BootAliveOnly())
+            {
+                G.Log("NapCat 未登录（boot 进程在，QQ 未连/WS 未连）——按掉线处理但不重启进程");
+                return;
+            }
             DateTime now = DateTime.Now;
             if (G.LastNapCatNotify != null && (now - G.LastNapCatNotify.Value).TotalMinutes < 15)
             {
@@ -2077,16 +3545,12 @@ namespace DDBOTManager
         {
             try { Util.ResolveAllPaths(); }
             catch (Exception ex) { G.Log("路径检测异常: " + ex.Message); }
-            // 配置不完整提示
-            bool incomplete = string.IsNullOrEmpty(G.CfgGet("DDBotDir")) || string.IsNullOrEmpty(G.CfgGet("MailFrom")) ||
-                string.IsNullOrEmpty(G.CfgGet("SmtpUser")) || string.IsNullOrEmpty(G.CfgGet("SmtpPass")) || string.IsNullOrEmpty(G.CfgGet("NotifyTo"));
-            if (incomplete)
-            {
-                G.Log("检测到配置不完整（路径或邮件凭据缺失），请在『设置...』中完成配置");
-                if (MessageBox.Show("首次使用需要完成配置：\n\n· DDBOT / NapCat 路径（可自动检测或手动指定）\n· 邮箱 SMTP 凭据与收件人\n\n现在打开设置面板吗？",
-                    "需要初始配置", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                    ConfigForm.ShowConfig();
-            }
+            // 🔴 R01：这里只记日志，绝不弹框。
+            //    首次使用的引导统一由 Onboarding.MaybeStart 负责，且只有用户在"是否第一次使用"
+            //    明确选"否"之后才允许提示手动配置；选是 / 点 X / 恢复教程 / Onboarded=1 都不得弹。
+            //    邮件通知是可选能力（R01 明确"SMTP仍可选"），不参与"配置是否完整"的判断。
+            if (string.IsNullOrEmpty(G.CfgGet("DDBotDir")) || string.IsNullOrEmpty(G.CfgGet("NapCatDir")))
+                G.Log("检测到组件路径未配置：可在『设置...』手动指定，或走新手教程自动检测");
         }
     }
 }

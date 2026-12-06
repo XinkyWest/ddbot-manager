@@ -36,6 +36,41 @@ namespace DDBOTManager
         private string previousQrHash;
         private DateTime previousQrWrite;
 
+        /// R6：平台码窗的"本轮基线"——创建/重开时凭据为空的时间点（null=开窗时已有凭据，
+        /// 不参与自动关窗）。只有 MainForm.TickPlatformQrSuccess 消费：基线存在 + 凭据变有效
+        /// + 本轮平台成功事件 ≥ 基线，三条件齐才关窗。NapCat 码窗不设此字段（平台隔离）。
+        public DateTime? PlatformOpenedEmptyAt;
+
+        /// 2026-10-24 用户实测：已有凭据时开窗（切换账号场景）基线为 null 永不自动关——
+        /// 补凭据快照：开窗记录当时凭据值；平台成功事件晚于开窗**且**凭据值已变化（=换了号）
+        /// 才关窗。同号重登（值不变）不自动关，避免旧会话误关。
+        public string PlatformCredSnapshot = null;
+        public DateTime PlatformOpenedAt = DateTime.MinValue;
+
+        /// 平台标识：napcat / bilibili / weibo——决定过期/等待等文案的扫码对象称呼
+        public string Platform = "napcat";
+
+        /// 文案助手：按平台给出扫码对象称呼（机器人QQ / B站账号 / 微博账号）——
+        /// 2026-10-24 Codex 审查：微博码窗曾写"重新扫码登录机器人QQ"（跨平台文案错误）
+        public string ScanTargetText()
+        {
+            if (Platform == "weibo") return "微博账号";
+            if (Platform == "bilibili") return "B站账号";
+            return "机器人QQ";
+        }
+
+        /// R6：记录/重置本轮基线。仅在当前凭据确实为空时记录时间点；
+        /// 凭据非空（旧 Cookie 残留）置 null，宁可不开自动关窗也不误关。
+        /// 2026-10-24 增补：同时记录凭据快照与开窗时间（切换账号关窗判定用）。
+        public void ResetPlatformBaseline(string section)
+        {
+            string snap = BotConfig.CredSnapshot(section);
+            bool empty = string.IsNullOrEmpty(snap);
+            PlatformCredSnapshot = snap ?? "";
+            PlatformOpenedAt = DateTime.Now;
+            PlatformOpenedEmptyAt = empty ? DateTime.Now : (DateTime?)null;
+        }
+
         public void ConfigureRefresh(Func<bool> action)
         {
             refreshAction = action;
@@ -61,7 +96,7 @@ namespace DDBOTManager
             Controls.Add(refreshQr);
         }
 
-        /// 主动清空当前显示的旧二维码（换码/重新获取的统一起点，三平台行为一致）。
+        /// 主动清空当前显示的旧二维码（换码/重新获取统一起点，三平台一致）。
         /// 🔴 只清 UI 不碰文件——刚扫成功的有效码不能被误删；新码就绪后 PollQr 按指纹自动加载。
         public void ClearQrImage(string statusText)
         {
@@ -168,7 +203,15 @@ namespace DDBOTManager
                     int sec = (int)(DateTime.Now - lastChange).TotalSeconds;
                     statusLbl.Text = "等待扫码（二维码已就绪 " + sec + "s）";
                 }
-                if (stableCount >= 3 && !Scanned) statusLbl.Text = "二维码已就绪，请扫码";
+                // R05：过期文案——QQ 登录码有效期约 2 分钟，超时后明确告知用户点刷新
+                if (stableCount >= 3 && !Scanned)
+                {
+                    int age = (int)(DateTime.Now - lastChange).TotalSeconds;
+                    statusLbl.Text = age >= 120
+                        ? "当前二维码已失效，请点击刷新二维码重新扫码登录" + ScanTargetText()
+                        : "二维码已就绪，请扫码";
+                    statusLbl.ForeColor = age >= 120 ? Color.Firebrick : Color.DimGray;
+                }
             }
             catch { statusLbl.Text = "读取二维码失败：" ; }
         }
@@ -218,6 +261,20 @@ namespace DDBOTManager
 
         /// 外部主动关闭（如日志检测到登录成功）
         // 🔴 BeginInvoke 后必须 return（计划③）：旧代码异步投递后又同步执行一遍 Success（双触发）
+        /// 已扫码待手机确认：只更新提示，不关窗、不当作登录成功。
+        /// qrLoginAccepted 只代表手机已确认，core 尚未就绪，此时取号必然失败。
+        public void ShowPendingConfirm()
+        {
+            if (InvokeRequired) { try { BeginInvoke((MethodInvoker)ShowPendingConfirm); } catch { } return; }
+            try
+            {
+                if (Scanned) return;
+                statusLbl.Text = "已扫码，请在手机上确认登录";
+                statusLbl.ForeColor = Color.DarkOrange;
+            }
+            catch { }
+        }
+
         public void NotifySuccess() { if (InvokeRequired) { try { BeginInvoke((MethodInvoker)NotifySuccess); } catch { } return; } Success(); }
     }
 
@@ -245,6 +302,12 @@ namespace DDBOTManager
         // 注释保留整段；标记边界确保恢复时不会解开用户原有注释或相邻平台。
         public static bool SetSectionEnabled(string section, bool enabled)
         {
+            string stage0, why0;
+            if (!EnsureYamlReadyForWrite(RepairConfirm, out stage0, out why0))
+            {
+                G.Log("平台配置修改未执行（" + StageText(stage0) + "）：" + why0);
+                return false;
+            }
             if (!Regex.IsMatch(section ?? "", "^[a-zA-Z][a-zA-Z0-9]*$")) return false;
             try
             {
@@ -277,9 +340,84 @@ namespace DDBOTManager
         }
 
         // 仅清目标平台登录字段，保留订阅、间隔和其他平台；一次原子写入避免半成功。
+        /// R6：写凭据前的完整闭环——检查 → 提示 → 用户同意修复 → 备份+原子局部修复 →
+        /// 重新读取 → 复检。任何"不确定/拒绝/修复无效"都不写、不删码、不重启。
+        public static Func<string, bool> RepairConfirm = null;
+
+        /// 阶段名转中文，日志/提示都要能看懂
+        internal static string StageText(string stage)
+        {
+            switch (stage)
+            {
+                case "ok": return "格式正常";
+                case "repaired": return "已修复格式";
+                case "refused": return "用户拒绝修复";
+                case "ambiguous": return "存在需人工确认的格式问题";
+                case "repair-failed": return "修复失败";
+                case "repair-ineffective": return "修复后复检未通过";
+                default: return "读取配置出错";
+            }
+        }
+
+        public static bool EnsureYamlReadyForWrite(Func<string, bool> confirm, out string stage, out string detail)
+        {
+            stage = "ok"; detail = "";
+            string d; List<int> lines;
+            YamlState st;
+            try { st = PreflightYaml(out d, out lines); }
+            catch (Exception ex) { stage = "error"; detail = "读取 application.yaml 出错：" + ex.Message; return false; }
+            if (st == YamlState.Valid) return true;
+            if (st == YamlState.Ambiguous) { stage = "ambiguous"; detail = d; return false; }
+            if (confirm == null || !confirm(d)) { stage = "refused"; detail = d; return false; }
+            string rd;
+            if (!RepairYamlIndent(lines, out rd)) { stage = "repair-failed"; detail = rd; return false; }
+            try { st = PreflightYaml(out d, out lines); }
+            catch (Exception ex) { stage = "error"; detail = "修复后复检出错：" + ex.Message; return false; }
+            if (st != YamlState.Valid) { stage = "repair-ineffective"; detail = d; return false; }
+            stage = "repaired"; detail = rd;
+            return true;
+        }
+
+        /// 清除后的读回校验：目标凭据必须为空（或不存在），qrlogin 与请求一致
+        private static bool VerifyCleared(string section, bool qrLogin)
+        {
+            try
+            {
+                System.Collections.Generic.Dictionary<string, string> sec = GetSection(section);
+                if (sec == null) return false;
+                string[] keys = section == "bilibili" ? new[] { "SESSDATA", "bili_jct" } : new[] { "sub" };
+                foreach (string k in keys)
+                {
+                    string v;
+                    if (sec.TryGetValue(k, out v))
+                    {
+                        string t = (v ?? "").Trim().Trim('"');
+                        if (t.Length > 0) return false;
+                    }
+                }
+                string q;
+                if (sec.TryGetValue("qrlogin", out q))
+                {
+                    bool isTrue = (q ?? "").Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+                    if (isTrue != qrLogin) return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static bool ClearLogin(string section, bool qrLogin)
         {
             if (section != "bilibili" && section != "weibo") return false;
+            // R6：格式问题必须在这里就地修好，否则后面 WriteLoginYaml 会直接拒绝，
+            // 表现为"点了清除登录但凭据没删"（用户实测）。
+            string stage, why;
+            if (!EnsureYamlReadyForWrite(RepairConfirm, out stage, out why))
+            {
+                G.Log("清除登录未执行（" + StageText(stage) + "）：" + why);
+                return false;
+            }
+            if (stage == "repaired") G.Log("清除登录前已修复 YAML 缩进：" + why);
             try
             {
                 string p = YamlPath(); var lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
@@ -305,7 +443,7 @@ namespace DDBOTManager
                 for (int i = start + 1; i < end; i++)
                     if (lines[i].Trim().Length > 0 && !lines[i].TrimStart().StartsWith("#"))
                     { indent = lines[i].Length - lines[i].TrimStart().Length; break; }
-                bool hasQr = false;
+                bool hasQr = false, hasMode = false;
                 for (int i = start + 1; i < end; i++)
                 {
                     string raw = lines[i]; int n = raw.Length - raw.TrimStart().Length;
@@ -315,7 +453,13 @@ namespace DDBOTManager
                     if (credentials.Contains(key)) lines[i] = new string(' ', indent) + key + ": \"\"";
                     if (key.Equals("qrlogin", StringComparison.OrdinalIgnoreCase))
                     { lines[i] = new string(' ', indent) + "qrlogin: " + (qrLogin ? "true" : "false"); hasQr = true; }
+                    // 2026-10-24 用户实测：微博扫码登录必须写 mode: login——DDBOT 侧
+                    // weibo.mode 未配置且 weibo.sub 为空时回落 guest 模式，扫码登录
+                    // （RunQRLogin→weibo_debug.png）根本不跑，码窗永远等不到图（cfg/config.go:200）。
+                    if (section == "weibo" && qrLogin && key.Equals("mode", StringComparison.OrdinalIgnoreCase))
+                    { lines[i] = new string(' ', indent) + "mode: login"; hasMode = true; }
                 }
+                if (section == "weibo" && qrLogin && !hasMode) { lines.Insert(end, new string(' ', indent) + "mode: login"); end++; }
                 if (!hasQr) lines.Insert(end, new string(' ', indent) + "qrlogin: " + (qrLogin ? "true" : "false"));
                 if (disabled && !qrLogin)
                 {
@@ -324,17 +468,47 @@ namespace DDBOTManager
                     commented.Insert(0, DisabledBegin(section)); commented.Add(DisabledEnd(section));
                     lines.RemoveRange(markerStart, count); lines.InsertRange(markerStart, commented);
                 }
-                return WriteLoginYaml(p, lines);
+                if (!WriteLoginYaml(p, lines)) return false;
+                // R6：写成功不等于删干净——必须读回确认，再让 UI 报"已清除"
+                if (!VerifyCleared(section, qrLogin))
+                {
+                    G.Log("清除登录写入后读回校验未通过（凭据仍在或 qrlogin 不符），不报告成功");
+                    return false;
+                }
+                return true;
             }
             catch { G.Log("清除登录失败，请检查配置文件是否可写或被占用"); return false; }
         }
         private static bool WriteLoginYaml(string p, System.Collections.Generic.List<string> lines)
         {
+            // R10：写入前同样预检——缩进损坏时把凭据写进去只会落到错误的段，
+            // 宁可拒绝并说明原因，也不能"写成功了但语义错了"。
+            string why; List<int> badLines;
+            BotConfig.YamlState st;
+            try { st = PreflightYaml(out why, out badLines); }
+            catch (Exception ex)
+            {
+                G.Log("写入前检查 application.yaml 出错，已取消写入：" + ex.Message);
+                return false;
+            }
+            if (st != BotConfig.YamlState.Valid)
+            {
+                G.Log("application.yaml 格式未通过预检（" + st + "），已取消写入：" + why);
+                return false;
+            }
             string temp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 File.WriteAllLines(temp, lines, new UTF8Encoding(false));
-                File.Replace(temp, p, p + ".mgrbak"); return true;
+                // flaky 根因：上一段代码可能刚用 FileShare.None 打开过该文件，
+                // 句柄释放存在延迟，File.Replace 会瞬时抛 IOException。
+                // 有限重试 3 次；真被长期占用仍然失败并返回 false（不掩盖真实失败）。
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try { File.Replace(temp, p, p + ".mgrbak"); return true; }
+                    catch (IOException) { if (attempt == 2) throw; System.Threading.Thread.Sleep(60); }
+                }
+                return false;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
@@ -568,10 +742,353 @@ namespace DDBOTManager
                 && cid.Trim().Trim('"').Length > 0 && cs.Trim().Trim('"').Length > 0;
         }
         public static bool TwitterConfigured() { return HasSection("twitter"); }
+        // ================= R10：YAML 启动前预检（只碰已知键，绝不全局重排） =================
+        public enum YamlState { Valid, Repairable, Ambiguous }
+
+        private static readonly string[,] KnownKeys = new string[,] {
+            { "bilibili", "SESSDATA" }, { "bilibili", "bili_jct" }, { "weibo", "sub" }
+        };
+
+        /// 行模型：保留原始文本与行尾，供字节级定位
+        private class YLine
+        {
+            public int No;
+            public string Text;          // 不含行尾
+            public string Eol;           // \r\n / \n / ""
+            public int Leading;          // 前导空格数
+            public bool Tab;             // 是否 Tab 缩进
+            public bool IsSection;       // 顶层段头
+            public string Owner = "";    // 所属顶层段
+        }
+
+        private static string ExpectedSection(string key)
+        {
+            for (int k = 0; k < KnownKeys.GetLength(0); k++)
+                if (key.Equals(KnownKeys[k, 1], StringComparison.OrdinalIgnoreCase)) return KnownKeys[k, 0];
+            return null;
+        }
+
+        private static bool IsKnownKey(string key) { return ExpectedSection(key) != null; }
+
+        /// 按行拆分并保留行尾（不重编码、不丢末尾换行）
+        private static List<YLine> SplitKeepEol(string text)
+        {
+            List<YLine> res = new List<YLine>();
+            int i = 0, no = 1;
+            while (i <= text.Length)
+            {
+                if (i == text.Length) break;
+                int j = text.IndexOf('\n', i);
+                string body; string eol;
+                if (j < 0) { body = text.Substring(i); eol = ""; i = text.Length; }
+                else
+                {
+                    int end = j;
+                    if (end > i && text[end - 1] == '\r') { body = text.Substring(i, end - 1 - i); eol = "\r\n"; }
+                    else { body = text.Substring(i, end - i); eol = "\n"; }
+                    i = j + 1;
+                }
+                YLine l = new YLine();
+                l.No = no++; l.Text = body; l.Eol = eol;
+                int sp = 0; while (sp < body.Length && body[sp] == ' ') sp++;
+                l.Leading = sp;
+                l.Tab = body.Length > sp && body[sp] == '\t';
+                res.Add(l);
+            }
+            return res;
+        }
+
+        /// R10：段归属 + 段内缩进一致性判定。
+        /// Valid=无需处理；Repairable=可局部补齐；Ambiguous=有歧义，不自动改。
+        public static YamlState PreflightYaml(out string detail, out List<int> lines)
+        {
+            detail = ""; lines = new List<int>();
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) { detail = "未找到 application.yaml"; return YamlState.Ambiguous; }
+            try
+            {
+                string text = File.ReadAllText(p, Encoding.UTF8);
+                List<YLine> all = SplitKeepEol(text);
+
+                // ① 标记顶层段头并给每行定归属（顶层已知键不当作段头，视为丢缩进的候选）
+                string cur = "";
+                foreach (YLine l in all)
+                {
+                    if (l.Text.Length == 0 || l.Text[0] == '#' || l.Leading > 0 || l.Tab) { l.Owner = cur; continue; }
+                    int ci = l.Text.IndexOf(':');
+                    if (ci <= 0) { l.Owner = cur; continue; }
+                    string head = l.Text.Substring(0, ci).Trim();
+                    if (!IsKnownKey(head)) { cur = head; l.IsSection = true; }
+                    l.Owner = cur;
+                }
+
+                // ② 收集每个段内"已知键"的缩进值
+                Dictionary<string, List<int>> indents = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+                foreach (YLine l in all)
+                {
+                    if (l.Text.Length == 0 || l.Text[0] == '#' || l.IsSection) continue;
+                    int ci = l.Text.IndexOf(':');
+                    if (ci <= 0) continue;
+                    string head = l.Text.Substring(0, ci).Trim();
+                    string expect = ExpectedSection(head);
+                    if (expect == null) continue;
+                    if (!indents.ContainsKey(expect)) indents[expect] = new List<int>();
+                    indents[expect].Add(l.Leading);
+                }
+
+                string amb = "";
+                List<int> rep = new List<int>();
+                for (int idx = 0; idx < all.Count; idx++)
+                {
+                    YLine l = all[idx];
+                    if (l.Text.Length == 0 || l.Text[0] == '#' || l.IsSection) continue;
+                    int ci = l.Text.IndexOf(':');
+                    if (ci <= 0) continue;
+                    string head = l.Text.Substring(0, ci).Trim();
+                    string expect = ExpectedSection(head);
+                    if (expect == null) continue;
+                    string rest = l.Text.Substring(ci + 1).Trim();
+                    // 先剥掉行尾注释：`sub:   # 说明（mode: login 时可选）` 的值是空的，
+                    // 注释里的冒号不是 YAML 语义，不能判歧义（真实用户文件第 149 行就是这种）。
+                    rest = StripInlineComment(rest).Trim();
+
+                    if (l.Tab) { amb += "第 " + l.No + " 行 " + head + " 使用 Tab 缩进；"; continue; }
+                    // 只有": "或结尾冒号才真的把值变成映射（YAML 里 a:b 是合法纯量，不是歧义）
+                    bool quoted = (rest.StartsWith("\"") && rest.EndsWith("\"")) || (rest.StartsWith("'") && rest.EndsWith("'"));
+                    bool colonMakesMapping = !quoted && (rest.EndsWith(":") || rest.IndexOf(": ") >= 0 || rest.IndexOf(":	") >= 0);
+                    if (colonMakesMapping)
+                    { amb += "第 " + l.No + " 行 " + head + " 的值会被冒号解析成映射；"; continue; }
+                    // R6：断行/多行引号标量——值以引号开头而行内引号数为奇数（行内未闭合）时，
+                    // 该标量跨行（YAML 本身合法，但本管理器的逐行读写无法安全处理），
+                    // 必须判歧义拒绝写入，否则改写后残行会留在文件里制造真正的坏 YAML。
+                    if (rest.StartsWith("\"") || rest.StartsWith("'"))
+                    {
+                        char q = rest[0]; int qc = 0; const char BS = (char)92;
+                        for (int i = 0; i < rest.Length; i++)
+                        {
+                            char c = rest[i];
+                            if (q == '"' && c == BS) { i++; continue; }
+                            if (c == q) qc++;
+                        }
+                        if (qc % 2 == 1)
+                        { amb += "第 " + l.No + " 行 " + head + " 的值是跨行引号标量（断行），需人工整理；"; continue; }
+                    }
+                    // 已知键落在了别的段里：缩进进去会造出语义不同的"合法"YAML
+                    if (!string.IsNullOrEmpty(l.Owner) && !l.Owner.Equals(expect, StringComparison.OrdinalIgnoreCase))
+                    { amb += "第 " + l.No + " 行 " + head + " 位于 " + l.Owner + " 段，应属于 " + expect + " 段；"; continue; }
+                    // 已知键在文件最前、没有任何段可归属
+                    if (string.IsNullOrEmpty(l.Owner))
+                    { amb += "第 " + l.No + " 行 " + head + " 前没有所属段；"; continue; }
+                    // 断行：值为空且下一行缩进更深（像是被拆开的值）
+                    if (rest.Length == 0 && idx + 1 < all.Count && all[idx + 1].Leading > l.Leading && all[idx + 1].Text.Trim().Length > 0)
+                    { amb += "第 " + l.No + " 行 " + head + " 的值疑似断行；"; continue; }
+
+                    // 同段缩进一致性：整段统一（哪怕都是 1 空格）视为合法，不误报
+                    List<int> seg = indents.ContainsKey(expect) ? indents[expect] : null;
+                    if (seg == null || seg.Count == 0) continue;
+                    int maxIndent = 0; foreach (int v in seg) if (v > maxIndent) maxIndent = v;
+                    // 0 缩进的已知键其实落在顶层，不是所属段的子键（review-r4 第 1 项）：
+                    // 整段全为 0 时 mixed 为 false 会被误判 Valid，必须单独检出。
+                    if (l.Leading == 0) { rep.Add(l.No); continue; }
+                    bool mixed = false;
+                    foreach (int v in seg) if (v != maxIndent) mixed = true;
+                    if (!mixed) continue;              // 全段一致 → 合法
+                    if (l.Leading < maxIndent) rep.Add(l.No);
+                }
+
+                if (amb.Length > 0) { detail = "存在歧义，未自动修改：" + amb; return YamlState.Ambiguous; }
+                if (rep.Count > 0)
+                {
+                    List<string> ss = rep.ConvertAll(x => x.ToString());
+                    detail = "检测到 " + rep.Count + " 处已知键缩进与同段其他键不一致（第 " + string.Join("、", ss.ToArray()) + " 行）";
+                    lines = rep;
+                    return YamlState.Repairable;
+                }
+                detail = "YAML 结构正常";
+                return YamlState.Valid;
+            }
+            catch (Exception ex) { detail = "读取失败：" + ex.Message; return YamlState.Ambiguous; }
+        }
+
+        /// 字节级局部修复：只在该行行首补足空格，其余字节（含 CRLF/LF 混合、末尾无换行、BOM）原样保留。
+        /// 先写临时文件，再 File.Replace 原子替换（带备份），失败时原文件不变。
+        public static bool RepairYamlIndent(List<int> lines, out string detail)
+        {
+            detail = "";
+            string p = YamlPath();
+            if (p == null || !File.Exists(p)) { detail = "未找到 application.yaml"; return false; }
+            if (lines == null || lines.Count == 0) { detail = "没有可修复的行"; return false; }
+            string tmp = p + ".mgrnew";
+            try
+            {
+                byte[] raw = File.ReadAllBytes(p);
+                byte[] original = (byte[])raw.Clone();   // 失败/复检不过时用来还原
+                List<int> starts = new List<int>(); starts.Add(0);
+                for (int i = 0; i < raw.Length; i++) if (raw[i] == 0x0A && i + 1 < raw.Length) starts.Add(i + 1);
+
+                // review-r4 第 2 项：目标缩进不能硬编码 2。
+                // 每个段用"该段已有已知键的最大正缩进"作目标（4/1 混用补到 4），
+                // 整段都是 0 缩进（没有正缩进可参照）时才回落到 2。
+                Dictionary<string, int> targets = SectionTargetIndents(raw, starts);
+
+                List<int> work = new List<int>(lines);
+                work.Sort(); work.Reverse();   // 从后往前改，偏移不失效
+                foreach (int ln in work)
+                {
+                    int li = ln - 1;
+                    if (li < 0 || li >= starts.Count) continue;
+                    int st = starts[li];
+                    int sp = 0; while (st + sp < raw.Length && raw[st + sp] == 0x20) sp++;
+                    string sec = SectionOfLine(raw, starts, li);
+                    int target = 2;
+                    if (!string.IsNullOrEmpty(sec) && targets.ContainsKey(sec)) target = targets[sec];
+                    if (sp >= target) continue;
+                    int need = target - sp;
+                    byte[] nb = new byte[raw.Length + need];
+                    Buffer.BlockCopy(raw, 0, nb, 0, st);
+                    for (int k = 0; k < need; k++) nb[st + k] = 0x20;
+                    Buffer.BlockCopy(raw, st, nb, st + need, raw.Length - st);
+                    raw = nb;
+                }
+                File.WriteAllBytes(tmp, raw);
+                string bak = p + ".mgrbak";
+                if (File.Exists(bak)) File.Delete(bak);
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    try { File.Replace(tmp, p, bak, true); break; }
+                    catch (IOException) { if (attempt == 2) throw; System.Threading.Thread.Sleep(60); }
+                }
+                // 写完必须完整复检：不通过就还原原字节并报失败（避免"修完还是坏的"和反复修复循环）
+                string vd; List<int> vl;
+                YamlState after = PreflightYaml(out vd, out vl);
+                if (after != YamlState.Valid)
+                {
+                    try { File.WriteAllBytes(p, original); } catch { }
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    detail = "修复后复检未通过，已还原原文件：" + vd;
+                    return false;
+                }
+                detail = "已补齐 " + lines.Count + " 处缩进（原文件备份为 .mgrbak）";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                detail = "修复失败（原文件未改动）：" + ex.Message;
+                return false;
+            }
+        }
+
+        /// R6：剥离行尾注释。必须逐字符扫：引号内的 # 属于值（Cookie 里常见），
+        /// 反斜杠转义在双引号内有效；只有"前面是空白或行首"的 # 才是注释起点。
+        internal static string StripInlineComment(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            const char BS = (char)92;
+            char quote = (char)0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (quote != (char)0)
+                {
+                    if (c == BS && quote == '"') { i++; continue; }
+                    if (c == quote) quote = (char)0;
+                    continue;
+                }
+                if (c == '"' || c == (char)39) { quote = c; continue; }
+                if (c == '#' && (i == 0 || s[i - 1] == ' ' || s[i - 1] == (char)9)) return s.Substring(0, i);
+            }
+            return s;
+        }
+
+        /// 每个段的目标缩进：该段已知键的最大正缩进；没有正缩进时回落到 2。
+        private static Dictionary<string, int> SectionTargetIndents(byte[] raw, List<int> starts)
+        {
+            var res = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int li = 0; li < starts.Count; li++)
+            {
+                int st = starts[li];
+                int sp = 0; while (st + sp < raw.Length && raw[st + sp] == 0x20) sp++;
+                string t = LineText(raw, starts, li);
+                if (t.Length == 0 || t[0] == '#' || sp > 0) continue;
+                int ci = t.IndexOf(':');
+                if (ci <= 0) continue;
+                string head = t.Substring(0, ci).Trim();
+                if (IsKnownKey(head)) continue;
+                if (!res.ContainsKey(head)) res[head] = 0;
+            }
+            // 第二轮：收集每个段内已知键的正缩进最大值
+            for (int li = 0; li < starts.Count; li++)
+            {
+                int st = starts[li];
+                int sp = 0; while (st + sp < raw.Length && raw[st + sp] == 0x20) sp++;
+                string t = LineText(raw, starts, li);
+                if (t.Length == 0 || t[0] == '#' || sp == 0) continue;
+                int ci = t.IndexOf(':');
+                if (ci <= 0) continue;
+                string head = t.Substring(0, ci).Trim();
+                string expect = ExpectedSection(head);
+                if (expect == null) continue;
+                if (!res.ContainsKey(expect)) continue;
+                if (sp > res[expect]) res[expect] = sp;
+            }
+            foreach (string k in new List<string>(res.Keys)) if (res[k] <= 0) res[k] = 2;
+            return res;
+        }
+
+        /// 取第 li 行的文本（不含行尾 CR/LF）
+        private static string LineText(byte[] raw, List<int> starts, int li)
+        {
+            int st = starts[li];
+            // 首行要跳过 UTF-8 BOM，否则段名会带 ﻿ 前缀，目标缩进查不到、修完仍不一致
+            if (li == 0 && raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) st += 3;
+            int en = li + 1 < starts.Count ? starts[li + 1] : raw.Length;
+            while (en > st && (raw[en - 1] == 0x0A || raw[en - 1] == 0x0D)) en--;
+            return Encoding.UTF8.GetString(raw, st, en - st);
+        }
+
+        /// 该行所属的顶层段名（与 PreflightYaml 的归属规则一致）
+        private static string SectionOfLine(byte[] raw, List<int> starts, int li)
+        {
+            string cur = "";
+            for (int i = 0; i <= li && i < starts.Count; i++)
+            {
+                int st = starts[i];
+                int sp = 0; while (st + sp < raw.Length && raw[st + sp] == 0x20) sp++;
+                string t = LineText(raw, starts, i);
+                if (t.Length == 0 || t[0] == '#' || sp > 0 || t[0] == '\t') continue;
+                int ci = t.IndexOf(':');
+                if (ci <= 0) continue;
+                string head = t.Substring(0, ci).Trim();
+                if (!IsKnownKey(head)) cur = head;
+            }
+            return cur;
+        }
         public static bool WeiboConfigured()
         {
             string sub; var values = GetSection("weibo");
             return values.TryGetValue("sub", out sub) && HasCredentialValue(sub);
+        }
+
+        /// 2026-10-24：平台凭据快照（切换账号关窗判定用）——值拼接；同号重登不变、换号必变。
+        /// bilibili=SESSDATA+bili_jct 拼接；weibo=sub。读失败返回 ""（=视同空凭据）。
+        public static string CredSnapshot(string section)
+        {
+            try
+            {
+                var v = GetSection(section);
+                if (section == "bilibili")
+                {
+                    string s, j;
+                    v.TryGetValue("SESSDATA", out s);
+                    v.TryGetValue("bili_jct", out j);
+                    return (s ?? "") + "|" + (j ?? "");
+                }
+                string sub;
+                v.TryGetValue("sub", out sub);
+                return sub ?? "";
+            }
+            catch { return ""; }
         }
         public static bool ProxyConfigured()
         {
