@@ -29,6 +29,54 @@ namespace DDBOTManager
         private DateTime lastChange;
         public bool Scanned = false;
         public event Action ClosedByScan;
+        private Button refreshQr;
+        private Func<bool> refreshAction;
+        private DateTime refreshAfter = DateTime.MinValue;
+        private bool waitingForFreshQr;
+        private string previousQrHash;
+        private DateTime previousQrWrite;
+
+        public void ConfigureRefresh(Func<bool> action)
+        {
+            refreshAction = action;
+            if (refreshQr != null) return;
+            ClientSize = new Size(420, 508);
+            refreshQr = new Button { Name = "RefreshQr", Text = "重新获取二维码", Location = new Point(125, 470), Size = new Size(170, 28) };
+            refreshQr.Click += delegate
+            {
+                refreshQr.Enabled = false;
+                try
+                {
+                    string previousHash = FnvHash(qrPath);
+                    DateTime previousWrite = File.Exists(qrPath) ? File.GetLastWriteTimeUtc(qrPath) : DateTime.MinValue;
+                    if (refreshAction == null || !refreshAction()) { statusLbl.Text = "未重新获取二维码，请检查配置或稍后重试"; return; }
+                    previousQrHash = previousHash; previousQrWrite = previousWrite; waitingForFreshQr = true;
+                    ClearQrImage("正在重新生成二维码…");
+                    Scanned = false;
+                    refreshAfter = DateTime.Now.AddSeconds(5);
+                }
+                catch { statusLbl.Text = "重新获取失败，请检查 DDBOT 运行日志"; }
+                finally { refreshQr.Enabled = DateTime.Now >= refreshAfter; }
+            };
+            Controls.Add(refreshQr);
+        }
+
+        /// 主动清空当前显示的旧二维码（换码/重新获取的统一起点，三平台行为一致）。
+        /// 🔴 只清 UI 不碰文件——刚扫成功的有效码不能被误删；新码就绪后 PollQr 按指纹自动加载。
+        public void ClearQrImage(string statusText)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke((MethodInvoker)delegate { ClearQrImage(statusText); }); } catch { }
+                return;
+            }
+            if (IsDisposed) return;
+            if (pic.Image != null) { pic.Image.Dispose(); pic.Image = null; }
+            try { pic.Invalidate(); } catch { }
+            lastHash = null;
+            stableCount = 0;
+            statusLbl.Text = string.IsNullOrEmpty(statusText) ? "旧二维码已失效，正在获取新码…" : statusText;
+        }
 
         public QrPopup(string title, string qrFile, string tipText, bool requireSettle)
         {
@@ -78,20 +126,35 @@ namespace DDBOTManager
 
         private void PollQr()
         {
+            if (refreshQr != null && DateTime.Now >= refreshAfter) refreshQr.Enabled = true;
             try
             {
                 if (!File.Exists(qrPath))
                 {
                     // 🔴 文件消失 ≠ 登录成功（计划③验收：删码不误成功）——外部清理/进程异常退出
                     // 也会删码。只提示状态，用户自行判断；Success 仅由登录证据触发
-                    if (stableCount > 0 || Scanned) statusLbl.Text = "二维码已消失（如已扫码登录，请以管理器状态为准）";
+                    // 🔴 但旧图必须立即清空：文件已不在，继续展示=诱导用户扫已失效的码（三平台统一）
+                    if (pic.Image != null) ClearQrImage("旧二维码已失效，等待新二维码生成…");
+                    else if (stableCount > 0 || Scanned) statusLbl.Text = "二维码已消失（如已扫码登录，请以管理器状态为准）";
                     else statusLbl.Text = "等待二维码生成…";
                     return;
                 }
                 FileInfo fi = new FileInfo(qrPath);
-                if (fi.Length == 0) { statusLbl.Text = "等待二维码生成…"; return; }
+                if (fi.Length == 0)
+                {
+                    if (pic.Image != null) ClearQrImage("旧二维码已失效，等待新二维码生成…");
+                    else statusLbl.Text = "等待二维码生成…";
+                    return;
+                }
                 // 🔴 按内容指纹刷新（计划③）：相同大小的新二维码也能检出变化（旧逻辑只比文件大小）
                 string h = FnvHash(qrPath);
+                if (h == null) return;
+                if (waitingForFreshQr)
+                {
+                    if (h == previousQrHash && fi.LastWriteTimeUtc == previousQrWrite)
+                    { statusLbl.Text = "正在等待新二维码生成…"; return; }
+                    waitingForFreshQr = false;
+                }
                 if (h != lastHash)
                 {
                     lastHash = h;
@@ -171,6 +234,111 @@ namespace DDBOTManager
 
         public static bool Exists() { string p = YamlPath(); return p != null && File.Exists(p); }
 
+        private static string DisabledBegin(string section) { return "# ddmanager-disabled: " + section; }
+        private static string DisabledEnd(string section) { return "# end-ddmanager-disabled: " + section; }
+        public static bool IsSectionDisabled(string section)
+        {
+            try { return File.ReadAllLines(YamlPath()).Contains(DisabledBegin(section)); }
+            catch { return false; }
+        }
+
+        // 注释保留整段；标记边界确保恢复时不会解开用户原有注释或相邻平台。
+        public static bool SetSectionEnabled(string section, bool enabled)
+        {
+            if (!Regex.IsMatch(section ?? "", "^[a-zA-Z][a-zA-Z0-9]*$")) return false;
+            try
+            {
+                string p = YamlPath(); var lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
+                int begin = lines.IndexOf(DisabledBegin(section)), end;
+                if (begin >= 0)
+                {
+                    if (!enabled) return true;
+                    end = lines.IndexOf(DisabledEnd(section), begin + 1);
+                    if (end < 0) return false;
+                    var restored = lines.Skip(begin + 1).Take(end - begin - 1).ToList();
+                    if (restored.Any(l => !l.StartsWith("# "))) return false;
+                    restored = restored.Select(l => l.Substring(2)).ToList();
+                    lines.RemoveRange(begin, end - begin + 1); lines.InsertRange(begin, restored);
+                }
+                else
+                {
+                    begin = lines.FindIndex(l => Regex.IsMatch(l, "^" + section + @"\s*:", RegexOptions.IgnoreCase));
+                    if (begin < 0) return false;
+                    if (enabled) return true;
+                    end = begin + 1;
+                    while (end < lines.Count && !Regex.IsMatch(lines[end], @"^[^\s#][^:]*:") && !lines[end].StartsWith("# ddmanager-disabled: ")) end++;
+                    var commented = lines.Skip(begin).Take(end - begin).Select(l => "# " + l).ToList();
+                    commented.Insert(0, DisabledBegin(section)); commented.Add(DisabledEnd(section));
+                    lines.RemoveRange(begin, end - begin); lines.InsertRange(begin, commented);
+                }
+                return WriteLoginYaml(p, lines);
+            }
+            catch { G.Log("平台配置修改失败，请检查文件是否可写或被占用"); return false; }
+        }
+
+        // 仅清目标平台登录字段，保留订阅、间隔和其他平台；一次原子写入避免半成功。
+        public static bool ClearLogin(string section, bool qrLogin)
+        {
+            if (section != "bilibili" && section != "weibo") return false;
+            try
+            {
+                string p = YamlPath(); var lines = File.ReadAllLines(p, Encoding.UTF8).ToList();
+                bool disabled = IsSectionDisabled(section);
+                int markerStart = -1, markerEnd = -1;
+                if (disabled)
+                {
+                    markerStart = lines.IndexOf(DisabledBegin(section));
+                    markerEnd = lines.IndexOf(DisabledEnd(section), markerStart + 1);
+                    if (markerEnd < 0 || lines.Skip(markerStart + 1).Take(markerEnd - markerStart - 1).Any(l => !l.StartsWith("# "))) return false;
+                    var restored = lines.Skip(markerStart + 1).Take(markerEnd - markerStart - 1).Select(l => l.Substring(2)).ToList();
+                    lines.RemoveRange(markerStart, markerEnd - markerStart + 1); lines.InsertRange(markerStart, restored);
+                }
+                int start = lines.FindIndex(l => Regex.IsMatch(l, "^" + section + @"\s*:", RegexOptions.IgnoreCase));
+                if (start < 0) { lines.Add(section + ":"); start = lines.Count - 1; }
+                int end = start + 1;
+                while (end < lines.Count && !Regex.IsMatch(lines[end], @"^[^\s#][^:]*:") && !lines[end].StartsWith("# ddmanager-disabled: ")) end++;
+                string[] keys = section == "bilibili"
+                    ? new[] { "SESSDATA", "bili_jct", "account", "password", "DedeUserID", "DedeUserID__ckMd5", "sid", "refresh_token", "access_token" }
+                    : new[] { "sub", "cookie", "cookies", "SUBP" };
+                var credentials = new System.Collections.Generic.HashSet<string>(keys, StringComparer.OrdinalIgnoreCase);
+                int indent = 2;
+                for (int i = start + 1; i < end; i++)
+                    if (lines[i].Trim().Length > 0 && !lines[i].TrimStart().StartsWith("#"))
+                    { indent = lines[i].Length - lines[i].TrimStart().Length; break; }
+                bool hasQr = false;
+                for (int i = start + 1; i < end; i++)
+                {
+                    string raw = lines[i]; int n = raw.Length - raw.TrimStart().Length;
+                    int colon = raw.IndexOf(':');
+                    if (n != indent || colon < 0 || raw.TrimStart().StartsWith("#")) continue;
+                    string key = raw.Substring(0, colon).Trim();
+                    if (credentials.Contains(key)) lines[i] = new string(' ', indent) + key + ": \"\"";
+                    if (key.Equals("qrlogin", StringComparison.OrdinalIgnoreCase))
+                    { lines[i] = new string(' ', indent) + "qrlogin: " + (qrLogin ? "true" : "false"); hasQr = true; }
+                }
+                if (!hasQr) lines.Insert(end, new string(' ', indent) + "qrlogin: " + (qrLogin ? "true" : "false"));
+                if (disabled && !qrLogin)
+                {
+                    int count = markerEnd - markerStart - 1 + (hasQr ? 0 : 1);
+                    var commented = lines.Skip(markerStart).Take(count).Select(l => "# " + l).ToList();
+                    commented.Insert(0, DisabledBegin(section)); commented.Add(DisabledEnd(section));
+                    lines.RemoveRange(markerStart, count); lines.InsertRange(markerStart, commented);
+                }
+                return WriteLoginYaml(p, lines);
+            }
+            catch { G.Log("清除登录失败，请检查配置文件是否可写或被占用"); return false; }
+        }
+        private static bool WriteLoginYaml(string p, System.Collections.Generic.List<string> lines)
+        {
+            string temp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllLines(temp, lines, new UTF8Encoding(false));
+                File.Replace(temp, p, p + ".mgrbak"); return true;
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
         /// 读取某段落的键值（大小写不敏感，与 viper 的行为一致）
         public static Dictionary<string, string> GetSection(string section)
         {
@@ -220,6 +388,7 @@ namespace DDBOTManager
         /// 设置段落内的键（段落不存在则创建）；空值写为空
         public static bool SetValue(string section, string key, string value)
         {
+            if (IsSectionDisabled(section) && !SetSectionEnabled(section, true)) return false;
             string p = YamlPath();
             if (p == null || !File.Exists(p)) return false;
             try
@@ -229,6 +398,7 @@ namespace DDBOTManager
                 for (int i = 0; i < lines.Count; i++)
                 {
                     string raw = lines[i];
+                    if (secStart >= 0 && raw.StartsWith("# ddmanager-disabled: ")) { secEnd = i; break; }
                     if (raw.Trim().Length == 0 || raw.TrimStart().StartsWith("#")) continue;
                     int indent = raw.Length - raw.TrimStart().Length;
                     if (indent != 0) continue;
@@ -287,12 +457,13 @@ namespace DDBOTManager
         /// 追加整段（用于 twitcasting/twitter 等需要多个键的平台）
         public static bool EnsureSection(string section, string[] kvLines)
         {
+            if (IsSectionDisabled(section) && !SetSectionEnabled(section, true)) return false;
             if (HasSection(section))
             {
                 foreach (string kv in kvLines)
                 {
                     int ci = kv.IndexOf(':');
-                    if (ci > 0) SetValue(section, kv.Substring(0, ci).Trim(), kv.Substring(ci + 1).Trim());
+                    if (ci > 0 && !SetValue(section, kv.Substring(0, ci).Trim(), kv.Substring(ci + 1).Trim())) return false;
                 }
                 return true;
             }
@@ -397,6 +568,11 @@ namespace DDBOTManager
                 && cid.Trim().Trim('"').Length > 0 && cs.Trim().Trim('"').Length > 0;
         }
         public static bool TwitterConfigured() { return HasSection("twitter"); }
+        public static bool WeiboConfigured()
+        {
+            string sub; var values = GetSection("weibo");
+            return values.TryGetValue("sub", out sub) && HasCredentialValue(sub);
+        }
         public static bool ProxyConfigured()
         {
             Dictionary<string, string> p = GetSection("proxy");

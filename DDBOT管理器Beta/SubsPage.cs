@@ -226,6 +226,7 @@ namespace DDBOTManager
                 nm.Text = names[i] == "推特(Twitter)" ? "推特" : names[i]; nm.Font = new Font("Microsoft Sans Serif", 9, FontStyle.Bold);
                 gb.Controls.Add(nm);
                 Panel d = new Panel();
+                d.Name = "PlatformIndicator_" + names[i];
                 d.Location = new Point(bx + 84, by + 5); d.Size = new Size(8, 8);
                 gb.Controls.Add(d);
                 Label dl = new Label();
@@ -243,17 +244,18 @@ namespace DDBOTManager
                 {
                     bool on;
                     if (key == "B站") on = BotConfig.BiliConfigured();
-                    else if (key == "微博") on = BotConfig.HasSection("weibo");
+                    else if (key == "微博") on = BotConfig.WeiboConfigured();
                     else if (key == "推特(Twitter)") on = BotConfig.TwitterConfigured();
                     else if (key == "YouTube") on = BotConfig.ProxyConfigured();
                     else on = true;   // 虎牙/斗鱼/acfun 无需配置
-                    d.BackColor = on ? Color.FromArgb(97, 211, 156) : Color.Silver;
+                    bool disabled = BotConfig.IsSectionDisabled(key == "B站" ? "bilibili" : key == "微博" ? "weibo" : key == "推特(Twitter)" ? "twitter" : "");
+                    d.BackColor = on ? Color.FromArgb(97, 211, 156) : Color.IndianRed;
                     bool needsConfig = key == "B站" || key == "微博" || key == "推特(Twitter)" || key == "YouTube";
-                    dl.Text = !needsConfig ? "可订阅" : on ? "已配置" : "待配置";
+                    dl.Text = !needsConfig ? "可订阅" : disabled ? "已停用" : on ? "已配置" : "待配置";
                     dl.ForeColor = on ? Color.FromArgb(97, 211, 156) : MainForm.FgDim;
-                    b.Text = on ? "查看用法" : "配置";
+                    b.Text = key == "B站" || key == "微博" ? "配置 / 登录管理" : on ? "查看用法" : "配置";
                 };
-                // 点击绿灯停用订阅（用户定版）：移除配置段 = DDBOT 停止响应该平台命令。
+                // 点击灯停用/恢复本地配置；配置灯不是 DDBOT 运行时推送开关。
                 // 仅对有独立配置段的平台生效；YouTube 的 proxy 段是全局代理不在此列。
                 // 🔴 stop 必须定义在 repaint 赋值之后（CS0165：闭包内调用未明确赋值的局部变量）
                 {
@@ -262,16 +264,14 @@ namespace DDBOTManager
                     {
                         EventHandler stop = delegate
                         {
-                            bool cur;
-                            if (sec == "bilibili") cur = BotConfig.BiliConfigured();
-                            else if (sec == "weibo") cur = BotConfig.HasSection("weibo");
-                            else cur = BotConfig.TwitterConfigured();
-                            if (!cur) return;
-                            DialogResult dr = MessageBox.Show("停用 " + key + " 订阅？\r\n\r\n将从 application.yaml 移除其配置段（DDBOT 不再响应该平台的订阅命令，重新配置即可恢复）。",
-                                "停用订阅", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                            if (dr != DialogResult.Yes) return;
-                            BotConfig.RemoveSection(sec);
-                            G.Log("已停用 " + key + " 订阅（移除 " + sec + " 段），重启 DDBOT 生效");
+                            bool disabled = BotConfig.IsSectionDisabled(sec);
+                            if (!disabled && !BotConfig.HasSection(sec)) return;
+                            string verb = disabled ? "恢复" : "停用";
+                            if (MessageBox.Show(verb + " " + key + " 配置？\r\n\r\n停用会注释保留该段，恢复会还原。重启 DDBOT 后生效。\r\n红灯仅表示配置停用，不保证现有订阅停止推送；请在 QQ 中使用对应平台的 all off 命令。",
+                                verb + "配置", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                            if (!BotConfig.SetSectionEnabled(sec, disabled))
+                            { MessageBox.Show("配置写入失败，请检查 application.yaml 是否可写或被占用。", "操作失败"); return; }
+                            G.Log("已" + verb + " " + key + " 配置，重启 DDBOT 后生效");
                             repaint();
                         };
                         d.Cursor = Cursors.Hand;
@@ -485,73 +485,114 @@ namespace DDBOTManager
             if (name == "微博") { ShowWeibo(repaint); return; }
         }
 
-        // ---- B站：扫码登录（写入 bilibili.qrlogin=true，QQ 号等凭据由 DDBOT 自行写入 application.yaml）----
-        private static void ShowBili(Action repaint)
-        {
-            bool configured = BotConfig.BiliConfigured();
-            string qr = Path.Combine(G.CfgGet("DDBotDir") ?? "", "qrcode.png");
-            bool hasQr = File.Exists(qr);
-            string msg =
-                (configured
-                    ? "B 站已配置（检测到 SESSDATA/bili_jct）。\r\n"
-                    : "B 站未配置。DDBOT 支持二维码登录 B 站账号（推荐小号）。\r\n\r\n") +
-                (hasQr
-                    ? "检测到 qrcode.png——若 DDBOT 正在运行且处于扫码登录态，直接扫码即可。\r\n"
-                    : "若 DDBOT 正在运行，请重启 DDBOT 让它生成二维码后再点本按钮。\r\n") +
-                "注意：SESSDATA 等同账号凭证，勿外传。\r\n\r\n点『确定』：写入 bilibili.qrlogin=true 并打开二维码窗口。\r\n点『取消』：不做任何修改。";
+        // 设置页的登录管理与扫码窗口分离：清除登录只在设置配置页出现。
+        private static void ShowBili(Action repaint) { ShowLoginSettings("bilibili", "B站", repaint); }
+        private static void ShowWeibo(Action repaint) { ShowLoginSettings("weibo", "微博", repaint); }
 
-            if (MessageBox.Show(msg, "B 站订阅配置", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.Cancel)
-                return;
-            // 🔴 写入失败必须拦截（计划③）：旧代码忽略 SetValue 结果，写失败也提示"已开启"（假成功）
-            if (!BotConfig.SetValue("bilibili", "qrlogin", "true"))
-            {
-                MessageBox.Show("写入 bilibili.qrlogin 失败——请检查 " + Path.Combine(G.CfgGet("DDBotDir") ?? "", "application.yaml") + " 是否存在且可写。",
-                    "配置失败");
-                return;
-            }
-            G.Log("已开启 B 站扫码登录（bilibili.qrlogin=true），重启 DDBOT 后生效");
-            if (File.Exists(qr))
-            {
-                QrPopup pop = new QrPopup("DDBOT - B站账号扫码登录", qr,
-                    "请用手机 B 站 App 扫描下方二维码登录（为防风险，请使用小号）", false);
-                pop.Show();
-            }
-            else
-            {
-                MessageBox.Show("当前未找到二维码文件：" + qr + "\r\n\r\n请确认 DDBOT 正在运行并处于扫码登录状态（bilibili.qrlogin=true），生成后再次点击本按钮。", "等待二维码");
-            }
-            ShowCmd("B 站订阅", new string[] { "/bili b站主页链接或UID", "/bili all on|off", "/bili list", "/bili unfollow", "/bili watch" },
-                "订阅后 DDBOT 会用配置的 B 站账号自动关注该 UP 主（等同于账号凭证，务必用小号）。");
-            repaint();
+        private static void ShowLoginSettings(string section, string name, Action repaint)
+        {
+            using (Form form = CreateLoginSettings(section, name, repaint)) form.ShowDialog(G.UiForm);
+        }
+        internal static Form CreateLoginSettings(string section, string name, Action repaint)
+        {
+                Form form = new Form();
+                form.Text = name + "订阅配置"; form.ClientSize = new Size(480, 205);
+                form.Font = new Font("Microsoft Sans Serif", 9);
+                form.BackColor = MainForm.Card; form.ForeColor = MainForm.Fg;
+                form.StartPosition = FormStartPosition.CenterParent; form.MaximizeBox = false;
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                Label info = new Label { Location = new Point(16, 14), Size = new Size(448, 100),
+                    Text = "扫码登录：获取新码或切换账号，将重启 DDBOT。\r\n清除登录：清空本地登录凭据并关闭自动扫码，保留其他设置。\r\n这不会撤销网站上的会话，也不会删除已有订阅。\r\n停用配置请点击平台状态灯；实际推送请使用 QQ 订阅命令关闭。" };
+                Button login = new Button { Name = "StartPlatformLogin", Text = "扫码登录", Location = new Point(16, 126), Size = new Size(136, 32) };
+                Button clear = new Button { Name = "ClearPlatformLogin", Text = "清除登录", Location = new Point(172, 126), Size = new Size(136, 32) };
+                Button usage = new Button { Text = "查看订阅用法", Location = new Point(328, 126), Size = new Size(136, 32) };
+                Label state = new Label { Name = "LoginState", Location = new Point(16, 172), Size = new Size(448, 24) };
+                Action update = delegate
+                {
+                    if (repaint != null) repaint();
+                    if (form.IsDisposed) return;
+                    login.Enabled = clear.Enabled = true;
+                    state.Text = BotConfig.IsSectionDisabled(section) ? "当前：配置已停用" :
+                        (section == "bilibili" ? BotConfig.BiliConfigured() : BotConfig.WeiboConfigured()) ? "当前：已保存登录凭据" : "当前：未保存登录凭据";
+                };
+                form.Controls.AddRange(new Control[] { info, login, clear, usage, state });
+                update();
+                foreach (Button button in new[] { login, clear, usage })
+                {
+                    button.FlatStyle = FlatStyle.Flat; button.FlatAppearance.BorderSize = 0;
+                    button.BackColor = MainForm.Deep; button.ForeColor = MainForm.Fg;
+                }
+                login.BackColor = MainForm.Accent;
+                login.Click += delegate
+                {
+                    if (MessageBox.Show("将清除 " + name + " 的旧登录凭据并重启 DDBOT 获取二维码，继续？", "扫码登录", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                    if (!ApplyPlatformLogin(section, true, update)) return;
+                    login.Enabled = clear.Enabled = false; state.Text = "正在重新获取二维码…";
+                    string qr = LoginQrPath(section);
+                    QrPopup pop = CreatePlatformQr(section, qr, repaint);
+                    pop.Show();
+                };
+                clear.Click += delegate
+                {
+                    if (MessageBox.Show("清除 " + name + " 本地登录并重启 DDBOT？其他设置及已有订阅会保留。", "清除登录", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                    if (ApplyPlatformLogin(section, false, update))
+                    { login.Enabled = clear.Enabled = false; state.Text = "正在清除本地登录…"; }
+                };
+                usage.Click += delegate
+                {
+                    if (section == "bilibili") ShowCmd("B站订阅", new[] { "/bili b站主页链接或UID", "/bili all on|off", "/bili list", "/bili unfollow", "/bili watch" }, "使用 all off 关闭对应范围内的推送；配置灯仅表示本地账号配置。");
+                    else ShowCmd("微博订阅", new[] { "/weibo 用户主页链接", "/weibo all on|off", "/weibo list" }, "扫码登录后使用；配置灯不代表订阅推送开关。");
+                };
+                return form;
         }
 
-        // ---- 微博：扫码 ----
-        private static void ShowWeibo(Action repaint)
+        internal static string LoginQrPath(string section)
         {
-            // 🔴 码文件名以 DDBOT 源码为准（lsp/weibo/qrlogin.go：OutputDir="." → weibo_debug.png）——
-            // 旧值 weibo_qrcode.png 是臆造名，文件永远不出现（2026-10-12 实查源码修正）
-            string qr = Path.Combine(G.CfgGet("DDBotDir") ?? "", "weibo_debug.png");
-            bool configured = BotConfig.HasSection("weibo");
-            string msg =
-                (configured ? "微博订阅已配置（weibo 段存在）。\r\n\r\n"
-                            : "微博需要扫码登录（为防风险，请使用小号），DDBOT 会生成二维码。\r\n\r\n") +
-                "点『确定』：启用微博订阅并打开二维码窗口。\r\n点『取消』：不启用。";
-            if (MessageBox.Show(msg, "微博订阅配置", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.Cancel) return;
-            BotConfig.EnsureSection("weibo", new string[] { "qrlogin: true", "interval: 60s" });
-            G.Log("已启用微博订阅（weibo 段写入 qrlogin），重启 DDBOT 后生成二维码");
-            if (File.Exists(qr))
-            {
-                QrPopup pop = new QrPopup("DDBOT - 微博扫码登录", qr, "请用手机微博 App 扫描下方二维码登录（为防风险，请使用小号）", false);
-                pop.Show();
-            }
-            else
-            {
-                MessageBox.Show("未找到微博二维码：" + qr + "\r\n\r\n请确认 DDBOT 正在运行，重启后它会生成二维码，再点击本按钮打开。", "等待二维码");
-            }
-            ShowCmd("微博订阅", new string[] { "/weibo 用户主页链接", "/weibo all on|off", "/weibo list" }, "扫码登录后使用。");
-            repaint();
+            return Path.Combine(G.CfgGet("DDBotDir") ?? "", section == "weibo" ? "weibo_debug.png" : "qrcode.png");
         }
-
+        internal static QrPopup CreatePlatformQr(string section, string qr, Action repaint)
+        {
+            QrPopup existing;
+            if (loginWindows.TryGetValue(section, out existing) && !existing.IsDisposed) return existing;
+            string name = section == "weibo" ? "微博" : "B站";
+            QrPopup pop = new QrPopup("DDBOT - " + name + "扫码登录", qr, "请用手机 " + name + " App 扫码（建议使用小号）", false);
+            loginWindows[section] = pop;
+            pop.ConfigureRefresh(delegate
+            {
+                if (MessageBox.Show("重新获取将清除旧登录并重启 DDBOT，继续？", "重新获取二维码", MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
+                return ApplyPlatformLogin(section, true, repaint);
+            });
+            pop.FormClosed += delegate { if (repaint != null) repaint(); };
+            return pop;
+        }
+        private static readonly Dictionary<string, QrPopup> loginWindows = new Dictionary<string, QrPopup>();
+        private static bool ApplyPlatformLogin(string section, bool qrLogin, Action repaint)
+        {
+            MainForm main = G.UiForm as MainForm;
+            if (main == null || G.InstallInProgress || G.MigrationInProgress)
+            { MessageBox.Show("管理器尚未就绪或正在安装/迁移，请稍后重试。", "操作未执行"); return false; }
+            // 换码起点先清掉旧图（QQ/B站/微博统一）：重新获取/扫码登录一旦发起，
+            // 旧二维码立即标记为失效，防止用户在这段空窗期扫到过期码（文件删除仍在后台流程内）
+            QrPopup openPop;
+            if (loginWindows.TryGetValue(section, out openPop) && openPop != null && !openPop.IsDisposed)
+                openPop.ClearQrImage("旧二维码已失效，正在获取新码…");
+            return main.RestartDDBotForLogin(delegate
+            {
+                if (!BotConfig.ClearLogin(section, qrLogin)) return false;
+                try { string qr = LoginQrPath(section); if (File.Exists(qr)) File.Delete(qr); }
+                catch { G.Log("旧二维码无法清理，请以新生成的二维码为准"); return false; }
+                return true;
+            }, delegate(bool ok)
+            {
+                if (repaint != null) repaint();
+                if (!ok) LoginWriteFailed();
+                else G.Log(qrLogin ? "已请求生成新的平台二维码" : "已清除平台本地登录，自动扫码已关闭");
+            }, qrLogin);
+        }
+        private static bool LoginWriteFailed()
+        {
+            MessageBox.Show("操作未全部完成，配置可能已更新。请查看管理器日志，检查 application.yaml 是否可写及 DDBOT 是否启动成功。", "操作失败"); return false;
+        }
         internal static void ShowCmd(string title, string[] cmds, string note)
         {
             Form d = new Form();

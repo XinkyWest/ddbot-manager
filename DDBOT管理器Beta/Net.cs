@@ -720,24 +720,34 @@ namespace DDBOTManager
                 return false;
             }
             if (string.IsNullOrEmpty(G.CfgGet("DDBotWsAddr"))) { G.Log("注入掉线事件：未配置 DDBOT WS 地址"); return false; }
-            if (OfflineWS != null) return true;
-            ClientWebSocket ws = new ClientWebSocket();
+            WebSocket ws = OfflineWS;
             try
             {
-                G.Log("注入 bot_offline 事件到 DDBOT (ws://" + G.CfgGet("DDBotWsAddr") + "/)...");
-                if (!string.IsNullOrEmpty(G.CfgGet("DDBotWsToken")))
-                    ws.Options.SetRequestHeader("Authorization", "Bearer " + G.CfgGet("DDBotWsToken"));
-                Uri uri = new Uri("ws://" + G.CfgGet("DDBotWsAddr") + "/");
-                using (var cts = new CancellationTokenSource(8000))
-                    ws.ConnectAsync(uri, cts.Token).GetAwaiter().GetResult();
-                if (ws.State != WebSocketState.Open) throw new Exception("连接状态异常: " + ws.State);
-                G.Log("  已抢占 DDBOT WS（NapCat 已被挤下线，此刻它本就不可用）");
+                if (ws == null || ws.State != WebSocketState.Open)
+                {
+                    // 旧连接已失效（NapCat 重连抢占/服务端断开）：清掉重建，避免拿死连接发帧
+                    if (ws != null) { try { ws.Abort(); } catch { } try { ws.Dispose(); } catch { } OfflineWS = null; }
+                    ClientWebSocket cws = new ClientWebSocket();
+                    ws = cws;   // 先挂上引用：ConnectAsync 抛异常时 catch 里也能 Abort/Dispose，不泄漏 socket
+                    G.Log("注入 bot_offline 事件到 DDBOT (ws://" + G.CfgGet("DDBotWsAddr") + "/)...");
+                    if (!string.IsNullOrEmpty(G.CfgGet("DDBotWsToken")))
+                        cws.Options.SetRequestHeader("Authorization", "Bearer " + G.CfgGet("DDBotWsToken"));
+                    Uri uri = new Uri("ws://" + G.CfgGet("DDBotWsAddr") + "/");
+                    using (var cts = new CancellationTokenSource(8000))
+                        cws.ConnectAsync(uri, cts.Token).GetAwaiter().GetResult();
+                    if (cws.State != WebSocketState.Open) throw new Exception("连接状态异常: " + cws.State);
+                    G.Log("  已抢占 DDBOT WS（NapCat 已被挤下线，此刻它本就不可用）");
+                    OfflineWS = ws;
+                }
+                // 🔴 即使已有连接也必须每轮重发一帧：原实现 OfflineWS!=null 直接 return true，
+                //    自动重启冷却期内（NapCatQrRecover 提前 return 不断 WS）后续掉线一帧都不发，静默。
                 long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
                 string frame = "{\"post_type\":\"notice\",\"notice_type\":\"bot_offline\",\"sub_type\":\"\",\"self_id\":0,\"user_id\":0,\"time\":" + ts + "}";
                 byte[] bytes = Encoding.UTF8.GetBytes(frame);
                 ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None).GetAwaiter().GetResult();
-                G.Log("  bot_offline 事件已发送（" + bytes.Length + " 字节），offline 模板应已开始执行");
-                OfflineWS = ws;
+                // 🔴 措辞修正：SendAsync 只把帧交给本机内核缓冲，DDBOT 异步读取后才算送达；
+                //    是否真正触发 offline 模板以 DDBOT 日志/offline_notify.log 为准（2026-11-20 实锤）。
+                G.Log("  bot_offline 帧已写入 WS（" + bytes.Length + " 字节；DDBOT 异步消费，执行结果以其日志/offline_notify.log 为准）");
                 return true;
             }
             catch (Exception ex)
@@ -745,6 +755,7 @@ namespace DDBOTManager
                 Exception e = ex;
                 while (e.InnerException != null) e = e.InnerException;
                 G.Log("注入失败: " + e.Message);
+                OfflineWS = null;
                 try { ws.Abort(); } catch { }
                 try { ws.Dispose(); } catch { }
                 return false;

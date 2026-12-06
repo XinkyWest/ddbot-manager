@@ -131,6 +131,7 @@ namespace DDBOTManager
         public static DateTime? LastNapCatNotify = null;
         public static DateTime? LastQrMtime = null;
         public static DateTime? LastQrNotifyAt = null;
+        public static DateTime? QrOutageSince = null;   // 本轮持续掉线的首个二维码变化时间；登录成功清零
         public static DateTime? NapCatQrRecoverAt = null;
         public static DateTime? NapCatRecoverAt = null;
         public static int NapCatRecoverFail = 0;
@@ -1703,6 +1704,7 @@ public static int CountBackups(string component)
         /// 留着会让字面量出现在窗口标题并被当作参数传进脚本（用户实测抓到）。
         public static void StartBat(string bat, string args, string workDir, string title = null)
         {
+            if (G.SuppressProcessLaunch) { G.Log("（测试模式：跳过真实启动 " + Path.GetFileName(bat) + "）"); return; }
             bat = CmdSafe(bat).Trim();
             if (bat.Length == 0 || !File.Exists(bat)) { G.Log("启动脚本不存在: " + bat); return; }
             if (!IsScriptExtension(bat)) { G.Log("仅允许启动 .bat/.cmd 脚本，已拒绝: " + bat); return; }

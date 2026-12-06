@@ -75,6 +75,7 @@ namespace DDBOTManagerTests
             Run("AUTO-FLOW-005", "Owner拆步：qrlogin写入触发自动重启DDBOT且不重复", FlowOwnerAutoRestart);
             Run("AUTO-FLOW-006", "跳步状态机：前进/后退/V_Detect/链首边界", FlowStepSkip);
             Run("AUTO-FLOW-007", "N_Qr检测重写：快速登录无码推进/新码识别", FlowNapQrDetect);
+            Run("AUTO-FLOW-008", "N_Qr成功收尾：探针接线+推进Connect", FlowQrLoginDone);
         }
 
         private static void TokenOrigins()
@@ -1069,6 +1070,38 @@ namespace DDBOTManagerTests
             stepF.SetValue(null, Enum.Parse(stepT, "Idle"));
             onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, oldProbe);
             onb.GetField("NapQuickLoginGraceSec", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, 10);
+        }
+
+
+        // 流程：N_Qr 登录成功统一收尾——QrLoginDone 即时部分（进 Connect；自动点连接的 1.5s
+        // Timer 需消息泵，回归进程断言即时部分）+ 探针默认接线非 null（NRE 卡死事故回归）
+        private static void FlowQrLoginDone()
+        {
+            ResetJobs("flow-qrlogin-done");
+            string nap = Path.Combine(root, "tmp-qr-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(Path.Combine(nap, "cache"));
+            G.CfgSet("NapCatDir", nap);
+            Type onb = typeof(DDBOTManager.Onboarding);
+            Type stepT = onb.GetNestedType("Step", BindingFlags.NonPublic);
+            FieldInfo stepF = onb.GetField("step", BindingFlags.NonPublic | BindingFlags.Static);
+            var probeVal = onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).GetValue(null);
+            Assert(probeVal != null, "NapRunningProbe 默认接线（null → N_Qr 每轮 NRE 被吞 = 登录卡死事故）");
+            onb.GetField("napQrGuideShown", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
+            onb.GetField("NapQuickLoginGraceSec", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, 0);
+            onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, (Func<bool>)(() => true));
+            // 🔴 无码前提：清掉任何残留 qrcode.png（否则走"新码 75s"分支而非快速登录分支）
+            Directory.CreateDirectory(Path.Combine(nap, "cache"));
+            string qrP = Path.Combine(nap, "cache", "qrcode.png");
+            if (File.Exists(qrP)) File.Delete(qrP);
+            stepF.SetValue(null, Enum.Parse(stepT, "N_Qr"));
+            MethodInfo tick = onb.GetMethod("PollTick", BindingFlags.NonPublic | BindingFlags.Static, null, new Type[] { typeof(object), typeof(EventArgs) }, null);
+            tick.Invoke(null, new object[] { null, null });
+            tick.Invoke(null, new object[] { null, null });
+            Assert(stepF.GetValue(null).ToString() == "Connect", "快速登录成功应推进到 Connect（QrLoginDone）");
+            // 恢复注入（后序用例不受影响）
+            onb.GetField("NapQuickLoginGraceSec", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, 10);
+            onb.GetField("NapRunningProbe", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static).SetValue(null, probeVal);
+            stepF.SetValue(null, Enum.Parse(stepT, "Idle"));
         }
     }
 }

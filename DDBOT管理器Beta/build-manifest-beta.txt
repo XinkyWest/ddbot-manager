@@ -1,0 +1,66 @@
+DDBOTManagerBeta - 2026-10-19 wink position and compact hair
+Regression: 92/92 PASS; FAIL=0. Image resources only; no logic change.
+Evidence: docs/evidence/20261019-avatar-eye-hair
+Installation/rollback not rerun for this image-only revision.
+
+d726fe3e652321254ec114f99bb923f2e207417476cc02a4d4ff9350a0ba18bf  BotConfig.cs
+51cf611f0fbea9cfbd4473d2da88213b105b80cbe80ac08ae5349e09f5877741  ConfigForm.cs
+f5340f88f52bf33676317cd46ec8c8e4479bff950c7963b1305ef4332659a4b1  Main.cs
+6e06819ab34d9b4eaeb269fec12d99f670fdfc27406c1699ebd075c6313e9774  Net.cs
+3e373b4b5edfde31be6d20b6cb856129e87bc1cf7aaa5bafec3413dccd872c10  Onboarding.cs
+761484cc67ad8c2869d6d94ee1809b833bf1f2a5adf0b037610556a81b478eda  SubsPage.cs
+917f7c0d199242b193556be639e6fcac35f0a513970ce78a3e383df3ec518a81  Templates.cs
+d4e0064f793b03086008cf4138a6a3ede5e2d2bc1ae4155e85a15fd0f52f32d0  Util.cs
+3d5fab10367f481c42178234f878f407d6cd2d76ced448d5799e2e8116864083  Versions.cs
+d089284fb5636cab7d4e3f31c445a8bf2c311585086ee5a1889ef7f935941bd1  build.bat
+fcae8719de581365516417134e61dcc08b7c326092fc7ebcabce983529198e6b  DDBOTManagerBeta.exe
+0c8bf1b6c06ef4fc311b72d89642d6e1ffbc7a95c85ed7ebd705131e6eceabb1  tests/run-tests.ps1
+ff0989c68446e7a9e6c2f181ba7ce12dd247777d0628d91f03a02cd6c8593fc1  tests/AvatarRegressionTests.cs
+4a7d34e386bd3df385501c87759b854bc1fb1abce98786d31e0c0be900b717e0  avatars/04-night.png
+1dafc4a163f6266af4ecdd07cf375dd98e1013be7c4de14a5892009176eb25c6  avatars/04-normal.png
+50800e0f61fd023bb788de9f86f2a9b2e339f046f86bd027e131b26b1e8978db  avatars/06-night.png
+0435ca3d7dfbed9e221c29246dfcc49ca9be1f9502cd6e97dd8e961f61769343  avatars/06-normal.png
+
+DDBOTManagerBeta - 2026-11-23 R42/R43: online QR popup not appearing (three root causes)
+Source lineage: .workbuddy/r41-bugfix-src/DDBOT管理器Beta (main tree NOT deployable).
+Changes: R42 fresh fallback (<=180s, clear only >180s) + NapCatQrRecover 60s scan grace;
+R43 napAlive (napRunning || NapCatWinBootMain process exists) used at Main.cs:1863 and :1913.
+Regression: 233 cases, PASS 232 / FAIL 1 (AUTO-R35-020 baseline env-data missing) -> GATE PASS: no regression.
+Evidence: docs/evidence/R43-20261123-0340. NOTE csc is non-deterministic; hashes are per-build only.
+797af3917fe1190e07a9719ccb53bfdbce998e221cdcab8ec5f5a0263c8a5ed4  BotConfig.cs
+5e40d862db3b7bf562b9974d3c83490bb4271b758a8fa2719119242c49e7108b  ConfigForm.cs
+2581130ad761af87afcd012e8f700a136a6affd8e5442a06018d240801de9e1d  Main.cs
+bdb1fedbed75de2178ee13e0f4639724da225ccf2d9480587ffdfa476abf1ec3  Net.cs
+2fcbf75330db1293e1874bff7fe7bb1aa3961fe5c6784bc47162fb33d9154685  Onboarding.cs
+2e47fa95b0519065917f63bf5e0704a9f389eb23db9467413a8f185f43bf923b  SubsPage.cs
+d57e8b26056ce3b4cc30b4d16afe54b322ff0ae5d364db317809683a72aa8001  Templates.cs
+e82e808cb8d8fe903bd06a96e32a915b1b2b7c554d103e03aa79804c16415054  Util.cs
+d1528905328d2eb86eac57e5c5c6e1e6b331296eea468e63039dcef97f9b84e4  Versions.cs
+0384b79c0a20aea7dd3dc3769835acfd79da09767b9b7cbfb61058ea999d38b7  CommandsPage.cs
+949cf0811e1cdd3486193fb620b6f7df78e7c1c63340af605f8443a877179b3b  CommandsPageUI.cs
+d97c42f4a9837df3dcd7ce9470abb051aeb39a8752f780ce960f6e2ab0e98d23  DDBOTManagerBeta_new.exe
+f9db7d98cb4a92be04a21e03b4af79c7070f21dd744f48a1f360c964ac049483  tests/run-tests.ps1
+aeab679baa6e7e573e1f828f9cd300fbd5af7652d04852c7041d05ca7f75cac6  tests/RegressionTests.cs
+4a7d34e386bd3df385501c87759b854bc1fb1abce98786d31e0c0be900b717e0  avatars/04-night.png
+1dafc4a163f6266af4ecdd07cf375dd98e1013be7c4de14a5892009176eb25c6  avatars/04-normal.png
+50800e0f61fd023bb788de9f86f2a9b2e339f046f86bd027e131b26b1e8978db  avatars/06-night.png
+0435ca3d7dfbed9e221c29246dfcc49ca9be1f9502cd6e97dd8e961f61769343  avatars/06-normal.png
+
+DDBOTManagerBeta - 2026-11-28 R47: independent taskbar identity, second-instance wake-up, avatar window/tray icon sync, TaskbarCreated recovery
+Source lineage: .workbuddy/r41-bugfix-src/DDBOT管理器Beta (main tree NOT deployable).
+Changes: explicit AUMID DDBOT.Manager.Beta; registered-message wake-up; current AvatarStyle converted to window/tray icons; rebuild tray on TaskbarCreated; unified tray disposal.
+Regression: 238 cases, PASS 237 / FAIL 1 (AUTO-R35-020 baseline env-data missing) -> GATE PASS: no regression.
+New tests: AUTO-TASKBAR-001/002 and AUTO-AVATAR-002 all PASS.
+Evidence: docs/evidence/R47-20261128-taskbar-full, -landing, -ui.
+Install landing: 18 PASS / FAIL=0.
+UI geometry: shown 640x601, resized/closed 944x661; visible child overflow=0; dropdown 17 items, popup 276x342.
+Note: csc is non-deterministic; hashes are per-build only.
+9bfea5550f329aced856af382e82cfbbc96c83785c7392e26d799728f8bf5d7b  Main.cs
+498baaede81a7e21e606c13083620735246de139be123d4602ca2bbf916a07c8  tests/TaskbarRegressionTests.cs
+d68eb272453dcd37d8b51c390614f7ee49175c7434f21656c88c0bd2bcbcc22f  tests/RegressionTests.cs
+ba7a3bac9013bae0971ebb589a90459034cd7db266f5d8400c14f6e2cf5f4f0c  DDBOTManagerBeta.exe
+f7f25a2aaa3fb17cf0f92ecfa9116253f3d9a2efcfb175fb8e9bae5257471e21  docs/evidence/R47-20261128-taskbar-full/results.json
+cba60f3af28b9f47384784b1cd2c2cfff898b93dee5e635dea883a0b68ad544a  docs/evidence/R47-20261128-taskbar-full-landing/execution.txt
+2932b7892da0bf36a74995c371e3a845b6e9c43c5c9fb0740dfeb7d5b98bb743  docs/evidence/R47-20261128-taskbar-full-ui/combobox.log
+8f7b9e545f86c395660ff05749222c517b750ab3a5d16b3b585c09ecfe856c8e  docs/evidence/R47-20261128-taskbar-full-ui/geometry-summary.json
+7ad892767c2cf4d3a6ccfa6805d9bcbbc621b858d88e011d3853b4918d486058  docs/evidence/R47-20261128-taskbar-full/sandbox/avatar-titlebar.png

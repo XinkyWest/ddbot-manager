@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
@@ -16,11 +16,13 @@ $exe = Join-Path $output 'RegressionTests.exe'
 $compilerArgs = @('/nologo', '/target:exe', '/main:DDBOTManagerTests.RegressionTests', '/platform:anycpu', '/optimize+', '/codepage:65001', '/warn:4',
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Management.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll',
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', ('/out:' + $exe)) + $files + $tests
+$avatarFiles = @(Get-ChildItem -LiteralPath (Join-Path $source 'avatars') -Filter '*.png' | Sort-Object Name)
+$compilerArgs += @($avatarFiles | ForEach-Object { '/resource:' + $_.FullName + ',DDBOTManager.Avatars.' + $_.Name })
 $compileOutput = @(& $csc $compilerArgs 2>&1)
 $buildExit = $LASTEXITCODE
 [IO.File]::WriteAllLines((Join-Path $output 'compile.txt'), [string[]]$compileOutput, [Text.UTF8Encoding]::new($false))
 $compileOutput | ForEach-Object { Write-Output $_ }
-$manifest = @($files + $tests + @($PSCommandPath) | ForEach-Object {
+$manifest = @($files + $tests + @($avatarFiles | ForEach-Object { $_.FullName }) + @($PSCommandPath) | ForEach-Object {
     [PSCustomObject]@{ file = [IO.Path]::GetFileName($_); sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
 $metadata = [PSCustomObject]@{

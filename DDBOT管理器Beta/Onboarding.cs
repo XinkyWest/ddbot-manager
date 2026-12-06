@@ -33,7 +33,9 @@ namespace DDBOTManager
         private static bool napQrNewSeen = false;                    // 本次启动新码出现过
         private static DateTime? napQrNewSince = null;               // 新码稳定计时（扫码登录后码不再刷新→75s 判成功）
         // 🔴 可注入探针/宽限（回归用）：默认枚举进程；测试置 () => true 与 GraceSec=0
-        internal static Func<bool> NapRunningProbe = null;
+        // 🔴 默认实现必须接线（2026-10-17 事故：字段为 null → N_Qr 每轮 NRE 被 catch 吞 →
+        // 登录成功也永不推进，用户实测卡 2 小时）
+        internal static Func<bool> NapRunningProbe = NapRunningProbeDefault;
         internal static int NapQuickLoginGraceSec = 10;
         private static bool NapRunningProbeDefault() { try { return System.Diagnostics.Process.GetProcessesByName("NapCatWinBootMain").Length > 0; } catch { return false; } }
         private static string lastCheckedToken = "";                 // 已校验过的 Token（避免重复验证）
@@ -49,7 +51,7 @@ namespace DDBOTManager
             if ((DateTime.Now - lastBlockedLog).TotalSeconds > 5 || blocked != lastBlockedCtl)
             {
                 lastBlockedLog = DateTime.Now; lastBlockedCtl = blocked;
-                G.Log("教程：『" + (blocked == null ? "?" : blocked.Text == "" ? blocked.GetType().Name : blocked.Text) + "』不可点击——请点击气泡指引的按钮继续");
+                G.Log("教程：『" + (blocked == null ? "?" : blocked.Text == "" ? blocked.GetType().Name : blocked.Text) + "』不可点击（当前步骤 " + step + "）——请点击气泡指引的按钮继续");
             }
         }
         private static bool ddQrSeen = false;                        // B 站码出现过
@@ -690,8 +692,9 @@ namespace DDBOTManager
                             bool hasQr = mt != 0;
                             if (hasQr) napQrSeen = true;
                             bool qrRefreshed = hasQr && mt != napQrBaseMtime;   // 本次启动新生成的码
+                            G.Log("NQRTICK napRun=" + napRun + " hasQr=" + hasQr + " qrRef=" + qrRefreshed + " base=" + napQrBaseMtime + " mt=" + mt);   // 临时诊断（测完删）
                             // ① 码清理（出过码后消失）
-                            if (napQrSeen && !hasQr) { napQrSeen = false; G.Log("教程：NapCat 二维码已清理——QQ 登录成功"); EnterStep(Step.Connect); break; }
+                            if (napQrSeen && !hasQr) { napQrSeen = false; G.Log("教程：NapCat 二维码已清理——QQ 登录成功"); QrLoginDone(); break; }
                             // ② 运行中且无新码（快速登录/接管；GraceSec 可注入供回归）
                             if (napRun && !qrRefreshed)
                             {
@@ -700,7 +703,7 @@ namespace DDBOTManager
                                 {
                                     napRunSince = null;
                                     G.Log("教程：NapCat 已登录（快速登录/账号接管，无需扫码）——进入下一步");
-                                    EnterStep(Step.Connect); break;
+                                    QrLoginDone(); break;
                                 }
                             }
                             else napRunSince = null;
@@ -713,7 +716,7 @@ namespace DDBOTManager
                                 {
                                     napQrNewSince = null;
                                     G.Log("教程：QQ 登录二维码已稳定——视为已登录，进入下一步");
-                                    EnterStep(Step.Connect); break;
+                                    QrLoginDone(); break;
                                 }
                             }
                             else { napQrNewSeen = false; napQrNewSince = null; }
@@ -835,10 +838,52 @@ namespace DDBOTManager
             next.BackColor = MainForm.Accent; next.ForeColor = Color.White;
             f.ClientSize = new Size(430, btnY + 44);
             prev.Click += delegate { f.Close(); StepSkip(-1); };
-            ok.Click += delegate { f.Close(); };            // 关闭=留在当前步骤继续自动检测
+            ok.Click += delegate { f.Close(); GuideDismissed(); };   // 🔴 关闭后即时检测：可推进自动走，不可走明确提示
             next.Click += delegate { f.Close(); StepSkip(1); };   // 跳过当前步骤（测试）
             f.Controls.Add(prev); f.Controls.Add(ok); f.Controls.Add(next);
             f.ShowDialog();
+        }
+
+        // ================= 指引框「知道了」后的即时检测（用户需求） =================
+        // 关闭指引框 ≠ 教程装死：当前步骤若已满足推进条件 → 自动触发下一步；
+        // 未满足 → 明确提示"需要按指引做什么"（不再只有一行容易被忽略的日志）。
+        internal static void GuideDismissed()
+        {
+            if (!Active) return;
+            switch (step)
+            {
+                case Step.N_Qr:
+                    // NapCat 运行中且无新码 → 已登录（快速登录）→ 直接收尾拉起 DDBOT
+                    if (NapRunningProbe() && !File.Exists(Path.Combine(G.CfgGet("NapCatDir") ?? "", "cache", "qrcode.png")))
+                    {
+                        G.Log("教程：检测到 NapCat 已登录——继续下一步");
+                        QrLoginDone();
+                    }
+                    else G.Log("教程：请按指引完成 QQ 扫码登录（二维码会自动弹出；出现连接失败提示属正常）");
+                    break;
+                case Step.Connect:
+                    // 连接配置已写入（本步按钮点过）→ 自动再触发一次连接（幂等）以拉起 DDBOT
+                    G.Log("教程：正在执行【连接到 DDBOT】（写入配置并拉起组件）…");
+                    try
+                    {
+                        ConfigForm cf = ConfigForm.Instance;
+                        Control btn = cf != null && cf.ctrls.ContainsKey("ApplyWsBtn") ? cf.ctrls["ApplyWsBtn"] : null;
+                        if (btn != null) ((Button)btn).PerformClick();
+                    }
+                    catch { }
+                    break;
+                case Step.Owner:
+                    if (BiliCredPresent())
+                    {
+                        ownerBiliOk = true; ownerDialogShown = false; ownerDismissed = false;
+                        G.Log("教程：检测到 B 站凭据——弹出版主绑定指引");
+                        ShowOwnerDialog();
+                    }
+                    else G.Log("教程：请按指引操作——设置→机器人订阅→B站，点【配置】并用手机 B 站 App 扫码；配置写入后会自动重启 DDBOT 生成二维码");
+                    break;
+                default:
+                    break;   // 其余步骤无"即时可判"条件，留给轮询
+            }
         }
 
         // 「检查更新」点击（教程模式：气泡切等待文案，避免用户以为没点到而重复点击）
@@ -879,6 +924,35 @@ namespace DDBOTManager
                     "NapCat 窗口出现【连接失败/拒绝】提示属正常——DDBOT 尚未启动，教程检测到登录成功后会立即启动它。\r\n\r\n" +
                     "教程会自动检测扫码结果——成功后自动进入下一步（连接配置并打开 DDBOT）。");
             }
+        }
+
+        // N_Qr 登录成功统一收尾：关 NapCat 登录码窗口（NotifySuccess 显示✔并自关）→
+        // 进 Connect（气泡先指引第 6 步）→ 1.5s 后教程自动点【连接到 DDBOT】——
+        // 连接写入成功会自动重启 NapCat 并**启动 DDBOT**（用户实测痛点：登录了 DDBOT 不起来）
+        private static void QrLoginDone()
+        {
+            try
+            {
+                MainForm mf = G.UiForm as MainForm;
+                if (mf != null && mf.napQrPop != null && !mf.napQrPop.IsDisposed) mf.napQrPop.NotifySuccess();
+            }
+            catch { }
+            EnterStep(Step.Connect);
+            var t = new Timer { Interval = 1500 };
+            t.Tick += delegate
+            {
+                t.Stop(); t.Dispose();
+                try
+                {
+                    ConfigForm cf = ConfigForm.Instance;
+                    if (cf == null || cf.IsDisposed || !Active || step != Step.Connect) return;
+                    Control btn = cf.ctrls["ApplyWsBtn"];
+                    if (btn != null) ((Button)btn).PerformClick();   // 教程代点：连接写入+重启组件+启动 DDBOT
+                    G.Log("教程：已自动执行【连接到 DDBOT】（写入配置并拉起组件）");
+                }
+                catch { }
+            };
+            t.Start();
         }
 
         // 「重新检测路径」点击（教程模式：判定成功/失败）

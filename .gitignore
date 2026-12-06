@@ -32,3 +32,9 @@ docs/evidence/**/sandbox/
 notify.conf
 application.yaml
 .zcode/tmp-*/
+
+# ===== R62: agent scratch & local delivery packages (may embed user ini) =====
+.workbuddy/
+deliveries/
+assets/
+AGENTS.md.bak-*

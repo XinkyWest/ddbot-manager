@@ -59,6 +59,9 @@ namespace DDBOTManagerTests
                 Run("AUTO-START-001", "StartViaCmd 链路无双 /c 且退出码可达", ViaCmdChain);
                 RunExtended();
                 RunUiPolish();
+                RunLoginControls();
+                RunQrBugfixRegression();
+                RunAvatarTests();
             }
             finally
             {

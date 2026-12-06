@@ -1,12 +1,20 @@
 #!/bin/sh
 set -eu
 for field in Tool Model Task Evidence; do
-  if ! grep -Eq "^${field}: .+" "$1"; then
-    echo "Missing commit trailer: $field. See docs/agent-collaboration.md" >&2
-    exit 1
+  count=$(grep -c "^${field}: " "$1" || true)
+  if [ "$count" != 1 ] || ! grep -Eq "^${field}: [^[:space:]].*" "$1"; then
+    echo "Exactly one nonempty $field trailer required" >&2; exit 1
   fi
 done
-if ! grep -Eq '^Tool: (Codex|Zcode|WorkBuddy|CodeBuddy|Baseline)$' "$1"; then
-  echo 'Tool must be Codex, Zcode, WorkBuddy, CodeBuddy or Baseline' >&2
-  exit 1
+tool=$(sed -n 's/^Tool: //p' "$1" | tr -d '\r')
+model=$(sed -n 's/^Model: //p' "$1" | tr -d '\r')
+case "$tool" in Codex|Zcode|WorkBuddy|CodeBuddy|Baseline) ;; *) echo 'Unknown Tool' >&2; exit 1;; esac
+expected=$(git config --worktree --get agent.tool || true)
+if [ -n "$expected" ] && [ "$expected" != "$tool" ]; then
+  echo "This worktree belongs to $expected, not $tool" >&2; exit 1
+fi
+if [ "$tool" != Baseline ]; then
+  author=$(git var GIT_AUTHOR_IDENT)
+  case "$author" in "$tool ($model) <"*) ;; *)
+    echo "Author must be $tool ($model). Use tools/agent-commit.ps1" >&2; exit 1;; esac
 fi

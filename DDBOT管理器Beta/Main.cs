@@ -82,6 +82,58 @@ namespace DDBOTManager
         private Button relayBtn; private Button topBtn; private Button stopBtn;
         private System.Windows.Forms.Timer statusTimer; private System.Windows.Forms.Timer botTimer;
         private int logShown = 0;
+        private PictureBox titleAvatar;
+        private ContextMenuStrip avatarMenu;
+        private static readonly string[] AvatarChoices = { "04-normal", "04-night", "06-normal", "06-night" };
+
+        private bool ApplyAvatar(string choice, bool save)
+        {
+            if (!AvatarChoices.Contains(choice)) choice = "04-normal";
+            Bitmap next;
+            using (Stream stream = typeof(MainForm).Assembly.GetManifestResourceStream("DDBOTManager.Avatars." + choice + ".png"))
+            {
+                if (stream == null) return false;
+                using (Image original = Image.FromStream(stream)) next = new Bitmap(original, new Size(80, 80));
+            }
+            string previous = G.CfgGet("AvatarStyle");
+            if (save)
+            {
+                G.CfgSet("AvatarStyle", choice);
+                if (!Util.SaveCfg()) { G.CfgSet("AvatarStyle", previous ?? ""); next.Dispose(); return false; }
+            }
+            Image old = titleAvatar.Image;
+            titleAvatar.Image = next; titleAvatar.Tag = choice;
+            if (old != null) old.Dispose();
+            foreach (ToolStripMenuItem item in avatarMenu.Items) item.Checked = (string)item.Tag == choice;
+            return true;
+        }
+
+        private void BuildAvatar()
+        {
+            titleAvatar = new PictureBox { Name = "TitleAvatar", Location = new Point(8, 3), Size = new Size(42, 42),
+                BackColor = NavBack, SizeMode = PictureBoxSizeMode.Zoom, Cursor = Cursors.Hand, AccessibleName = "当前形象，点击更换" };
+            avatarMenu = new ContextMenuStrip();
+            string[] labels = { "04 白发 · 正常", "04 白发 · 睡眠", "06 红发 · 正常", "06 红发 · 睡眠" };
+            for (int i = 0; i < AvatarChoices.Length; i++)
+            {
+                string choice = AvatarChoices[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(labels[i]) { Tag = choice };
+                item.Click += delegate { if (!ApplyAvatar(choice, true)) MessageBox.Show("形象未更换：请检查配置是否可写，或重新获取完整的 Beta 程序。", "更换形象失败"); };
+                avatarMenu.Items.Add(item);
+            }
+            Button change = new Button { Name = "ChangeAvatar", Text = "更换形象 ▾", Location = new Point(400, 8), Size = new Size(110, 30),
+                FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Fg, ContextMenuStrip = avatarMenu, AccessibleName = "更换形象" };
+            change.FlatAppearance.BorderSize = 0;
+            change.Click += delegate { avatarMenu.Show(change, new Point(0, change.Height)); };
+            titleAvatar.Click += delegate { avatarMenu.Show(titleAvatar, new Point(0, titleAvatar.Height)); };
+            titleBar.Controls.Add(titleAvatar); titleBar.Controls.Add(change);
+            ApplyAvatar(G.CfgGet("AvatarStyle"), false);
+            Disposed += delegate
+            {
+                if (titleAvatar.Image != null) { titleAvatar.Image.Dispose(); titleAvatar.Image = null; }
+                avatarMenu.Dispose();
+            };
+        }
         private const int LogCapacity = 2000;   // 文本框保留的最大行数（超过走全量重建）
 
         [DllImport("user32.dll")] private static extern IntPtr FindWindow(string cls, string win);
@@ -193,6 +245,7 @@ namespace DDBOTManager
             titleBar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             titleBar.BackColor = NavBack;   // ALAS Header #202225（与内容 #36393F 分层）
             Controls.Add(titleBar);
+            BuildAvatar();
 
             Label tbLogo = new Label();
             tbLogo.Text = "DDBOT 管理器";
@@ -200,11 +253,11 @@ namespace DDBOTManager
             tbLogo.ForeColor = Fg;
             tbLogo.BackColor = NavBack;
             tbLogo.AutoSize = true;
-            tbLogo.Location = new Point(16, 13);
+            tbLogo.Location = new Point(58, 13);
             titleBar.Controls.Add(tbLogo);
             stateDot = new Label();
             stateDot.Size = new Size(10, 10);
-            stateDot.Location = new Point(196, 20);
+            stateDot.Location = new Point(230, 20);
             stateDot.BackColor = Color.FromArgb(120, 130, 145);
             titleBar.Controls.Add(stateDot);
             stateText = new Label();
@@ -212,8 +265,9 @@ namespace DDBOTManager
             stateText.Font = new Font("Microsoft YaHei UI", 9);
             stateText.ForeColor = FgDim;
             stateText.BackColor = NavBack;
-            stateText.AutoSize = true;
-            stateText.Location = new Point(212, 16);
+            stateText.AutoSize = false;
+            stateText.Size = new Size(148, 22);
+            stateText.Location = new Point(246, 16);
             titleBar.Controls.Add(stateText);
 
             // 窗口控制按钮（自绘 Label：─ □ ✕）
@@ -242,7 +296,7 @@ namespace DDBOTManager
             // 🔴 拖动不得挂到 ─□✕ 控制按钮上：HTCAPTION 会把后续消息变成非客户区，
             // Button 的 Click 全被吞（用户实测点 ✕ 无反应）。只有非按钮的顶栏区域拖动。
             foreach (Control c in titleBar.Controls)
-                if ((c.Tag as string) != "tbtn") c.MouseDown += delegate {
+                if ((c.Tag as string) != "tbtn" && !(c is Button) && !(c is PictureBox)) c.MouseDown += delegate {
                     if (WindowState == FormWindowState.Maximized) return;
                     ReleaseCapture();
                     SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
@@ -1000,16 +1054,37 @@ namespace DDBOTManager
         private Dictionary<string, bool> warned = new Dictionary<string, bool>();
         // 登录二维码弹窗单例（NapCat 登录码 / DDBOT 微博码；QrPopup 内部轮询文件：变化即刷新、
         // 被程序清理即判定扫码成功并自动关闭、X 可手动关）
-        private QrPopup napQrPop = null, ddbQrPop = null;
+        internal QrPopup napQrPop = null, ddbQrPop = null;   // internal：教程 N_Qr 成功时关闭登录码窗口
         private DateTime? LastWeiboQrMtime = null, NapQrPopMtime = null;   // NapQrPopMtime=已弹过窗的码（首次出现/变化/管理器中途启动三场景都弹一次）
         private DateTime? DDBotQrPopMtime = null;   // DDBOT qrcode.png（QQ/B站共用）已弹过窗的码
 
-        // 弹出（或聚焦已存在的）登录二维码窗口；检测在 UI 定时器线程，直接操作控件
-        private void ShowLoginQrPopup(ref QrPopup slot, string title, string file, string tip)
+        // 清理"上轮残留"的过期二维码 png（服务器实锤：qrcode.png 停在 11-17、weibo_debug.png 停在 11-19）。
+        // 🔴 只删明确列出的三个二维码 png，绝不触碰 application.yaml 的 B站/微博凭证、
+        //    NapCat cache 里的 device.json/登录态，也不杀进程——换码由既有 RestartDDBot/重启流程负责。
+        private static void RemoveStaleQrPng(string path, string label)
         {
+            if (string.IsNullOrEmpty(path)) return;
             try
             {
-                if (slot == null || slot.IsDisposed) slot = new QrPopup(title, file, tip, true);
+                string name = Path.GetFileName(path);
+                if (!name.Equals("qrcode.png", StringComparison.OrdinalIgnoreCase) &&
+                    !name.Equals("weibo_debug.png", StringComparison.OrdinalIgnoreCase)) return;
+                if (!File.Exists(path)) return;
+                File.Delete(path);
+                G.Log("已清理上轮残留的过期" + label + "二维码图片（仅 png，未触碰登录凭证/登录态）");
+            }
+            catch { }
+        }
+
+        // 弹出（或聚焦已存在的）登录二维码窗口；检测在 UI 定时器线程，直接操作控件
+        private void ShowLoginQrPopup(ref QrPopup slot, string title, string file, string tip)        {
+            try
+            {
+                if (title.StartsWith("DDBOT -", StringComparison.Ordinal))
+                    slot = SubsPage.CreatePlatformQr(Path.GetFileName(file).Equals("weibo_debug.png", StringComparison.OrdinalIgnoreCase) ? "weibo" : "bilibili", file, SubsPage.RefreshAll);
+                else if (slot == null || slot.IsDisposed) slot = new QrPopup(title, file, tip, true);
+                // 🔴 换码起点统一先清空旧图（QQ/B站/微博一致）：新码未就绪前绝不让用户扫到上一张已失效的码
+                if (slot != null && !slot.IsDisposed) slot.ClearQrImage("旧二维码已失效，正在获取新码…");
                 if (!slot.Visible) slot.Show();
                 else slot.Activate();
             }
@@ -1122,7 +1197,14 @@ namespace DDBOTManager
                     catch { }
                     DateTime mt = File.GetLastWriteTime(qr);
                     bool fresh = napStart != DateTime.MinValue && mt >= napStart.AddSeconds(-2);
-                    if (fresh && (NapQrPopMtime == null || mt > NapQrPopMtime.Value))
+                    if (!fresh && napStart != DateTime.MinValue)
+                    {
+                        // mtime 早于 NapCat 本次启动 = 上轮残留废码（服务器实锤 QQ 码也曾残留多日）。
+                        // 只删这一张 png：不碰 cache 里的 device.json/登录态，不误删本次启动的有效码。
+                        RemoveStaleQrPng(qr, "QQ");
+                        if (napQrPop != null && !napQrPop.IsDisposed) napQrPop.ClearQrImage("旧二维码已失效，等待新码…");
+                    }
+                    else if (fresh && (NapQrPopMtime == null || mt > NapQrPopMtime.Value))
                     {
                         NapQrPopMtime = mt;
                         ShowLoginQrPopup(ref napQrPop, "NapCat 登录扫码",
@@ -1134,13 +1216,31 @@ namespace DDBOTManager
                         else
                         {
                             G.Log("检测到二维码变化（需扫码登录）");
-                            QrScanNotify();
+                            // 上一轮自动重启的 180s 保护期已过 = 重启后仍未连上 QQ（真实持续掉线），
+                            // 这类关键告警不能被普通扫码冷却吞掉（2026-11-20 全程无邮件的根因）。
+                            // 同时记录本轮掉线起点：即使自动重启被关，持续超过冷却时长也必须再告警。
+                            if (G.QrOutageSince == null) G.QrOutageSince = DateTime.Now;
+                            int qrCoolMin = 30;
+                            int.TryParse(G.CfgGet("QrNotifyCoolMin"), out qrCoolMin);
+                            if (qrCoolMin <= 0) qrCoolMin = 30;
+                            bool afterRecovery = (G.NapCatQrRecoverAt != null && DateTime.Now >= G.NapCatQrRecoverAt.Value)
+                                || (DateTime.Now - G.QrOutageSince.Value).TotalMinutes >= qrCoolMin;
+                            QrScanNotify(afterRecovery);
                             // 顺序不能换：先抢占 WS 发 bot_offline，再自动重启（反了会死锁）
                             Net.SendOfflineEventViaWS();
                             NapCatQrRecover();
                         }
                     }
                     G.LastQrMtime = mt;
+                }
+                else if (napRunning && !muted && NapQrPopMtime != null)
+                {
+                    // NapCat 在跑 + 本轮新码已消失 = 扫码登录成功（或上轮残留已被清理），本轮结束：
+                    // 清零冷却与重启计数，下次真掉线必须立刻告警（禁止跨故障实例继承冷却）
+                    G.Log("NapCat 二维码文件已不存在，重置掉线通知冷却");
+                    G.LastQrNotifyAt = null; G.LastNapCatNotify = null; G.QrOutageSince = null;
+                    G.NapCatQrRecoverAt = null; G.NapCatRecoverAt = null; G.NapCatRecoverFail = 0;
+                    NapQrPopMtime = null;
                 }
                 else if (!napRunning) NapQrPopMtime = null;   // NapCat 重启后新码必然 mtime 更新，重置防漏弹
                 // ---- DDBOT 扫码码（源码全景，2026-10-12 实查 DDBOT-WSa-next-dev）：
@@ -1167,7 +1267,14 @@ namespace DDBOTManager
                         if (File.Exists(dqr))
                         {
                             DateTime dmt = File.GetLastWriteTime(dqr);
-                            if (dmt >= dStart.AddSeconds(-2) && (DDBotQrPopMtime == null || dmt > DDBotQrPopMtime.Value))
+                            if (dmt < dStart.AddSeconds(-2))
+                            {
+                                // 上轮残留（服务器实锤：qrcode.png 停留 11-17）：只清这张 png，
+                                // 绝不触碰 application.yaml 里 B站/微博的 SESSDATA/bili_jct 等凭证。
+                                RemoveStaleQrPng(dqr, "B站");
+                                DDBotQrPopMtime = null;
+                            }
+                            else if (DDBotQrPopMtime == null || dmt > DDBotQrPopMtime.Value)
                             {
                                 DDBotQrPopMtime = dmt;
                                 ShowLoginQrPopup(ref ddbQrPop, "DDBOT - B 站扫码登录",
@@ -1180,7 +1287,13 @@ namespace DDBOTManager
                         if (File.Exists(wqr))
                         {
                             DateTime wmt = File.GetLastWriteTime(wqr);
-                            if (wmt >= dStart.AddSeconds(-2) && (LastWeiboQrMtime == null || wmt > LastWeiboQrMtime.Value))
+                            if (wmt < dStart.AddSeconds(-2))
+                            {
+                                // 上轮残留（服务器实锤：weibo_debug.png 停留 11-19），只删这张 png
+                                RemoveStaleQrPng(wqr, "微博");
+                                LastWeiboQrMtime = null;
+                            }
+                            else if (LastWeiboQrMtime == null || wmt > LastWeiboQrMtime.Value)
                             {
                                 LastWeiboQrMtime = wmt;
                                 G.Log("检测到微博登录二维码（DDBOT 生成）");
@@ -1285,6 +1398,57 @@ namespace DDBOTManager
         // 重启防重入标志（1=进行中；按钮点击走 UI 线程，启动+验证在后台跑——
         // 🔴 验证含 3~30s 的 sleep/轮询，放 UI 线程整窗"未响应"（用户实测抓到））
         private static int DDBotRestartBusy = 0, NapCatRestartBusy = 0, DDScrRestartBusy = 0;
+
+        // 登录变更先停止本安装目录的进程，防止旧进程把 Cookie 写回；后台执行不阻塞扫码窗。
+        internal bool RestartDDBotForLogin(Func<bool> prepare, Action<bool> completed, bool startIfStopped = true)
+        {
+            string configuredDir = G.CfgGet("DDBotDir");
+            if (string.IsNullOrEmpty(configuredDir) || !Directory.Exists(configuredDir) || !BotConfig.Exists())
+            { MessageBox.Show("请先设置有效的 DDBOT 目录和 application.yaml。", "操作未执行"); return false; }
+            string expectedDir = Path.GetFullPath(configuredDir);
+            if (Interlocked.CompareExchange(ref DDBotRestartBusy, 1, 0) != 0)
+            { MessageBox.Show("DDBOT 正在重启，请稍后重试。", "操作未执行"); return false; }
+            bool oldHold = G.DDBotHold; G.DDBotHold = true;
+            Task.Run(delegate
+            {
+                bool ok = false, wasRunning = false;
+                try
+                {
+                    string dir = expectedDir;
+                    if (G.InstallInProgress || G.MigrationInProgress || !string.Equals(Path.GetFullPath(G.CfgGet("DDBotDir")), dir, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("组件目录或安装状态已改变，请稍后重新操作");
+                    if (!G.SuppressProcessLaunch)
+                    {
+                        foreach (Process process in Process.GetProcesses())
+                        using (process)
+                        {
+                            if (!process.ProcessName.StartsWith("DDBOT", StringComparison.OrdinalIgnoreCase)) continue;
+                            string exe;
+                            try { exe = process.MainModule.FileName; }
+                            catch { throw new IOException("无法确认 DDBOT 进程所属目录，请关闭对应实例后重试"); }
+                            if (!string.Equals(Path.GetDirectoryName(exe), dir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) continue;
+                            wasRunning = true; process.Kill();
+                            if (!process.WaitForExit(5000)) throw new IOException("DDBOT 尚未退出，请稍后重试");
+                        }
+                    }
+                    if (!string.Equals(Path.GetFullPath(G.CfgGet("DDBotDir")), dir, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("DDBOT 目录已改变，未修改登录配置");
+                    ok = prepare();
+                    if (wasRunning || (ok && startIfStopped))
+                    {
+                        if (!StartDDBot()) ok = false;
+                    }
+                }
+                catch (Exception ex) { G.Log("登录变更未完成: " + ex.Message); }
+                finally
+                {
+                    G.DDBotHold = ok && startIfStopped ? false : oldHold;
+                    Interlocked.Exchange(ref DDBotRestartBusy, 0);
+                    try { if (!IsDisposed) BeginInvoke((MethodInvoker)delegate { completed(ok); }); } catch { }
+                }
+            });
+            return true;
+        }
 
         public void RestartDDBotSafe()
         {
@@ -1552,7 +1716,11 @@ namespace DDBOTManager
             if (G.NapCatQrRecoverAt != null && now < G.NapCatQrRecoverAt.Value) return;
             G.NapCatQrRecoverAt = now.AddSeconds(180);
             G.Log("检测到需扫码，自动重启 NapCat 以弹出登录窗口...");
-            Net.StopOfflineWS();   // 重启前先放开 WS，否则 NapCat 起来后连不上 DDBOT
+            // 🔴 不要在这里立刻断开注入 WS！SendOfflineEventViaWS 的 SendAsync 只是把帧交给本机
+            //    内核缓冲，DDBOT 的 readLoop 是异步读取：立即 Abort()（TCP RST）会连带丢弃这帧，
+            //    日志实锤 21:51:35 / 21:55:50 管理器打印"已发送106字节"但 DDBOT 侧从未出现
+            //    handleMessage/Bot offline（只有 unexpected end of JSON input），offline 模板未执行。
+            //    改到后台线程、启动 NapCat 前再断开：现有 sleep 天然给了 DDBOT 读取处理的时间。
             G.NapCatMuteUntil = now.AddSeconds(180);   // 静默期覆盖整个重启过程
             Task.Run(delegate
             {
@@ -1563,7 +1731,8 @@ namespace DDBOTManager
                         G.Log("  关闭旧启动窗口 PID " + c.Id + "...");
                         try { c.Kill(); } catch { }
                     }
-                    Thread.Sleep(4000);
+                    Thread.Sleep(4000);   // 等待期间注入 WS 保持打开，DDBOT 可完整消费 bot_offline 帧
+                    Net.StopOfflineWS();   // 启动 NapCat 前才让位，避免新 NapCat 连不上 DDBOT
                     // 扫码恢复不带 QQ 号（quickLogin.bat 固化了自动登录 QQ 号，会跳过扫码）——直调官方 launcher 弹二维码
                     string bat = Util.ResolveNapCatBat(dir, false);
                     if (bat == null) { G.Log("  自动重启失败：目录下找不到启动脚本"); return; }
@@ -1589,19 +1758,27 @@ namespace DDBOTManager
                 "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：NapCat 进程已消失（QQ 端掉线或 NapCat 崩溃）\n建议：请检查 NapCat 是否需要重新登录；可在管理器中点『重启 NapCat』");
         }
 
-        private void QrScanNotify()
+        /// <summary>扫码/持续掉线告警。afterRecoveryAttempt=true 表示自动重启一轮后仍未连上 QQ。</summary>
+        private void QrScanNotify(bool afterRecoveryAttempt)
         {
             DateTime now = DateTime.Now;
             int cool = 30; int.TryParse(G.CfgGet("QrNotifyCoolMin"), out cool); if (cool <= 0) cool = 30;
-            if (G.LastQrNotifyAt != null && (now - G.LastQrNotifyAt.Value).TotalMinutes < cool)
+            // 普通冷却只约束"同一轮重启内的二维码抖动"；自动重启后仍未恢复属于新的关键掉线事件，
+            // 必须发出——其发送频率已被 NapCatQrRecover 的 180s 重启冷却天然限流，不会刷屏。
+            if (!afterRecoveryAttempt && G.LastQrNotifyAt != null && (now - G.LastQrNotifyAt.Value).TotalMinutes < cool)
             {
                 G.Log("扫码通知冷却中(" + cool + "分钟)，跳过");
                 return;
             }
             G.LastQrNotifyAt = now;
+            if (afterRecoveryAttempt) G.Log("持续掉线（超过冷却时长/自动重启后仍未连上），发送再次告警（不受扫码冷却限制）");
             string ts = now.ToString("yyyy-MM-dd HH:mm:ss");
-            Net.SendNotifyAsync("【掉线·需扫码】DDBOT 掉线通知",
-                "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：NapCat 弹出了新的登录二维码（QQ 需要重新扫码）\n建议：请用手机 QQ 扫描完成登录；成功后可在管理器里点『重启 NapCat』以外的按钮无需操作");
+            string title = afterRecoveryAttempt ? "【掉线·仍未恢复】DDBOT 掉线通知" : "【掉线·需扫码】DDBOT 掉线通知";
+            string phenomenon = afterRecoveryAttempt
+                ? "NapCat 已自动重启，但 QQ 仍未连上（二维码再次出现）——属于持续掉线"
+                : "NapCat 弹出了新的登录二维码（QQ 需要重新扫码）";
+            Net.SendNotifyAsync(title,
+                "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：" + phenomenon + "\n建议：请用手机 QQ 扫描完成登录；若反复出现请检查云服务器网络与 QQ 账号状态");
         }
 
         // ================= 测试邮件 / SMTP 诊断（后台线程） =================

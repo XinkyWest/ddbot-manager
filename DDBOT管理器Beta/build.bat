@@ -13,6 +13,10 @@ if not exist "%CSC%" (
 "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /warn:0 ^
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Web.Extensions.dll /r:Microsoft.CSharp.dll ^
   /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
+  /resource:avatars\04-normal.png,DDBOTManager.Avatars.04-normal.png ^
+  /resource:avatars\04-night.png,DDBOTManager.Avatars.04-night.png ^
+  /resource:avatars\06-normal.png,DDBOTManager.Avatars.06-normal.png ^
+  /resource:avatars\06-night.png,DDBOTManager.Avatars.06-night.png ^
   /out:DDBOTManagerBeta.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs
 if errorlevel 1 (
     echo BUILD FAILED

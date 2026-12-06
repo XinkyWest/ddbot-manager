@@ -293,3 +293,37 @@
 **实现**：`Util.Distribution.DefaultGithubClientId` 常量（Util.cs:23）+ `Util.GetGithubClientId()`（ini 显式值优先、空回落内嵌默认），三处调用点统一。**用户粘贴自己的 Client ID 到 Util.cs:23 后 build，分发 exe 即开箱登录**（agent 不读用户 ini，id 由用户自填——隐私红线保持）。
 
 **验证**：回归 **70/70**（AUTO-AUT-004：ini 优先/空回落）。遗留决策：Device Flow 的 scope=repo 权限较大，分发前可考虑降为 public_repo（待用户定版）。
+## 2026-10-17 III：Beta UI 与状态文案优化
+
+- 仅Beta：统一深色配色，主页卡片/日志/八个操作按钮随窗口伸缩；导航和窗口按钮可Tab聚焦，窗口按钮增加可访问名称；退出教程置于退出管理器上方。
+- 修复主目录输入框/浏览、清缓存/备份按钮重叠；订阅页说明不再截断，平台状态区分待配置/已配置/可订阅，三字状态完整可见。
+- 顶栏只说明组件进程状态；停止下载、提交重启不再提前声称完成。B站空引号/null不算凭据，删码和旧日志不算本次登录成功；认主关窗后可点主页新手教程恢复。
+- 新增UiPolishRegressionTests.cs，含不启服务的真实MainForm UI夹具。最终回归80/80，安装/回滚探针FAIL=0，下载守卫5/5。证据 docs/evidence/20261017-beta-ui-polish/，报告 docs/beta-ui-polish-20261017.md。
+- 新构建及manifest已更新，被测九个产品源码哈希全部匹配。运行中旧实例保留未强杀。真实扫码/回复/推送、高DPI/多屏未验证；快速同版安装终态、二维码可靠成功关闭信号仍待后续完善。
+- 自动审批拒绝本轮测试产物清理（仅返回blocked by policy），沙箱内的合成exe仍留存，勿将其当作真实DDBOT运行；没有清理用户组件目录。
+
+## 2026-10-19：Beta 登录管理与配置灯
+设置的 B站/微博配置页新增清除登录；扫码弹窗仅增加重新获取二维码。配置灯停用改为注释保留并可恢复，红灯不代表实际推送已停。登录变更后台按安装目录停止 DDBOT 后清凭据，避免 Cookie 回写。仅 Beta 部署，回归 91/91、安装回滚探针18/18；真实手机扫码/推送未在线验收。详细证据见 docs/beta-login-controls-20261019.md 与本轮 build-manifest-beta.txt。
+
+## 2026-10-19：Beta 标题栏头像
+内嵌04/06正常与睡眠四张头像，左上角头像或更换形象按钮可切换，AvatarStyle写入现有ini并恢复。默认04正常，非法值回落默认；配置写失败保留原选择。仅Beta，回归92/92、安装回滚18/18，证据及视觉局限见docs/beta-avatars-20261019.md。
+
+
+## 2026-10-26 19:05：用户要求替换常用Beta为R34候选
+
+按新指令“帮我替换”，精确19ef4cd重新独立编译检查后更新安装exe（399b8a1d），旧R30保留prev-20261026-190507.exe。新回归200/200、安装回滚18、完整受控主窗目标39、方法/合成FS边界8均通过；105保护数据哈希不变、shortcut正确。原始扫码教程全链与迁移复杂边界仍未验收，acceptance_passed=false；无生产启动、真实迁移、GitHub推送、恢复自动跟进或新增关机。详见docs/beta-install-20261026-r34.md。
+
+
+## 2026-10-27 R41
+
+新214/214、安装18、完整主窗命令/复制16通过，教程22对应源码未改；105保护数据不变。已部署8a86f0ef，详beta-install-20261027-r41.md。旧夹具清理事故及真人/DPI/云未测限制保留，overall acceptance=false。
+
+## 2026-12-07 R62：重新登录QQ（凭据落点订正）+ 回归守卫预算修正
+
+新增设置-订阅页「重新登录QQ」按钮（NapReloginBtn）：备份→清本机 QQ 免扫码凭据→重启 NapCat（不带 QQ 号）→等新码→强制弹窗；双确认框默认焦点在取消，日志前缀 [手动重新登录QQ] / [自动巡检] 分离。**凭据落点结论被实测推翻并订正**：真实活跃凭据在 `%APPDATA%\Tencent\QQNTOpenSDK\<acct>\sdk_db\`（活跃账号 <acct>，login.db/-shm/-wal），不在「我的文档\Tencent Files\nt_qq\global\nt_db」（那里只有 login.db/sign.db 两个 stub）；QqLoginState 两处都覆盖，备份按 item 名落盘、清除后逐个复核。
+
+回归：**239/239 PASS、0 FAIL，GATE PASS 无回退**（docs/evidence/R62-relogin-20261207-0250）；安装落盘探针 **18/18、FAIL=0**（docs/evidence/R62-relogin-20261207-0246-landing）。反射验证 5/5（Present=5 / ActiveAcct / Backup 逐条 size+sha16 / Clear ok=5 / 删后 Present=0）。确认框在 CreateDesktop 独立桌面实测（零干扰）。
+
+本轮顺带修掉三处**验证基础设施**问题：① `tests/run-tests.ps1` 的整轮守卫 120s→300s（239 例耗时合计 ≈98~101s，旧值只剩 ~20s 余量，机器稍忙就整轮被掐并误报「疑似模态框阻塞」，AUTO-R9S-013/014 处多次假超时）；② R61 引入 NapCat 日志证据门后 AUTO-QRN-006 夹具无日志恒失败 → 新增 `NapCatQrLog.ShowOverride`（生产恒 null）隔离日志门，用例断言回到「掉线时长决定是否再次告警」；③ 重新登录按钮 500..618 顶出页边（页内可用宽 ≈606）→ 徽标 70→60 宽、按钮 488..600。
+
+已部署 `deliveries\Beta-Candidate-20261101-5626f8be\DDBOTManagerBeta.exe`（6219776 B，sha256 b3d4418e…），用户无运行实例故直接覆盖、无需换名。**未验收**：真实扫码链路（需用户扫码）、UI 真实渲染探针（当时前台为 Z__SWITCH 窗口，按红线不新开窗）；R62 与 NapCat 码门改动仍未推仓库。
