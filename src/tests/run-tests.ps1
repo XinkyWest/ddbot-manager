@@ -91,7 +91,7 @@ for ($i = 0; $i -lt 6 -and $probe -ne $null; $i++) {
     $probe = $parent
 }
 $gateExit = 0
-if (Test-Path -LiteralPath $baselinePath) {
+if ($null -ne $baselinePath -and (Test-Path -LiteralPath $baselinePath)) {
     if (-not (Test-Path -LiteralPath $resultPath)) {
         Write-Output ('GATE FAIL: 未生成 results.json（testExit=' + $testExit + '）')
         $gateExit = 3
