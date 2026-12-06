@@ -46,9 +46,46 @@ namespace DDBOTManager
             dot.Location = new Point(405, y + 4); dot.Size = new Size(14, 14);
             tp.Controls.Add(dot);
             Label dotLbl = new Label();
-            dotLbl.Location = new Point(423, y); dotLbl.Size = new Size(70, 22);
+            dotLbl.Location = new Point(423, y); dotLbl.Size = new Size(60, 22);
             dotLbl.Font = new Font("Microsoft Sans Serif", 9);
             tp.Controls.Add(dotLbl);
+
+            // R62：手动「重新登录QQ」——挂在「已配置/未配置」徽标右侧。
+            // 语义＝备份并清除本机 QQ 免扫码凭据 → 重启 NapCat（不带 QQ 号）→ 等新码 → 强制弹窗。
+            // 与自动巡检分离：手动路径绕过新鲜度门，自动巡检仍走四行判据表（日志前缀可分辨）。
+            // 🔴 几何：页内可用宽 ≈606（tip0/gb 都是 10+596）；徽标收到 60 宽后按钮 488..600，
+            //    右缘留 6px 余量——曾写 500..618 会顶出页边被裁（R62 自检抓到）。
+            Button relogin = new Button();
+            relogin.Location = new Point(488, y - 2); relogin.Size = new Size(112, 26);
+            relogin.Text = "重新登录QQ"; relogin.Font = new Font("Microsoft Sans Serif", 8.5f);
+            tp.Controls.Add(relogin);
+            host.ctrls["NapReloginBtn"] = relogin;
+            relogin.Click += delegate
+            {
+                MainForm mf = G.UiForm as MainForm;
+                if (mf == null) { MessageBox.Show("管理器尚未就绪，请稍后重试。", "操作未执行"); return; }
+                string nd = G.CfgGet("NapCatDir");
+                if (string.IsNullOrEmpty(nd) || !Directory.Exists(nd))
+                {
+                    MessageBox.Show("NapCat 路径未配置或目录不存在。\r\n请先到『设置 - 组件路径』指定 NapCat 目录，再点本按钮。",
+                        "无法重新登录");
+                    return;
+                }
+                int qqN = 0;
+                try { qqN = Process.GetProcessesByName("QQ").Length; } catch { }
+                string msg = "将做三件事：\r\n" +
+                    "  1) 备份并清除本机 QQ 免扫码登录凭据（现存 " + QqLoginState.Present() + " 个文件）\r\n" +
+                    "  2) 重启 NapCat 并生成新的登录二维码\r\n" +
+                    "  3) 弹出二维码窗口引导你扫码\r\n\r\n" +
+                    "⚠ 将结束本机全部 QQ 进程（含你正在用的 QQ；当前 " + (qqN > 0 ? qqN + " 个在运行" : "未运行") + "）。\r\n" +
+                    "⚠ 将清除本机免扫码登录凭据，需要重新扫码。\r\n\r\n" +
+                    "备份会存到 NapCat 目录下的 login-backup-<时间戳>\\，可回退。确定继续？";
+                // 默认焦点在「取消」，防回车误触
+                DialogResult r = MessageBox.Show(msg, "重新登录机器人QQ",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (r != DialogResult.OK) { G.Log("[手动重新登录QQ] 用户取消"); return; }
+                if (mf.RestartQqLogin("manual")) G.Log("[手动重新登录QQ] 已受理，进度见主界面日志");
+            };
 
             // ② DDBOT WS 地址（DDBOT 服务端监听地址，独立可改）
             y += 27;

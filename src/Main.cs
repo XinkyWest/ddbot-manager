@@ -1842,7 +1842,13 @@ namespace DDBOTManager
                         }
                         // 必须"弹成功后再记 mtime"：被教程弹窗抑制时这里不会弹，
                         // 提前记会让抑制解除后再也不弹，只能等 NapCat 下次重出码（约 120s）
-                        if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible) NapQrPopMtime = mt;
+                        if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible)
+                        {
+                            NapQrPopMtime = mt;
+                            // R61：把「这张码已展示过」落到 ini（NapCat 日志文件名+出码时刻做签名），
+                            // 管理器关掉再开也不会把同一张码重弹一次。
+                            NapCatQrLog.MarkShown();
+                        }
                     }
                     // 🔴 P1 修复：只有"真实登录成功"才关窗取号。
                     //    扫码接受（qrLoginAccepted / SCANNED）只代表手机已确认，core 还没就绪，
@@ -2024,6 +2030,13 @@ namespace DDBOTManager
                     bool fresh;
                     if (napStart != DateTime.MinValue) fresh = mt >= napStart.AddSeconds(-2);
                     else fresh = (DateTime.Now - mt).TotalSeconds <= 180;
+                    // R61：日志证据门（NapCat 侧）——「有没有出码 / 这个码是否已被消费 / 是不是同一张码」
+                    // 只认 NapCat 日志，本地 qrcode.png 的 mtime 退为交叉校验（NapCatQrLog.ShouldShow）。
+                    // fresh 仍按 mtime 算，只用于下面「确实很旧才清 png」；真正弹不弹看 showQr。
+                    string napWhy;
+                    bool napLogOk = NapCatQrLog.ShouldShow(qr, out napWhy);
+                    if (!napLogOk && NapCatQrLog.ShouldLogSkip(napWhy)) G.Log("[QQ码] 不展示：" + napWhy);
+                    bool showQr = fresh && napLogOk;
                     if (!fresh && (DateTime.Now - mt).TotalSeconds > 180)
                     {
                         // 只有"确实很旧"（超过 3 分钟）才当上轮残留废码清掉；只删这一张 png，
@@ -2031,8 +2044,8 @@ namespace DDBOTManager
                         RemoveStaleQrPng(qr, "QQ");
                         if (napQrPop != null && !napQrPop.IsDisposed) napQrPop.ClearQrImage("旧二维码已失效，等待新码…");
                     }
-                    TickQrPopupCore(qr, mt, fresh);
-                    if (CanPromptScan() && G.LastQrMtime != null && mt > G.LastQrMtime.Value)
+                    TickQrPopupCore(qr, mt, showQr);
+                    if (showQr && CanPromptScan() && G.LastQrMtime != null && mt > G.LastQrMtime.Value)
                     {
                         if (muted) G.Log("检测到二维码变化（人工重启中，静默）");
                         else
@@ -2602,6 +2615,203 @@ namespace DDBOTManager
         // 🔴 用户 2026-12-05 实测：旧实现只打一行 taskkill，没有计数/复核，
         //    且已编译 exe 里根本没有这段代码（二进制 taskkill 命中 0）——点重启时 QQ 还在，
         //    NapCat 复用旧登录态、不产生新二维码。此处改为「先数 → 杀 → 复核 → 兜底 → 如实上报」。
+        // ================= R62：重新登录QQ（清凭据 → 重启 NapCat → 等新码 → 强制弹窗） =================
+        // 与自动巡检的分界（派工口径）：
+        //   手动路径＝用户明确要换码 ⇒ 绕过二维码新鲜度门与「已展示过」幂等门，拿到新码必弹；
+        //   自动巡检仍走四行判据表（DdbotLog.WeiboQrShouldShow / NapCatQrLog.ShouldShow），
+        //   不会因为加了本按钮就放开自动弹窗。两条路径日志前缀分别是 [手动重新登录QQ] / [自动巡检]。
+        private static int QqReloginBusy = 0;
+
+        /// <summary>
+        /// 返回 true＝已开始（后台线程执行）；false＝拒绝（重复点击 / 环境不满足，原因已写日志）。
+        /// </summary>
+        internal bool RestartQqLogin(string trigger)
+        {
+            string tag = trigger == "manual" ? "[手动重新登录QQ]" : "[自动巡检]";
+            if (Interlocked.CompareExchange(ref QqReloginBusy, 1, 0) != 0)
+            {
+                G.Log(tag + " 已在进行中，忽略本次请求（防连点）");
+                return false;
+            }
+            string dir = G.CfgGet("NapCatDir");
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                G.Log(tag + " 未执行：NapCat 路径未配置或不存在（" + (string.IsNullOrEmpty(dir) ? "空" : dir) + "）");
+                Interlocked.Exchange(ref QqReloginBusy, 0);
+                return false;
+            }
+            G.Log(tag + " 开始：备份并清除本机 QQ 免扫码凭据 → 重启 NapCat → 等待新二维码");
+            Task.Run(delegate
+            {
+                bool ok = false;
+                try { ok = RunQqRelogin(dir, tag); }
+                catch (Exception ex) { G.Log(tag + " 异常中止：" + ex.Message); }
+                finally
+                {
+                    Interlocked.Exchange(ref QqReloginBusy, 0);
+                    G.Log(tag + " 结束：" + (ok ? "成功" : "未完成，原因见上面各步"));
+                }
+            });
+            return true;
+        }
+
+        private static void LogLines(List<string> lines)
+        {
+            if (lines == null) return;
+            for (int i = 0; i < lines.Count; i++) G.Log(lines[i]);
+            lines.Clear();
+        }
+
+        /// <summary>五步顺序执行；每步失败都带步号，能直接定位到哪一步。</summary>
+        private bool RunQqRelogin(string dir, string tag)
+        {
+            var lines = new List<string>();
+            // 🔴 R62 实测抓到的真 bug：NapCat 的码写在 <NapCatDir>\cache\qrcode.png，
+            //    不是 NapCat 根目录（Onboarding.cs:744/952 一直用 cache\ 子目录）。
+            //    这里若写成 Path.Combine(dir,"qrcode.png")，第 5 步轮询永远看不到码 → 必超时。
+            string png = Path.Combine(Path.Combine(dir, "cache"), "qrcode.png");
+            string pngLegacy = Path.Combine(dir, "qrcode.png");   // 兼容早期把码写根目录的版本
+
+            // ---- 第 1 步：备份（失败即中止，绝不删） ----
+            G.Log(tag + " [1/5] 备份登录态…");
+            // 🔴 真实落点订正（2026-12-07 实测）：活跃凭据在 %APPDATA%\Tencent\QQNTOpenSDK\<acct>\sdk_db\，
+            //    我的文档 nt_db 只剩旧版 stub；两处一起清才算清干净（详见 Util.QqLoginState）。
+            G.Log(tag + "   目标：活跃账号 " + (QqLoginState.ActiveAcct() ?? "(未找到)") +
+                  "，待清 " + QqLoginState.Present() + " 个文件（含我的文档 nt_db 旧位）");
+            string backupDir, err;
+            if (!QqLoginState.Backup(dir, lines, out backupDir, out err))
+            {
+                LogLines(lines);
+                G.Log(tag + " [1/5] 失败，已中止（未删除任何文件）：" + err);
+                return false;
+            }
+            LogLines(lines);
+            G.Log(tag + " [1/5] 备份完成 → " + backupDir);
+
+            // ---- 第 2 步：停进程（QQ 必须停，否则复用旧登录态不出新码） ----
+            G.Log(tag + " [2/5] 结束进程…");
+            int qqBefore = CountQQProcesses();
+            int napBefore;
+            try { napBefore = Process.GetProcessesByName("NapCatWinBootMain").Length; } catch { napBefore = -1; }
+            G.Log(tag + "   进程数(改前)：QQ=" + qqBefore + " NapCat=" + napBefore);
+
+            if (qqBefore > 0)
+            {
+                int code = RunTaskkillQQ();
+                int qqAfter = CountQQProcesses();
+                if (qqAfter > 0) { KillQQByApi(); qqAfter = CountQQProcesses(); }
+                G.Log(tag + "   结束 QQ：taskkill exit=" + code + "，剩余 " + (qqAfter < 0 ? "未知" : qqAfter.ToString()) + " 个");
+                if (qqAfter != 0)
+                {
+                    G.Log(tag + " [2/5] 失败：QQ 进程未能全部结束（残留 " + qqAfter + " 个），中止以免复用旧登录态");
+                    return false;
+                }
+            }
+            else G.Log(tag + "   QQ 未在运行，无需结束");
+
+            Util.StopReport rep = Util.StopOwnedNapCat(dir);
+            if (rep.Skipped > 0) G.Log(tag + "   跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
+            bool napGone = false;
+            for (int i = 0; i < 16; i++)
+            {
+                Thread.Sleep(500);
+                try { if (Process.GetProcessesByName("NapCatWinBootMain").Length == 0) { napGone = true; break; } } catch { }
+            }
+            int napAfter;
+            try { napAfter = Process.GetProcessesByName("NapCatWinBootMain").Length; } catch { napAfter = -1; }
+            G.Log(tag + "   进程数(停后)：NapCat=" + napAfter + (napGone ? "（已退出）" : "（8 秒内未退出，继续）"));
+
+            // ---- 第 3 步：清凭据 + 旧码图 ----
+            G.Log(tag + " [3/5] 清除登录态…");
+            int cleared = QqLoginState.Clear(lines, out err);
+            LogLines(lines);
+            if (err != null)
+            {
+                G.Log(tag + " [3/5] 失败：" + err);
+                return false;
+            }
+            G.Log(tag + " [3/5] 已删除凭据文件 " + cleared + " 个，并复核确已不存在");
+            try
+            {
+                if (File.Exists(png)) { File.Delete(png); G.Log(tag + "   已删除旧码图 " + png); }
+                if (File.Exists(pngLegacy)) { File.Delete(pngLegacy); G.Log(tag + "   已删除旧码图 " + pngLegacy); }
+            }
+            catch (Exception ex) { G.Log(tag + "   删旧码图失败（继续）：" + ex.Message); }
+
+            // ---- 第 4 步：起 NapCat（不带 QQ 号 = 走扫码，不走 quickLogin 自动登录） ----
+            // 🔴 quickLogin.bat 把 QQ 号当位置参数固化（needs a prior local login）；
+            //    凭据刚被清掉，走它必失败，所以这里必须 allowQuickLogin=false。
+            string bat = Util.ResolveNapCatBat(dir, false);
+            if (bat == null)
+            {
+                G.Log(tag + " [4/5] 失败：目录下找不到启动脚本（napcat.bat / launcher*.bat）");
+                return false;
+            }
+            DateTime started = DateTime.Now;
+            Net.StopOfflineWS();   // 启动前让位，避免新 NapCat 连不上 DDBOT
+            G.Log(tag + " [4/5] 启动 " + Path.GetFileName(bat) + "（不带 QQ 号=走扫码登录）");
+            Util.StartBat(bat, "", dir, Util.GetNapCatWindowTitle());
+
+            // ---- 第 5 步：轮询新码（1s 间隔 / 90s 超时） ----
+            G.Log(tag + " [5/5] 等待新二维码（每 1 秒检查，最多 90 秒）…");
+            DateTime? qrAt = null;
+            for (int i = 0; i < 90; i++)
+            {
+                Thread.Sleep(1000);
+                try
+                {
+                    string probe = File.Exists(png) ? png : (File.Exists(pngLegacy) ? pngLegacy : png);
+                    if (File.Exists(probe))
+                    {
+                        DateTime mt = File.GetLastWriteTime(probe);
+                        if (mt >= started.AddSeconds(-2)) { qrAt = mt; png = probe; break; }
+                    }
+                }
+                catch { }
+                // 交叉校验：NapCat 日志出现本次启动之后的「二维码已保存到」
+                try
+                {
+                    string lg; DateTime lat; bool consumed; string why;
+                    if (NapCatQrLog.TryRead(out lg, out lat, out consumed, out why) && !consumed && lat >= started.AddSeconds(-2))
+                    { qrAt = lat; break; }
+                }
+                catch { }
+            }
+            if (qrAt == null)
+            {
+                G.Log(tag + " [5/5] 超时：90 秒内未生成新二维码（NapCat 已启动但没出码，请看 NapCat 目录 logs\\ 最新日志）");
+                return false;
+            }
+            double sec = (DateTime.Now - started).TotalSeconds;
+            G.Log(tag + " [5/5] 新码已生成：出码时刻 " + qrAt.Value.ToString("yyyy-MM-dd HH:mm:ss")
+                + "，码文件 " + png + "，距点击 " + sec.ToString("F0") + " 秒");
+
+            // ---- 弹窗（手动路径：绕过新鲜度/幂等门） ----
+            string pngPath = png;
+            DateTime mtForPop = qrAt.Value;
+            try { BeginInvoke(new Action(delegate { ShowNapQrForced(pngPath, mtForPop); })); }
+            catch (Exception ex) { G.Log(tag + " 弹窗失败：" + ex.Message); return false; }
+
+            if (sec >= 60) { G.Log(tag + " 注意：出码耗时 " + sec.ToString("F0") + " 秒，超过 60 秒硬指标"); return false; }
+            return true;
+        }
+
+        /// <summary>手动路径专用：跳过新鲜度门与「已展示过」幂等门，直接弹码窗。</summary>
+        private void ShowNapQrForced(string png, DateTime mt)
+        {
+            if (IsDisposed) return;
+            ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ（手动重新登录）", png,
+                "已清除本机免扫码登录凭据并重启 NapCat。\n用手机 QQ 扫描下方二维码登录机器人 QQ，登录成功后本窗口自动关闭。");
+            if (napQrPop == null || napQrPop.IsDisposed) return;
+            napQrPop.ConfigureRefresh(delegate { return RefreshNapCatQrAsync(); });
+            napQrPop.FormClosed += delegate { qrRefreshGen++; };
+            if (napQrPop.Visible)
+            {
+                NapQrPopMtime = mt;
+                NapCatQrLog.MarkShown();
+            }
+        }
+
         private static int StopQQForNapCatRestart()
         {
             if (G.CfgGet("KillQQOnNapCatRestart") == "0")

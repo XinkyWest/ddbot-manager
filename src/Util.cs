@@ -829,7 +829,7 @@ namespace DDBOTManager
     /// <summary>
     /// DDBOT 日志监听器（**只读**，不修改 DDBOT/NapCat 任何文件）。
     /// 依据（2026-10-18 从真实部署日志取证）：
-    ///   msg="Bot online: 1073536257"                     ← 机器人上线（带 QQ 号）
+    ///   msg="Bot online: <QQ号>"                     ← 机器人上线（带 QQ 号）
     ///   msg="Bot reconnected, publishing bot_online event" ← 掉线重连
     ///   msg="bot 已上线，等待群列表加载完成..."              ← 上线后续
     ///   msg="B站扫码登陆成功，请重启DDBOT-WSa"              ← DDBOT 自身扫码成功
@@ -1184,6 +1184,202 @@ namespace DDBOTManager
     /// 凭据读 &lt;NapCatDir&gt;\config\webui.json（只读），1 小时有效，缓存复用。
     /// 全部在后台线程探测，UI 只读缓存，绝不阻塞界面。
     /// </summary>
+    /// R61：NapCat 侧「QQ 登录二维码」的日志证据层。
+    /// 数据源＝<NapCatDir>\logs\<YYYY-MM-DD_HH-mm-ss.SSS>.log —— NapCat 自己写的纯文本日志，
+    /// 行格式 `${MM-DD HH:mm:ss} [${level}] ${message}`（napcat.mjs 的 winston printf），
+    /// 文件名带毫秒级启动时刻（napcat.mjs 的 kK()）。
+    /// 三个锚点（都在 napcat.mjs 里实读确认）：
+    ///   "二维码已保存到"                       → 出新码；该行在 qrcode.png 写盘回调之后打，先写盘再打日志
+    ///   "[Core] [Login] 二维码已被扫描"         → 码已被扫走
+    ///   "[Core] [Login] Login Error,ErrType:"  → 取码/登录失败（含"二维码已过期，请刷新"）
+    /// 管理器本地 cache\qrcode.png 的 mtime 只作交叉校验，不作唯一依据。
+    public static class NapCatQrLog
+    {
+        public const string SaveMark = "二维码已保存到";
+        public const string ScannedMark = "二维码已被扫描";
+        public const string ErrorMark = "Login Error,ErrType";
+
+        private static string lastSkipWhy = null;   // 同一条跳过原因只记一次日志（判据每拍都跑，不刷屏）
+
+        /// <summary>回归专用：非 null 时替代「日志证据判据」（返回 null=放行，否则=跳过原因）。
+        /// 生产恒为 null。用途：回归夹具只造 png 不造 NapCat 日志，需要隔离日志门才能断言通知链路本身。</summary>
+        public static Func<string, string> ShowOverride = null;
+
+        /// 最新一份日志。按**文件名**里的时间戳排序，不看 mtime——拷贝/恢复过的文件 mtime 会骗人。
+        public static string NewestLog()
+        {
+            try
+            {
+                string dir = G.CfgGet("NapCatDir");
+                if (string.IsNullOrEmpty(dir)) return null;
+                string logs = Path.Combine(dir, "logs");
+                if (!Directory.Exists(logs)) return null;
+                string[] files = Directory.GetFiles(logs, "*.log");
+                if (files.Length == 0) return null;
+                string best = null;
+                foreach (string f in files)
+                {
+                    if (best == null || string.CompareOrdinal(Path.GetFileName(f), Path.GetFileName(best)) > 0) best = f;
+                }
+                return best;
+            }
+            catch { return null; }
+        }
+
+        /// 读最新日志尾部 512KB，取「最后一次出码」的时刻，以及该次出码之后是否出现已扫描/登录错误。
+        public static bool TryRead(out string logName, out DateTime at, out bool consumed, out string why)
+        {
+            logName = null; at = DateTime.MinValue; consumed = false; why = null;
+            string p = NewestLog();
+            if (p == null) { why = "未找到 NapCat 日志（<NapCatDir>\\logs\\*.log 为空或目录不存在）"; return false; }
+            logName = Path.GetFileName(p);
+
+            int year = DateTime.Now.Year;   // 行内时间戳只有 MM-DD HH:mm:ss，年份从文件名补
+            try
+            {
+                int y;
+                if (int.TryParse(logName.Substring(0, 4), out y) && y > 2000 && y < 3000) year = y;
+            }
+            catch { }
+
+            string tail;
+            try
+            {
+                using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long len = fs.Length;
+                    int back = (int)Math.Min(len, 512 * 1024);
+                    fs.Seek(len - back, SeekOrigin.Begin);
+                    byte[] buf = new byte[back];
+                    int n = fs.Read(buf, 0, back);
+                    tail = Encoding.UTF8.GetString(buf, 0, n);
+                }
+            }
+            catch (Exception ex) { why = "NapCat 日志不可读：" + ex.Message; return false; }
+
+            int saves = 0;
+            bool consumedAfter = false;
+            DateTime lastAt = DateTime.MinValue;
+            string[] lines = tail.Split('\n');
+            foreach (string raw in lines)
+            {
+                if (raw.IndexOf(SaveMark, StringComparison.Ordinal) >= 0)
+                {
+                    saves++;
+                    DateTime t;
+                    if (TryLineTime(raw, year, out t)) lastAt = t;
+                    consumedAfter = false;   // 新码出现，之前的一切消费记录作废
+                }
+                else if (raw.IndexOf(ScannedMark, StringComparison.Ordinal) >= 0 ||
+                         raw.IndexOf(ErrorMark, StringComparison.Ordinal) >= 0)
+                {
+                    if (saves > 0) consumedAfter = true;
+                }
+            }
+            if (saves == 0) { why = "NapCat 日志里没有「" + SaveMark + "」记录（本次未出码）"; return false; }
+
+            at = lastAt;
+            consumed = consumedAfter;
+            return true;
+        }
+
+        /// 行首 "12-07 01:11:28" → 绝对时间（年份由调用方从文件名给）
+        private static bool TryLineTime(string line, int year, out DateTime at)
+        {
+            at = DateTime.MinValue;
+            var m = System.Text.RegularExpressions.Regex.Match(line, @"^(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})");
+            if (!m.Success) return false;
+            try
+            {
+                at = new DateTime(year, int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value),
+                                  int.Parse(m.Groups[3].Value), int.Parse(m.Groups[4].Value), int.Parse(m.Groups[5].Value));
+                if (at > DateTime.Now.AddDays(1)) at = at.AddYears(-1);   // 跨年：日志 12-31、现在 01-01
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// 判据（默认拒绝）：日志说没出码 / 出了但已被消费 / 超窗 / 同一张码已展示过 → 都不弹。
+        /// png 的 mtime 只用来交叉校验「这张 png 是不是那条日志对应的码」。
+        public static bool ShouldShow(string pngPath, out string why)
+        {
+            why = null;
+            if (ShowOverride != null) { why = ShowOverride(pngPath); return why == null; }
+            string logName; DateTime at; bool consumed; string r;
+            if (!TryRead(out logName, out at, out consumed, out r)) { why = r; return false; }
+
+            int freshMin = 5;
+            int v;
+            if (int.TryParse(G.CfgGet("NapQrFreshMin"), out v) && v > 0 && v <= 1440) freshMin = v;
+
+            if (consumed)
+            {
+                why = "NapCat 日志显示该码已被扫描或已报错（" + ScannedMark + " / " + ErrorMark + "）";
+                return false;
+            }
+
+            double ageMin;
+            if (at == DateTime.MinValue)
+            {
+                // 行里取不到时间戳（日志格式变了）→ 退到日志文件写入时间，仍不静默放行
+                try { ageMin = (DateTime.Now - File.GetLastWriteTime(NewestLog())).TotalMinutes; }
+                catch { why = "NapCat 日志里取不到出码时间"; return false; }
+            }
+            else ageMin = (DateTime.Now - at).TotalMinutes;
+
+            if (ageMin > freshMin)
+            {
+                why = "忽略 " + ((int)Math.Round(ageMin)) + " 分钟前的旧码（阈值 " + freshMin + " 分钟）";
+                return false;
+            }
+
+            try
+            {
+                if (File.Exists(pngPath) && at != DateTime.MinValue)
+                {
+                    double d = Math.Abs((File.GetLastWriteTime(pngPath) - at).TotalMinutes);
+                    if (d > 5)
+                    {
+                        why = "png 与日志出码时刻相差 " + ((int)Math.Round(d)) + " 分钟，不是同一次取码";
+                        return false;
+                    }
+                }
+            }
+            catch { }
+
+            string sig = logName + "|" + at.ToString("yyyyMMddHHmmss");
+            string shown = G.CfgGet("NapQrShownSig");
+            if (!string.IsNullOrEmpty(shown) && shown == sig)
+            {
+                why = "同一张码（" + logName + " " + at.ToString("HH:mm:ss") + "）已展示过，重启不重弹";
+                return false;
+            }
+            return true;
+        }
+
+        /// 码窗真的弹出来之后调用：把「这张码已展示过」落到 ini，管理器重启后仍然有效。
+        public static void MarkShown()
+        {
+            try
+            {
+                string logName; DateTime at; bool consumed; string r;
+                if (!TryRead(out logName, out at, out consumed, out r)) return;
+                if (at == DateTime.MinValue) return;
+                G.CfgSet("NapQrShownSig", logName + "|" + at.ToString("yyyyMMddHHmmss"));
+                Util.SaveCfg();
+            }
+            catch { }
+        }
+
+        /// 同一条跳过原因只记一次日志
+        public static bool ShouldLogSkip(string why)
+        {
+            if (why == lastSkipWhy) return false;
+            lastSkipWhy = why;
+            return true;
+        }
+    }
+
     public static class NapCatApi
     {
         private const int ST_UNKNOWN = -1, ST_OFFLINE = 0, ST_SCANNED = 1, ST_ONLINE = 2;
@@ -3454,6 +3650,178 @@ public static int CountBackups(string component)
             else
                 StartViaCmd("start \"DD_Screen\" \"%DDS_EXE%\"", dir,
                     new System.Collections.Hashtable(env) { { "DDS_EXE", Path.Combine(dir, "DD_Screen.exe") } });
+        }
+    }
+
+    /// <summary>
+    /// R62：「重新登录QQ」的登录态落点、备份与清理。
+    /// 只读查证结论（2026-12-07，本机实测）：
+    ///   ① QQNT 把免扫码凭据存在 &lt;我的文档&gt;\Tencent Files\nt_qq\global\nt_db\ 的 6 个文件
+    ///      （login.db / sign.db 及其 -shm / -wal）。login.db-wal 里可能还有未 checkpoint 的凭据，
+    ///      只删主库等于没清干净，必须 6 个一起删。
+    ///   ② NapCat 自身不存凭据：config\napcat*.json 只有 fileLog/consoleLog/packetBackend 等开关，
+    ///      cache\ 只有 qrcode.png（展示缓存）。
+    ///   ③ 注册表无登录凭据：HKCU\Software\Tencent\QQ 只有 NTQQHaveInstallShellExt，
+    ///      HKCU\Software\Tencent\QQNT 只有 version。
+    ///   ④ 🔴 绝对不能碰：&lt;我的文档&gt;\Tencent Files\&lt;QQ号&gt;\nt_qq\（nt_data/nt_db/nt_temp，
+    ///      聊天记录与本地消息库，删了不可恢复）。
+    /// </summary>
+    public static class QqLoginState
+    {
+        /// <summary>
+        /// 🔴 真实落点订正（2026-12-07 实测，推翻上面第①条）：
+        ///   QQNT 当前真正使用的免扫码登录库在
+        ///   %APPDATA%\Tencent\QQNTOpenSDK\&lt;acct&gt;\sdk_db\login.db（含 -shm / -wal），
+        ///   本机活跃账号 <活跃QQ号>（login.db 17408 B，mtime 与 NapCat 最近一次登录吻合）。
+        ///   而 &lt;我的文档&gt;\Tencent Files\nt_qq\global\nt_db\ 下只剩 2024-07 的空 stub 库，
+        ///   清它等于空转 —— 功能上线前必须按下面的两处一起清。
+        /// </summary>
+        public class Item { public string Path; public string Name; }
+
+        private static string OpenSdkRoot()
+        {
+            string app = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(app, "Tencent", "QQNTOpenSDK");
+        }
+
+        /// <summary>按 sdk_db 内最新写入时间挑出「刚用过的那份」账号库；没有则 null。</summary>
+        public static string ActiveSdkDb()
+        {
+            try
+            {
+                string root = OpenSdkRoot();
+                if (!Directory.Exists(root)) return null;
+                string best = null; DateTime bestT = DateTime.MinValue;
+                foreach (string acct in Directory.GetDirectories(root))
+                {
+                    string db = Path.Combine(acct, "sdk_db");
+                    if (!Directory.Exists(db)) continue;
+                    DateTime t = DateTime.MinValue;
+                    foreach (string f in Directory.GetFiles(db))
+                    {
+                        try { DateTime w = File.GetLastWriteTime(f); if (w > t) t = w; } catch { }
+                    }
+                    if (t > bestT) { bestT = t; best = db; }
+                }
+                return best;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>活跃账号目录名（日志用，如 <QQ号>）。</summary>
+        public static string ActiveAcct()
+        {
+            string db = ActiveSdkDb();
+            if (db == null) return null;
+            try { return Path.GetFileName(Path.GetDirectoryName(db)); } catch { return null; }
+        }
+
+        public static string DbDir() { return ActiveSdkDb(); }
+
+        /// <summary>
+        /// 待清清单（只含真实存在的文件）。两处：
+        ///   主 = 活跃账号 sdk_db 下的 login.db*（主库 + -shm + -wal 必须一起清，
+        ///        只删主库会留下 WAL 里未 checkpoint 的凭据）；
+        ///   次 = 我的文档 nt_db 的旧版 stub（login.db / sign.db 及 -shm/-wal），一并清干净。
+        /// 其它 acct 目录属于本机别的 QQ 号，不动（免得把用户自己的号踢下线）。
+        /// </summary>
+        public static List<Item> Targets()
+        {
+            var list = new List<Item>();
+            string db = ActiveSdkDb();
+            if (db != null)
+            {
+                string acct = ActiveAcct();
+                try
+                {
+                    foreach (string f in Directory.GetFiles(db, "*.db*"))
+                        list.Add(new Item { Path = f, Name = "QQNTOpenSDK-" + acct + "-" + Path.GetFileName(f) });
+                }
+                catch { }
+            }
+            string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            string leg = Path.Combine(docs, "Tencent Files", "nt_qq", "global", "nt_db");
+            string[] names = new string[] { "login.db", "login.db-shm", "login.db-wal", "sign.db", "sign.db-shm", "sign.db-wal" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                string f = Path.Combine(leg, names[i]);
+                try { if (File.Exists(f)) list.Add(new Item { Path = f, Name = "docs-nt_db-" + names[i] }); } catch { }
+            }
+            return list;
+        }
+
+        /// <summary>现存几个（0 = 本机本来就没有免扫码凭据，按钮仍可继续走重启出码）。</summary>
+        public static int Present() { return Targets().Count; }
+
+        private static string Sha16(string file)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                byte[] h = sha.ComputeHash(fs);
+                var sb = new StringBuilder(16);
+                for (int i = 0; i < 8; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        /// <summary>
+        /// 备份 6 个文件到 &lt;napDir&gt;\login-backup-&lt;yyyyMMdd-HHmmss&gt;\，逐个记 size + sha16。
+        /// 任一文件备份失败即返回 false —— 调用方必须中止，不许「备份失败也照样删」。
+        /// </summary>
+        public static bool Backup(string napDir, List<string> logFn, out string backupDir, out string err)
+        {
+            backupDir = null; err = null;
+            if (string.IsNullOrEmpty(napDir) || !Directory.Exists(napDir)) { err = "NapCat 目录不存在：" + (napDir == null ? "(空)" : napDir); return false; }
+            string dir = Path.Combine(napDir, "login-backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            try
+            {
+                Directory.CreateDirectory(dir);
+                List<Item> fs = Targets();
+                for (int i = 0; i < fs.Count; i++)
+                {
+                    string src = fs[i].Path;
+                    long size = new FileInfo(src).Length;
+                    string h = Sha16(src);
+                    string dst = Path.Combine(dir, fs[i].Name);
+                    File.Copy(src, dst, true);
+                    if (new FileInfo(dst).Length != size) { err = "备份校验失败（大小不符）：" + fs[i].Name; return false; }
+                    if (logFn != null) logFn.Add(string.Format("  备份：{0} {1} B sha16={2}", fs[i].Name, size, h));
+                }
+            }
+            catch (Exception ex) { err = "备份失败：" + ex.Message; return false; }
+            backupDir = dir;
+            return true;
+        }
+
+        /// <summary>删掉 Targets() 全部文件并复核确已不存在。返回删掉的个数；err 非空表示没清干净。</summary>
+        public static int Clear(List<string> logFn, out string err)
+        {
+            err = null;
+            int n = 0;
+            List<Item> fs = Targets();
+            for (int i = 0; i < fs.Count; i++)
+            {
+                string f = fs[i].Path;
+                try
+                {
+                    long size = new FileInfo(f).Length;
+                    string h = Sha16(f);
+                    File.Delete(f);
+                    n++;
+                    if (logFn != null) logFn.Add(string.Format("  删除：{0} {1} B sha16(删前)={2}", fs[i].Name, size, h));
+                }
+                catch (Exception ex)
+                {
+                    err = "删除失败：" + fs[i].Name + " — " + ex.Message;
+                    return n;
+                }
+            }
+            for (int i = 0; i < fs.Count; i++)
+            {
+                if (File.Exists(fs[i].Path)) { err = "复核失败：仍存在 " + fs[i].Name; return n; }
+            }
+            return n;
         }
     }
 }
