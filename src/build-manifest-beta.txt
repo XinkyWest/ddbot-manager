@@ -1,0 +1,88 @@
+DDBOTManager - 2026-12-08 R66.2（R66 + 去 Beta 改名 + 日志去噪）: 新增「检查更新」（管理器自更新：检查→确认→下载→校验→原地替换→重启）
+Suite: 242/242 PASS, 0 FAIL（GATE PASS 无回退；证据 .workbuddy/r66-evidence/suite-20261208）
+Probe: 35/35 PASS, FAIL=0（几何 9 + 门禁/三态 13 + 下载校验 3 + 替换脚本 10；证据 .workbuddy/r66-evidence/probe-2231）
+R66 变更要点：
+  1) 左侧栏底部新增「检查更新」按钮，位于「退出管理器」正上方、同列同宽同高
+     （Main.cs:518 Location=(0, navPanel.Height-88)、:517 Size=(NavW,44)；
+     「退出教程」-88→-132、「返回教程」-132→-176 顺序上移，互不重叠）。
+  2) 新文件 SelfUpdate.cs（internal static class SelfUpdate + public class Result）：
+     检查 = GitHub releases 列表（Repo 可配 ManagerRepo，默认 XinkyWest/ddbot-manager-beta）→
+     过滤 draft/prerelease → R 号取最大（tag 形如 r65-deploy-20261207）→ 与本地 R 比较；
+     本地 R = ini ManagerLocalR 覆盖，否则 AssemblyVersion.Major（[assembly: AssemblyVersion("65.0.0.0")]）。
+  3) 自动检查：启动后延迟 45s 后台跑一次（Main.cs 构造器尾部 ThreadPool，ManagerAutoUpdateCheck=0 可关），
+     距上次成功检查 ≥7 天才真查；手动点击不受门禁限制。失败一律只写日志、不弹窗。
+  4) 下载双渠道：① api assets/{id} 带 Accept: octet-stream（+可选 Bearer）② 镜像前缀 + browser_download_url；
+     落盘同目录 DDBOTManager.new.exe，双闸校验 size + sha256（远端无 digest 时只校 size 并日志说明）。
+  5) 替换：写 selfupdate_apply.ps1（UTF-8 BOM，等本 PID 退出 ≤120s → Move-Item 重试 40 次 → 重启 → 自删），
+     由 UI 线程在用户确认后 SafeExit。
+  6) UI 消费走既有范式：后台 lock(G.ResLock) 写 G.PendingSelfUpdate → statusTimer 锁内取出置 null → 锁外弹窗。
+     自动检查发现新版本只记日志（不弹窗，避免打断前台），手动点击才问「是否现在更新」。
+  7) 下载进度日志节流：每 10% 记一行（流式约 120 行 → 24 行），不淹没主窗日志。
+  8) 新增 ini 键：ManagerRepo / LastManagerUpdateCheck / ManagerLocalR / ManagerAutoUpdateCheck（Defaults 已登记）。
+9) R66 图标补丁（2026-12-08 01:03，用户报「exe 没图标」）：csc 原缺 /win32icon → PE 只有 RT_VERSION(16) 632 B
+   + RT_MANIFEST(24) 490 B，无 RT_ICON(3)/RT_GROUP_ICON(14)，Explorer 只能画通用程序图标。
+   修法：由 avatars/04-normal.png 居中裁方生成 app.ico（七档 16/24/32/48/64/128/256，142,999 B），
+   build.bat:13 加 /win32icon:app.ico 后重编；REA 复核 res 表：RT_ICON × 7（id 2..8）+ RT_GROUP_ICON(id 14,
+   name 32512, 104 B) + RT_VERSION 632 B + RT_MANIFEST 490 B，coverage=complete。.cs 源码零改动。
+10) R66.1 去 Beta 改名（2026-12-08，用户「为什么还叫 beta」）：
+    exe 改名 DDBOTManager.exe（/out + build.bat + tests/DlGuardProbe.cs、tests/ShroudProbe.cs 被测路径同步）；
+    版本资源 AssemblyVersion/FileVersion=66.0.0.0、AssemblyTitle/Product=DDBOT 管理器、
+    AssemblyDescription=DDBOT / NapCat 保活与掉线通知管理器（CompanyName 留空——无确认公司名）；
+    窗体标题 Main.cs 去 Beta（快捷键/托盘/logo 本就干净）；TaskbarAppUserModelId 去 Beta；
+    WakeExistingInstance 先找新标题再兜底旧标题；新增 SelfUpdate.MigrateLegacyName()（旧名改 _prev-<ts>，不删）；
+    selfupdate_apply.ps1 增加旧名→_prev 一跳；自更新资产新名优先、旧名兜底。
+    保留不改：Mutex/RegisterWindowMessage 的 Beta 名（改名会让新旧两版各起一个实例）、
+    ConfigForm/Onboarding 注释、tests 合成标题与 NapCatBeta 同名前缀用例、Util.cs 的 *_Beta-manager.log 日志名。
+R66.1 改名演练：tests/RenameProbe.cs（反射读 MainForm(uiOnly).Text + 调 MigrateLegacyName + 抑制模式生成 ps1）
+  → TITLE=[DDBOT 管理器] / legacy → DDBOTManagerBeta_prev-20261208012136.exe / PS1_LEGACY_JUMP=True / FAILS=0
+  （证据 .workbuddy/r66-evidence/rename-drill2/，生成的脚本副本 selfupdate_apply.generated.txt）
+R66.1 回归：tests/run-tests.ps1 → TOTAL=242 PASS=242 FAIL=0，GATE PASS 无回退（证据 .workbuddy/r66-evidence/suite-rename-20261208/）
+R66.2 合并说明（2026-12-08，推送前发现远端 main 与本地是两条独立历史）：远端 main = R62 + R63（NapCat 本地自检 /
+  停更文案 / 手动更新入口 / 回归无基线不崩溃）+ R64（官源为空回落备源），本地 = R62 + R66/R66.1/R66.2。
+  以 R62 内容为共同祖先做三方合并（git merge-file）：保留远端 Versions.napSelfCheck、ConfigForm.ShowManualNapCatDialog、
+  Util.Sha256File16；保留本地 SelfUpdate.cs / app.ico / 检查更新接线 / 去 Beta 改名 / 日志去噪 / Net.Fingerprint /
+  Util.PendingSelfUpdate。冲突仅 Util.cs 两处账号脱敏注释，采用远端脱敏文本；全部 .cs/.ps1 统一 LF 行尾。
+  合并后重编产物 6,385,152 B / sha256 15e075d6…e008bc（较本地单线版 +7,168 B，来自 R63/R64 增量）。
+已推仓库：XinkyWest/ddbot-manager-beta（main 树 src/，tag r66.2-20261208，exe 走 release 资产）；R65 交付物未改动。
+待办：根 AGENTS.md 的 R66.1/R66.2 条目待用户确认后登记。
+11) R66.2 日志去噪（2026-12-08，用户「都已授权成功了为什么还提示重新登录，所有类似提醒都删掉」）：
+    a) Net.cs AutoClearInvalidToken：401 全链路合并成一行，不再刷 4 行——
+       · 复验 2xx → 「复验通过（首次 401 疑似网络/代理干扰），已保留」（不再触发清除）
+       · 复验非 401 → 「复验无法判定（HTTP n），已保留待下次校验」
+       · 确认 401 且配了 Client ID → 「已失效，已自动清除并开始重新授权（无需操作），本次查询用匿名/镜像继续」
+       · 确认 401 但没 Client ID → 「已失效，已自动清除；未配置 Client ID，无法自动重新授权，本次查询用匿名/镜像继续」
+       删除「请点『登录获取』重新授权」「自动触发重新登录：浏览器将打开…」等指令式文案。
+    b) 新增 Net.Fingerprint(tok)：日志只允许出现 len=<长度> sha8=<sha256 前4字节hex>，
+       彻底删除 tok.Substring 前缀（原来会打印 gho_xxxxxxxx 明文前缀）。
+    c) Main.cs ApplyDeviceFlowToken：成功落盘后只打一行「GitHub Token 已通过浏览器登录获取（已写入 ini，输入框已同步）」，
+       紧接 SelfUpdate.StartCheck(false,true) 用新 Token 立即重查一次，避免界面继续显示匿名结果。
+    d) Main.cs ShowDeviceCodeWindow 的 FormClosed：置 deviceFlowSucceeded 标记后，成功路径只静默关窗，
+       不再打「用户码窗口已关闭」也不打「本轮授权作废」；取消路径才记一行「用户码窗口已关闭（用户取消）」。
+    未改动行为：401 复验防误杀、自动清除落盘（ini + 输入框同步）、DevFlow 单实例去重。
+R66.2 回归：tests/run-tests.ps1 → TOTAL=242 PASS=242 FAIL=0，GATE PASS 无回退
+  （baselineTotal=225 baselineFail=0；证据 .workbuddy/r66-evidence/suite-r662-baseline-synced-20261208/）
+基线同步（2026-12-08，本轮唯一一次动基线）：AUTO-R35-020「R35 官方 78 条命令示例逐项对照」自 R62 起
+  已内置对照并恒 PASS，基线仍留 FAIL → 门禁每轮都报 GATE NOTE。已把该条 status 改 PASS、
+  total/passed/failed 重算为 225/225/0；文件 .workbuddy/p0-baseline/results-baseline.json
+  （备份 results-baseline.json.bak-20261208-r662；该文件按 .gitignore 不入库，只在清单留痕）。仅动这一条。
+
+eeb1be8f1f0db8d1bfbaa31f4aba3cddfcc323f1eeacc35330c9bc4588a8d33c  Util.cs
+3019dc9b335c782d835eb332c40f9d10343b3d9c85b96e129c76872d728ba0da  Net.cs
+d28234ddf1695f2f8890d0f64220c1be262659b8f4a94249e0bcd45a1ba1c69d  Versions.cs
+089c8d40d128d7d18f6849b3b57ba4b82730cfd1217babba21d48fea795c4345  Main.cs
+8121658f5b5b6be2509e7c289fc5d73b9b7a3799970ba9fd094bdad756247b6a  ConfigForm.cs
+797af3917fe1190e07a9719ccb53bfdbce998e221cdcab8ec5f5a0263c8a5ed4  BotConfig.cs
+10faea0452f8f89171ff96534d465b974e572c27295a67785ec9cbfb64e0c4e4  SubsPage.cs
+d57e8b26056ce3b4cc30b4d16afe54b322ff0ae5d364db317809683a72aa8001  Templates.cs
+2fcbf75330db1293e1874bff7fe7bb1aa3961fe5c6784bc47162fb33d9154685  Onboarding.cs
+0384b79c0a20aea7dd3dc3769835acfd79da09767b9b7cbfb61058ea999d38b7  CommandsPage.cs
+949cf0811e1cdd3486193fb620b6f7df78e7c1c63340af605f8443a877179b3b  CommandsPageUI.cs
+1ef6de9276f1dd48792d035186a2d168dfaa532962a5de6af4342de02352469c  SelfUpdate.cs
+4a7d34e386bd3df385501c87759b854bc1fb1abce98786d31e0c0be900b717e0  avatars/04-night.png
+1dafc4a163f6266af4ecdd07cf375dd98e1013be7c4de14a5892009176eb25c6  avatars/04-normal.png
+50800e0f61fd023bb788de9f86f2a9b2e339f046f86bd027e131b26b1e8978db  avatars/06-night.png
+0435ca3d7dfbed9e221c29246dfcc49ca9be1f9502cd6e97dd8e961f61769343  avatars/06-normal.png
+a13d05b279a7d6d6f82d4f352db3a5e179b3f05b056a2e74fa546e98c3011c53  app.ico
+d6f5e60c4c0025c799920962e702ae9cb2e0f1e7b25cafb0368d9d366a5b1d68  build.bat
+15e075d6ac50a7a150a7d2367f7e32578aa6742a5b81522e578bfa486e6008bc  DDBOTManager.exe
+455b0f7abcee214406307774ba047403b239b92a6248c01430b66fe728120881  tests/run-tests.ps1

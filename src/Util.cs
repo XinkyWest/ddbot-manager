@@ -372,6 +372,8 @@ namespace DDBOTManager
         public static string PendingMirrorPick = null;
         public static NapProbeResult PendingNapProbe = null;
         public static DevFlowResult PendingDevFlow = null;
+        // R66：管理器自更新检查/下载结果（后台线程写 → statusTimer 读后清空）
+        internal static SelfUpdate.Result PendingSelfUpdate = null;
         public static bool HoldDDBot = false;
         public static bool RefreshPaths = false;
         // 🔴 测试探针专用：置 true 后 StartProcess 只记日志不真启动——落盘探针伪造的假 exe
@@ -823,7 +825,13 @@ namespace DDBOTManager
             new string[]{"DDBotShowCount", "5"}, new string[]{"NapCatShowCount", "5"}, new string[]{"QQShowCount", "5"},
             // 本机 HTTP 控制接口（DDM-P01）。CtrlToken 默认空串 = 首启由 Net.CtrlEnsureToken()
             // 生成 32 位随机串并写回；此处**绝不可**放默认值，否则永远生成不了令牌。
-            new string[]{"CtrlToken", ""}, new string[]{"CtrlPort", "8788"}, new string[]{"CtrlEnabled", "1"}
+            new string[]{"CtrlToken", ""}, new string[]{"CtrlPort", "8788"}, new string[]{"CtrlEnabled", "1"},
+            // R66：管理器自更新。ManagerRepo=管理器自己的 release 仓库；LastManagerUpdateCheck=上次成功检查时间
+            // （7 天门禁用）；ManagerLocalR=本地版本号覆盖（空=取程序集版本，诊断/测试用）；
+            // ManagerAutoUpdateCheck=启动后自动检查（1 开 / 0 关，默认开）
+            new string[]{"ManagerRepo", "XinkyWest/ddbot-manager-beta"},
+            new string[]{"LastManagerUpdateCheck", ""}, new string[]{"ManagerLocalR", ""},
+            new string[]{"ManagerAutoUpdateCheck", "1"}
         };
     }
 

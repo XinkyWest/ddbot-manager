@@ -7,31 +7,31 @@
 `build.bat` 在 MSYS / Git-Bash 里**不会执行**——`cmd //c build.bat` 只打印 cmd 版本横幅就退出（`^` 续行在 MSYS 传参下失效）。必须直调 `csc.exe`，工作目录 = `src/`：
 
 ```bat
-"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /warn:0 ^
+"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /win32icon:app.ico /platform:anycpu /optimize+ /codepage:65001 /warn:0 ^
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Web.Extensions.dll /r:Microsoft.CSharp.dll ^
   /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
   /resource:avatars\04-normal.png,DDBOTManager.Avatars.04-normal.png ^
   /resource:avatars\04-night.png,DDBOTManager.Avatars.04-night.png ^
   /resource:avatars\06-normal.png,DDBOTManager.Avatars.06-normal.png ^
   /resource:avatars\06-night.png,DDBOTManager.Avatars.06-night.png ^
-  /out:DDBOTManagerBeta.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs
+  /out:DDBOTManager.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs SelfUpdate.cs
 ```
 
 bash 里写成一行（去掉所有 `^`，`\` 改 `/`），效果相同：
 
 ```bash
 CSC=/c/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe
-"$CSC" /nologo /target:winexe /platform:anycpu /optimize+ /codepage:65001 /warn:0 \
+"$CSC" /nologo /target:winexe /win32icon:app.ico /platform:anycpu /optimize+ /codepage:65001 /warn:0 \
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Web.Extensions.dll /r:Microsoft.CSharp.dll \
   /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll \
   /resource:avatars/04-normal.png,DDBOTManager.Avatars.04-normal.png \
   /resource:avatars/04-night.png,DDBOTManager.Avatars.04-night.png \
   /resource:avatars/06-normal.png,DDBOTManager.Avatars.06-normal.png \
   /resource:avatars/06-night.png,DDBOTManager.Avatars.06-night.png \
-  /out:DDBOTManagerBeta.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs
+  /out:DDBOTManager.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs SelfUpdate.cs
 ```
 
-参考产物：**6225408 B**（R63 树，含 R62 + R63 NapCat 三件套）。`csc` 产物字节不可复现（同源码两次编译 sha 不同、大小相同），校验只能看「大小 + 关键符号 + 行为」。
+参考产物：**6385152 B**（R66.2 树，含 R62 + R63/R64 NapCat 修复 + R66/R66.1/R66.2 自更新与改名去噪；`DDBOTManager.exe` 带图标）。`csc` 产物字节不可复现（同源码两次编译 sha 不同、大小相同），校验只能看「大小 + 关键符号 + 行为」。
 
 ## 2. 回归
 

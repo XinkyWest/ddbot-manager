@@ -25,7 +25,7 @@ namespace DDBOTManager
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SetCurrentProcessExplicitAppUserModelID(string appID);
 
-        internal const string TaskbarAppUserModelId = "DDBOT.Manager.Beta";
+        internal const string TaskbarAppUserModelId = "DDBOT.Manager";
 
         internal static void ApplyTaskbarIdentity()
         {
@@ -36,7 +36,9 @@ namespace DDBOTManager
         {
             try
             {
-                IntPtr target = FindWindow(null, "DDBOT 管理器 Beta");
+                // 先按新标题找；旧名（改名前的窗口）兜底——迁移期两个版本可能短暂共存
+                IntPtr target = FindWindow(null, "DDBOT 管理器");
+                if (target == IntPtr.Zero) target = FindWindow(null, "DDBOT 管理器 Beta");
                 if (target != IntPtr.Zero)
                 {
                     PostMessage(target, MainForm.ShowWindowMessage, IntPtr.Zero, IntPtr.Zero);
@@ -215,7 +217,7 @@ namespace DDBOTManager
             {
                 string choice = AvatarChoices[i];
                 ToolStripMenuItem item = new ToolStripMenuItem(labels[i]) { Tag = choice };
-                item.Click += delegate { if (!ApplyAvatar(choice, true)) MessageBox.Show("形象未更换：请检查配置是否可写，或重新获取完整的 Beta 程序。", "更换形象失败"); };
+                item.Click += delegate { if (!ApplyAvatar(choice, true)) MessageBox.Show("形象未更换：请检查配置是否可写，或重新获取完整的程序。", "更换形象失败"); };
                 avatarMenu.Items.Add(item);
             }
             Button change = new Button { Name = "ChangeAvatar", Text = "更换形象 ▾", Location = new Point(400, 8), Size = new Size(110, 30),
@@ -246,6 +248,7 @@ namespace DDBOTManager
         {
             if (uiOnly) { BuildUi(); if (withTray) BuildTray(); return; }
             Util.Init();
+            SelfUpdate.MigrateLegacyName();   // R66.1 改名迁移：同目录旧名 exe 改名保留（不删用户旧程序）
             bool iniExisted = Util.ReadIni();
             if (!iniExisted)
             {
@@ -306,6 +309,21 @@ namespace DDBOTManager
             // DDM-P01 §1.2：HTTP 控制接口最后启动——它一活跃就要能读到上面所有已就绪的状态
             // （图标、路径、首轮监控）。失败只记日志降级，绝不影响管理器本体启动。
             try { Net.CtrlStart(); } catch (Exception ex) { G.Log("控制接口启动异常（已忽略）：" + ex.Message); }
+
+            // R66：启动后延迟自动检查一次管理器更新（用户定版 30–60 秒；离开 UI 线程，失败只写日志）
+            // 门禁与「上次检查时间」由 SelfUpdate.DoCheck 自己判断（≥7 天才真正查，手动点击不受门禁限制）
+            try
+            {
+                if (G.CfgGet("ManagerAutoUpdateCheck") != "0")
+                {
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try { Thread.Sleep(45000); } catch (Exception) { }
+                        SelfUpdate.StartCheck(false);
+                    });
+                }
+            }
+            catch (Exception ex) { G.Log("自动更新检查启动异常（已忽略）：" + ex.Message); }
         }
 
         // ================= Beta UI：ALAS 式一体深色窗（无边框 + 自绘标题栏 + 侧边导航 + 卡片） =================
@@ -334,7 +352,7 @@ namespace DDBOTManager
 
         private void BuildUi()
         {
-            Text = "DDBOT 管理器 Beta";
+            Text = "DDBOT 管理器";
             FormBorderStyle = FormBorderStyle.None;   // 一体窗：无原生标题栏（自绘，见 titleBar）
             ClientSize = new Size(960, 700);
             MinimumSize = new Size(940, 680);
@@ -457,7 +475,7 @@ namespace DDBOTManager
             exitTut.Padding = new Padding(22, 0, 0, 0);
             exitTut.Font = new Font("Microsoft YaHei UI", 10);
             exitTut.Size = new Size(NavW, 44);
-            exitTut.Location = new Point(0, navPanel.Height - 88);
+            exitTut.Location = new Point(0, navPanel.Height - 132);
             exitTut.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             exitTut.FlatStyle = FlatStyle.Flat;
             exitTut.FlatAppearance.BorderSize = 0;
@@ -478,7 +496,7 @@ namespace DDBOTManager
             resumeTut.Padding = new Padding(22, 0, 0, 0);
             resumeTut.Font = new Font("Microsoft YaHei UI", 10);
             resumeTut.Size = new Size(NavW, 44);
-            resumeTut.Location = new Point(0, navPanel.Height - 132);
+            resumeTut.Location = new Point(0, navPanel.Height - 176);
             resumeTut.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             resumeTut.FlatStyle = FlatStyle.Flat;
             resumeTut.FlatAppearance.BorderSize = 0;
@@ -489,6 +507,27 @@ namespace DDBOTManager
             navPanel.Controls.Add(resumeTut);
             resumeTut.BringToFront();
             btnResumeTutorial = resumeTut;
+
+            // R66：「检查更新」——用户定版位置＝「退出管理器」正上方（同列、同宽、同高）
+            //   查到新 release → 是/否弹窗；7 天自动检查一次（时间落 ini）；一切失败只写日志不弹窗。
+            Button updateNav = new Button();
+            updateNav.Text = "检查更新";
+            updateNav.Name = "btnCheckUpdate";
+            updateNav.AccessibleName = "检查更新";
+            updateNav.TextAlign = ContentAlignment.MiddleLeft;
+            updateNav.Padding = new Padding(22, 0, 0, 0);
+            updateNav.Font = new Font("Microsoft YaHei UI", 10);
+            updateNav.Size = new Size(NavW, 44);
+            updateNav.Location = new Point(0, navPanel.Height - 88);
+            updateNav.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            updateNav.FlatStyle = FlatStyle.Flat;
+            updateNav.FlatAppearance.BorderSize = 0;
+            updateNav.BackColor = NavBack;
+            updateNav.ForeColor = FgDim;
+            updateNav.Click += delegate { SelfUpdate.StartCheck(true); };
+            navPanel.Controls.Add(updateNav);
+            updateNav.BringToFront();
+            btnCheckUpdate = updateNav;
 
             Button exitNav = new Button();
             exitNav.Text = "退出管理器";
@@ -1124,6 +1163,74 @@ namespace DDBOTManager
             }
         }
 
+        // ================= R66：管理器自更新结果落地 =================
+        // 用户定版：手动点「检查更新」查到新版 → 是/否弹窗；自动检查只写日志（不弹窗，避免打断用户前台）。
+        // 弹窗/退出等 UI 动作走 G.Ui 投递到锁外执行（与 DevFlow 同规矩：持 ResLock 弹模态框会阻塞后台投递）。
+        private void HandleSelfUpdateResult(SelfUpdate.Result r)
+        {
+            if (r == null) return;
+            string ver = string.IsNullOrEmpty(r.Tag) ? ("R" + r.RemoteR) : r.Tag;
+            G.Ui(delegate
+            {
+                try
+                {
+                    if (r.Stage == "offer")
+                    {
+                        if (!r.Manual)
+                        {
+                            // 自动检查：静默，只留一条日志（不抢前台、不打断用户）
+                            G.Log("自动检查发现新版本 " + ver + "（当前 " + SelfUpdate.LocalDisplay() +
+                                  "）；如需更新请点左侧「检查更新」");
+                            return;
+                        }
+                        string body =
+                            "发现新版本 " + ver + "（当前 " + SelfUpdate.LocalDisplay() + "）\n" +
+                            (string.IsNullOrEmpty(r.ReleaseName) ? "" : ("名称：" + r.ReleaseName + "\n")) +
+                            "大小：" + (r.AssetSize / 1024 / 1024) + " MB\n\n" +
+                            "是否现在下载并更新？\n（更新会退出管理器、替换程序文件后自动重新启动）";
+                        if (MessageBox.Show(body, "发现新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        {
+                            G.Log("开始下载管理器新版本 " + ver + "（" + (r.AssetSize / 1048576) + " MB）");
+                            SelfUpdate.StartDownload(r);
+                        }
+                        else
+                        {
+                            G.Log("用户选择暂不更新 " + ver + "（未下载任何文件）");
+                        }
+                    }
+                    else if (r.Stage == "ready")
+                    {
+                        G.Log("新版本已下载并通过校验：" + r.LocalPath +
+                              (string.IsNullOrEmpty(r.AssetDigest) ? "（远端未提供 sha256，仅校验大小）" : ""));
+                        bool go = true;
+                        if (r.Manual)
+                        {
+                            go = MessageBox.Show("新版本已下载完成并通过校验。\n将退出管理器、替换程序并重新启动，是否继续？",
+                                "准备更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+                        }
+                        if (!go) { G.Log("用户取消安装新版本，已保留下载文件：" + r.LocalPath); return; }
+                        if (SelfUpdate.LaunchUpdater(r.LocalPath))
+                        {
+                            G.Log("更新脚本已启动，管理器退出后由脚本替换程序并重启");
+                            SafeExit();
+                        }
+                        else
+                        {
+                            G.Log("更新脚本启动失败，已保留新文件（可手动替换）：" + r.LocalPath);
+                        }
+                    }
+                    else
+                    {
+                        // none / skip / fail：一律只写日志，不弹窗
+                        G.Log("自更新：" + (r.Stage == "none" ? ("已是最新版本（" + SelfUpdate.LocalDisplay() + "）")
+                                            : r.Stage == "skip" ? "距上次检查不足 7 天，本次跳过"
+                                            : "失败") + (string.IsNullOrEmpty(r.Err) ? "" : (" —— " + r.Err)));
+                    }
+                }
+                catch (Exception ex) { G.Log("自更新结果处理异常：" + ex.Message); }
+            });
+        }
+
         // ================= UI 2 秒定时器：贴日志/状态/消费后台结果 =================
         private void StatusTimerTick(object sender, EventArgs e)
         {
@@ -1138,6 +1245,13 @@ namespace DDBOTManager
 
                 lock (G.ResLock)
                 {
+                    // R66：管理器自更新（检查/下载）结果——先取值清空再投递，防模态循环重入
+                    if (G.PendingSelfUpdate != null)
+                    {
+                        SelfUpdate.Result suR = G.PendingSelfUpdate; G.PendingSelfUpdate = null;
+                        HandleSelfUpdateResult(suR);
+                    }
+
                     // 检查更新结果：填充三个版本下拉（选中维持，否则最新）
                     if (G.PendingVerLists != null)
                     {
@@ -1316,6 +1430,8 @@ namespace DDBOTManager
         private Label deviceCodeLbl = null;
         /// R02：本次授权是否已结束（done/fail）。结束后迟到的 code 消息不得再弹窗。
         private bool deviceFlowCompleted = false;
+        /// R66.2：本轮是否真的拿到了 Token —— 成功收尾不得再打「授权作废」这类失败文案。
+        private bool deviceFlowSucceeded = false;
 
         /// 显示（或复用）用户码窗。不再用阻塞 MessageBox：
         /// 阻塞框会让"后台已拿到 Token"无法落 UI，且用户必须先点确定才能继续。
@@ -1368,7 +1484,9 @@ namespace DDBOTManager
                         G.DevFlowCancel = true;
                         G.DevFlowBusy = false;
                     }
-                    G.Log("GitHub 用户码窗已关闭（" + (deviceFlowCompleted ? "授权流程结束" : "用户取消") + "），本轮授权作废；重新登录请再点【登录获取】");
+                    // R66.2：成功分支只保留 ApplyDeviceFlowToken 里那一行成功日志，这里不再重复也不打失败文案
+                    if (!deviceFlowSucceeded)
+                        G.Log("GitHub 登录：用户码窗口已关闭（" + (deviceFlowCompleted ? "授权流程结束" : "用户取消") + "）");
                 };
                 deviceCodeForm = f; deviceCodeLbl = codeLbl;
                 f.Show(this);   // 非阻塞
@@ -1388,7 +1506,7 @@ namespace DDBOTManager
             if (mf != null && !mf.IsDisposed) mf.ResetDeviceFlow();
         }
 
-        internal void ResetDeviceFlow() { deviceFlowCompleted = false; }
+        internal void ResetDeviceFlow() { deviceFlowCompleted = false; deviceFlowSucceeded = false; }
 
         /// R02：消费 done 终态——保存 Token 并关闭用户码窗，返回是否真正落盘。
         /// 必须在 UI 线程调用（会操作窗控件）；失败提示由调用方弹，避免测试被模态框卡住。
@@ -1396,7 +1514,12 @@ namespace DDBOTManager
         {
             deviceFlowCompleted = true;
             bool saved = ConfigForm.SetTokenAndSave(token);
-            if (saved) G.Log("GitHub Token 已通过浏览器登录获取（已写入 ini，输入框已同步）");
+            if (saved)
+            {
+                deviceFlowSucceeded = true;
+                G.Log("GitHub Token 已通过浏览器登录获取（已写入 ini，输入框已同步）");
+                SelfUpdate.StartCheck(false, true);   // R66.2：拿到 Token 立即用新额度重查一次，避免显示旧的匿名结果
+            }
             else G.Log("GitHub Token 已获取但保存失败（配置文件不可写或被占用），未写入磁盘");
             CloseDeviceCodeWindow();   // 成功/失败都关：继续挂着会误导"还在等授权"
             return saved;
@@ -1432,6 +1555,7 @@ namespace DDBOTManager
 
         private Button btnExitTutorial = null;   // 左侧「退出教程」，仅教程进行中可见
         private Button btnResumeTutorial = null;  // R07 左侧「返回教程」，进度非 0 才可见
+        private Button btnCheckUpdate = null;     // R66 左侧「检查更新」（退出管理器正上方）
 
         /// 教程开始/结束时切换「退出教程」按钮可见性
         internal void SetTutorialExitVisible(bool visible)
@@ -3226,6 +3350,42 @@ namespace DDBOTManager
                 "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：NapCat 进程已消失（QQ 端掉线或 NapCat 崩溃）\n建议：请检查 NapCat 是否需要重新登录；可在管理器中点『重启 NapCat』");
         }
 
+        /// <summary>
+        /// 模板（notify.bot.offline.tmpl v6.1）是否已在「本次掉线事件」里把掉线邮件发出去。
+        /// 依据 = &lt;DDBotDir&gt;\offline_notify.log 的最后一行（模板每次执行必 append 一行），形如：
+        ///   [2026-12-07 21:32:13] 掉线通知 | 通道1 本地中继: 成功 | 已送达
+        /// 判定三条件：行时间在 windowMin 内 + 含"已送达" + 不含【测试】（测试行不算真实通知）。
+        /// 新的一次 bot_offline 会 append 新行（新时间戳）→ 窗口自然重新计时。
+        /// </summary>
+        private bool TemplateOfflineMailDelivered(DateTime now, int windowMin, out string lastLine)
+        {
+            lastLine = "";
+            try
+            {
+                string logPath = Path.Combine(G.CfgGet("DDBotDir"), "offline_notify.log");
+                if (!File.Exists(logPath)) return false;
+                string[] all = File.ReadAllLines(logPath, Encoding.UTF8);
+                for (int i = all.Length - 1; i >= 0; i--)
+                {
+                    string s = (all[i] ?? "").Trim();
+                    if (s.Length == 0) continue;
+                    lastLine = s;
+                    break;
+                }
+                if (lastLine.Length == 0) return false;
+                if (lastLine.IndexOf("【测试】", StringComparison.Ordinal) >= 0) return false;  // 测试通知不抑制真实告警
+                if (lastLine.IndexOf("已送达", StringComparison.Ordinal) < 0) return false;     // 模板未送达 → 仍需补发
+                Match m = Regex.Match(lastLine, @"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]");
+                if (!m.Success) return false;
+                DateTime at;
+                if (!DateTime.TryParse(m.Groups[1].Value, out at)) return false;
+                double age = (now - at).TotalMinutes;
+                if (age < 0) return false;                    // 时钟漂移导致的未来时间戳 → 不抑制
+                return age <= windowMin;
+            }
+            catch { return false; }                            // 任何读取/解析异常都按"未发过"处理，宁可多发不漏发
+        }
+
         /// <summary>扫码/持续掉线告警。afterRecoveryAttempt=true 表示自动重启一轮后仍未连上 QQ。</summary>
         private void QrScanNotify(bool afterRecoveryAttempt)
         {
@@ -3237,6 +3397,20 @@ namespace DDBOTManager
             {
                 G.Log("扫码通知冷却中(" + cool + "分钟)，跳过");
                 return;
+            }
+            // 同一次掉线事件内去重：模板（bot_offline → offline_notify.log）已经把掉线邮件发出去，
+            // 就不再补发【掉线·需扫码】——否则同一次掉线 18 秒内会收到两封（用户 2026-12-07 实拍）。
+            // 只拦「需扫码」这一档；afterRecoveryAttempt（【掉线·仍未恢复】）代表自动重启已跑过仍未恢复，
+            // 属于新状态，保持原样发出。命中即 return 且**不写** LastQrNotifyAt（不污染扫码冷却）。
+            if (!afterRecoveryAttempt)
+            {
+                int dedupMin = 10; int.TryParse(G.CfgGet("QrDedupMin"), out dedupMin); if (dedupMin <= 0) dedupMin = 10;
+                string tplLine;
+                if (TemplateOfflineMailDelivered(now, dedupMin, out tplLine))
+                {
+                    G.Log("同一次掉线内模板已发过掉线邮件(" + dedupMin + "分钟窗口)，跳过【掉线·需扫码】：" + tplLine);
+                    return;
+                }
             }
             G.LastQrNotifyAt = now;
             if (afterRecoveryAttempt) G.Log("持续掉线（超过冷却时长/自动重启后仍未连上），发送再次告警（不受扫码冷却限制）");

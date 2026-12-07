@@ -1495,7 +1495,7 @@ namespace DDBOTManager
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
                     G.DevFlowCancel = true;
-                    G.Log("GitHub 登录：已请求取消，稍后可重新点击「登录获取」");
+                    G.Log("GitHub 登录：已请求取消本次授权");
                 }
                 return;
             }

@@ -1,4 +1,4 @@
-// DlGuardProbe.cs -- 常驻回归资产（2026-10-16）：下载空响应守卫 + 教程失败不推进。
+﻿// DlGuardProbe.cs -- 常驻回归资产（2026-10-16）：下载空响应守卫 + 教程失败不推进。
 // ① FastDownload PK 魔数守卫：本地 HttpListener 回 200 + HTML 质询页（复刻 gh-proxy.net
 //   对 NapCat 直链返回 553 字节 <html> 的实测）→ 必须抛"不是有效的 zip"而不是存盘成功
 // ② 空体守卫：200 + 0 字节 → 必须抛"下载内容为空"
@@ -26,7 +26,7 @@ namespace DlGuardProbe
         static void Main(string[] args)
         {
             string exe = args.Length > 0 ? args[0] :
-                Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..\\DDBOTManagerBeta.exe"));
+                Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..\\DDBOTManager.exe"));
             Assembly asm = Assembly.LoadFrom(exe);
             Type net = asm.GetType("DDBOTManager.Net", true);
             Type onb = asm.GetType("DDBOTManager.Onboarding", true);

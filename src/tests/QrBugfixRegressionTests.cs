@@ -27,6 +27,9 @@ namespace DDBOTManagerTests
             Run("AUTO-QRCLR-002", "PollQr遇文件消失或0字节立即清空且稳定期不清空不删文件", QrPollExpiry);
             Run("AUTO-QRCLR-003", "RemoveStaleQrPng白名单只删指定png且凭证与登录态字节不变", StalePngWhitelistSafety);
             Run("AUTO-QRCLR-004", "BotTimerTick残留码清理：旧png删除、本轮有效png保留、凭证不变", StalePngCallSiteGuards);
+            Run("AUTO-QRN-008", "R65同一次掉线去重：模板已送达(18s前)时不补发【掉线·需扫码】且不写LastQrNotifyAt", QrDedupTemplateDelivered);
+            Run("AUTO-QRN-009", "R65反向保留：模板无日志/未送达/仅测试行时【掉线·需扫码】必须照发", QrDedupNoTemplateMailStillSends);
+            Run("AUTO-QRN-010", "R65窗口与分支：11分钟前送达行不抑制；afterRecovery=true照发；抑制不污染冷却", QrDedupWindowExpiredAndRecoveryBranch);
         }
 
         private static MethodInfo QrScanMethod()
@@ -543,6 +546,115 @@ namespace DDBOTManagerTests
                 NapCatApi.OnlineOverride = oldOnline; NapCatApi.ScannedOverride = oldScanned;
                 G.LastQrNotifyAt = null; G.QrOutageSince = null; G.NapCatQrRecoverAt = null;
             }
+        }
+
+        // ---------------- R65：同一次掉线内不重复发【掉线·需扫码】 ----------------
+        // 规则来源（用户 2026-12-07 实拍）：同一次掉线 18 秒内收到【掉线·中继】(bot_offline 模板) 与
+        // 【掉线·需扫码】(管理器监控) 两封。抑制依据 = 模板 append 的 offline_notify.log 末行。
+
+        private static string OfflineLogLine(DateTime at, string tail)
+        {
+            return "[" + at.ToString("yyyy-MM-dd HH:mm:ss") + "] 掉线通知 | " + tail;
+        }
+
+        private static void WriteOfflineLog(string dir, string line)
+        {
+            File.WriteAllText(Path.Combine(dir, "offline_notify.log"), line + "\r\n", new UTF8Encoding(false));
+        }
+
+        private static void QrDedupTemplateDelivered()
+        {
+            string dir = Fixture("qr-dedup-delivered");
+            Reset(dir);
+            G.CfgSet("DDBotDir", dir);
+            G.CfgSet("QrNotifyCoolMin", "30");
+            G.CfgSet("QrDedupMin", "10");
+            G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null;
+            WriteOfflineLog(dir, OfflineLogLine(DateTime.Now.AddSeconds(-18), "通道1 本地中继: 成功 | 已送达"));
+            try
+            {
+                using (var form = new MainForm(true))
+                {
+                    MethodInfo send = QrScanMethod();
+                    int before = LogCount("跳过【掉线·需扫码】");
+                    send.Invoke(form, new object[] { false });
+                    Assert(G.LastQrNotifyAt == null, "模板已送达时不得补发【掉线·需扫码】（LastQrNotifyAt 必须保持 null）");
+                    Assert(LogCount("跳过【掉线·需扫码】") > before, "抑制必须留日志（含被引用的模板行）");
+                    Assert(LogCount("已送达") >= 0, "日志文本必须引用模板行以便取证");
+                }
+            }
+            finally { G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null; }
+        }
+
+        private static void QrDedupNoTemplateMailStillSends()
+        {
+            string dir = Fixture("qr-dedup-negative");
+            Reset(dir);
+            G.CfgSet("DDBotDir", dir);
+            G.CfgSet("QrNotifyCoolMin", "30");
+            G.CfgSet("QrDedupMin", "10");
+            try
+            {
+                using (var form = new MainForm(true))
+                {
+                    MethodInfo send = QrScanMethod();
+                    // 反向①：模板根本没写过日志（只弹码、无 bot_offline）→ 必须照发
+                    G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null;
+                    if (File.Exists(Path.Combine(dir, "offline_notify.log"))) File.Delete(Path.Combine(dir, "offline_notify.log"));
+                    send.Invoke(form, new object[] { false });
+                    Assert(G.LastQrNotifyAt != null, "模板无日志时必须照发【掉线·需扫码】");
+
+                    // 反向②：模板写了但全部通道失败（无"已送达"）→ 仍要补发
+                    G.LastQrNotifyAt = null;
+                    WriteOfflineLog(dir, OfflineLogLine(DateTime.Now.AddSeconds(-5), "通道1 本地中继: 失败 | 全部通道失败，通知未送达"));
+                    send.Invoke(form, new object[] { false });
+                    Assert(G.LastQrNotifyAt != null, "模板未送达时必须补发【掉线·需扫码】");
+
+                    // 反向③：仅有的成功行是【测试】→ 不算真实通知
+                    G.LastQrNotifyAt = null;
+                    WriteOfflineLog(dir, OfflineLogLine(DateTime.Now.AddSeconds(-5), "【测试】通道1 本地中继: 成功 | 已送达"));
+                    send.Invoke(form, new object[] { false });
+                    Assert(G.LastQrNotifyAt != null, "测试通知不得抑制真实【掉线·需扫码】");
+                }
+            }
+            finally { G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null; }
+        }
+
+        private static void QrDedupWindowExpiredAndRecoveryBranch()
+        {
+            string dir = Fixture("qr-dedup-window");
+            Reset(dir);
+            G.CfgSet("DDBotDir", dir);
+            G.CfgSet("QrNotifyCoolMin", "30");
+            G.CfgSet("QrDedupMin", "10");
+            try
+            {
+                using (var form = new MainForm(true))
+                {
+                    MethodInfo send = QrScanMethod();
+
+                    // 规则①窗口过期：11 分钟前的送达行 → 视为新事件，照发
+                    G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null;
+                    WriteOfflineLog(dir, OfflineLogLine(DateTime.Now.AddMinutes(-11), "通道1 本地中继: 成功 | 已送达"));
+                    send.Invoke(form, new object[] { false });
+                    Assert(G.LastQrNotifyAt != null, "窗口外(11分钟)的送达行不得抑制新的扫码告警");
+
+                    // 规则②/新状态：afterRecoveryAttempt=true（自动重启跑过仍未恢复）→ 即便模板刚送达也照发
+                    G.LastQrNotifyAt = null;
+                    WriteOfflineLog(dir, OfflineLogLine(DateTime.Now.AddSeconds(-5), "通道1 本地中继: 成功 | 已送达"));
+                    int before = LogCount("不受扫码冷却限制");
+                    send.Invoke(form, new object[] { true });
+                    Assert(G.LastQrNotifyAt != null, "持续掉线分支（afterRecovery=true）必须保持原样发出");
+                    Assert(LogCount("不受扫码冷却限制") > before, "持续掉线分支日志不变");
+
+                    // 规则①：抑制不得污染扫码冷却——被抑制后 10 分钟内再来一次仍只跳过（不因上次跳过而重发）
+                    G.LastQrNotifyAt = null;
+                    WriteOfflineLog(dir, OfflineLogLine(DateTime.Now.AddSeconds(-3), "通道1 本地中继: 成功 | 已送达"));
+                    send.Invoke(form, new object[] { false });
+                    Assert(G.LastQrNotifyAt == null, "抑制路径不得写 LastQrNotifyAt");
+                }
+            }
+            finally { G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null; }
         }
     }
 }

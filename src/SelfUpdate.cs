@@ -1,0 +1,499 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+
+// R66：管理器自更新（用户 2026-12-07 需求）
+//   ① 主界面「退出管理器」上方一个「检查更新」按钮；查到仓库新 release → 是/否弹窗；
+//   ② 是 → 下载 DDBOTManager.exe → 校验 size + sha256 → 关旧进程 → 原地替换 → 拉起；
+//   ③ 自动检查 7 天一次，时间落地 ddbot-manager.ini 的 LastManagerUpdateCheck；
+//   ④ 失败一律静默：只写日志，不弹窗、不阻塞 UI；所有网络都在后台线程（radio：绝不碰 UI 线程）。
+// R66.1（2026-12-08，用户「为什么还叫 beta」）：程序改名 DDBOTManager.exe + 版本资源去 Beta（66.0.0.0）；
+//   旧名 DDBOTManagerBeta.exe 走迁移（改名保留 *_prev-<ts>.exe，不删用户旧程序）。
+[assembly: System.Reflection.AssemblyVersion("66.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("66.2.0.0")]
+[assembly: System.Reflection.AssemblyTitle("DDBOT 管理器")]
+[assembly: System.Reflection.AssemblyProduct("DDBOT 管理器")]
+[assembly: System.Reflection.AssemblyDescription("DDBOT / NapCat 保活与掉线通知管理器")]
+
+namespace DDBOTManager
+{
+    internal static class SelfUpdate
+    {
+        public const int CheckIntervalDays = 7;
+        public const string AssetName = "DDBOTManager.exe";
+        // 旧名资产兜底：远端仓库历史上传的是 DDBOTManagerBeta.exe，改名过渡期两种都认
+        public const string LegacyAssetName = "DDBOTManagerBeta.exe";
+        public const string DefaultRepo = "XinkyWest/ddbot-manager-beta";
+        // 下载备用前缀（github.com release 资产本机恒不通，api.github.com 才通；镜像只代理 github.com）
+        const string DefaultDlMirror = "https://gh-proxy.com/";
+
+        /// <summary>一次检查/下载的结果。后台线程产出 → G.PendingSelfUpdate → UI 线程消费后清空。</summary>
+        public class Result
+        {
+            public string Stage = "";          // offer=待询问 / ready=已下载校验通过 / none=已最新 / skip=7天门禁跳过 / fail=失败(只日志)
+            public bool Manual;
+            public int LocalR;
+            public int RemoteR;
+            public string Tag = "";
+            public string ReleaseName = "";
+            public long AssetSize;
+            public string AssetDigest = "";    // 已剥离 sha256: 前缀的小写 hex（可为空）
+            public string AssetId = "";
+            public string AssetName = SelfUpdate.AssetName;
+            public string Url = "";
+            public string LocalPath = "";
+            public string Err = "";
+        }
+
+        static int busy;   // 0=空闲 1=检查/下载中（防重复入口）
+
+        public static bool Busy { get { return Thread.VolatileRead(ref busy) != 0; } }
+
+        public static string Repo()
+        {
+            string r = G.CfgGet("ManagerRepo");
+            if (string.IsNullOrEmpty(r)) r = DefaultRepo;
+            return r.Trim();
+        }
+
+        /// <summary>本地版本号：① ini 覆盖键 ManagerLocalR（诊断/测试用）② AssemblyVersion.Major。</summary>
+        public static int LocalR()
+        {
+            string o = G.CfgGet("ManagerLocalR");
+            int v;
+            if (!string.IsNullOrEmpty(o) && int.TryParse(o.Trim(), out v) && v > 0) return v;
+            try { return Assembly.GetExecutingAssembly().GetName().Version.Major; }
+            catch { return 0; }
+        }
+
+        public static string LocalDisplay() { int r = LocalR(); return r > 0 ? ("R" + r) : "未知"; }
+
+        static string ExePath()
+        {
+            try { return Assembly.GetExecutingAssembly().Location; }
+            catch { return ""; }
+        }
+
+        static long LocalExeSize()
+        {
+            try { string p = ExePath(); if (p != "" && File.Exists(p)) return new FileInfo(p).Length; }
+            catch { }
+            return 0;
+        }
+
+        static int ParseR(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            System.Text.RegularExpressions.Match m =
+                System.Text.RegularExpressions.Regex.Match(s, @"(?i)\br\s*(\d+)");
+            if (!m.Success) return 0;
+            int v;
+            return int.TryParse(m.Groups[1].Value, out v) ? v : 0;
+        }
+
+        static string NormDigest(string d)
+        {
+            if (string.IsNullOrEmpty(d)) return "";
+            d = d.Trim().ToLowerInvariant();
+            if (d.StartsWith("sha256:")) d = d.Substring(7);
+            return d;
+        }
+
+        static string Str(Dictionary<string, object> d, string k)
+        {
+            if (d == null || !d.ContainsKey(k) || d[k] == null) return "";
+            return Convert.ToString(d[k]);
+        }
+
+        static bool Flag(Dictionary<string, object> d, string k)
+        {
+            if (d == null || !d.ContainsKey(k) || d[k] == null) return false;
+            try { return Convert.ToBoolean(d[k]); } catch { return false; }
+        }
+
+        static long Long(Dictionary<string, object> d, string k)
+        {
+            if (d == null || !d.ContainsKey(k) || d[k] == null) return 0;
+            try { return Convert.ToInt64(d[k]); } catch { return 0; }
+        }
+
+        static bool TryGetLastCheck(out DateTime last)
+        {
+            last = DateTime.MinValue;
+            string s = G.CfgGet("LastManagerUpdateCheck");
+            if (string.IsNullOrEmpty(s)) return false;
+            return DateTime.TryParse(s.Trim(), out last);
+        }
+
+        static void PostResult(Result r)
+        {
+            lock (G.ResLock) { G.PendingSelfUpdate = r; }
+        }
+
+        // ====== 入口：手动(true) / 自动(false)。手动不受 7 天门禁限制 ======
+        public static void StartCheck(bool manual, bool force = false)
+        {
+            if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
+            {
+                G.Log("【更新】上一个检查/下载还在进行，忽略本次" + (manual ? "手动" : "自动") + "请求");
+                return;
+            }
+            bool m = manual, f = force;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    Result r = DoCheck(m, f);
+                    if (r.Stage == "offer") PostResult(r);
+                }
+                catch (Exception ex)
+                {
+                    G.Log("【更新】检查异常（已静默）：" + ex.Message);
+                }
+                finally { Interlocked.Exchange(ref busy, 0); }
+            });
+        }
+
+        /// <summary>同步执行一次检查（探针与 StartCheck 共用；返回结果，其中 Stage 说明结局）。</summary>
+        public static Result DoCheck(bool manual, bool force = false)
+        {
+            Result r = new Result();
+            r.Manual = manual;
+            r.LocalR = LocalR();
+            r.AssetName = AssetName;
+
+            // 7 天门禁（只约束自动检查；R66.2：登录成功后的定向重查用 force 放行，且门禁命中不再单独刷一行日志）
+            if (!manual && !force)
+            {
+                DateTime last;
+                if (TryGetLastCheck(out last))
+                {
+                    double days = (DateTime.Now - last).TotalDays;
+                    if (days < CheckIntervalDays)
+                    {
+                        r.Stage = "skip";   // R66.2：门禁命中静默（曾刷「距今 0.0 天」噪音），不再记日志
+                        return r;
+                    }
+                }
+            }
+
+            string repo = Repo();
+            string url = "https://api.github.com/repos/" + repo + "/releases?per_page=20";
+            G.Log("【更新】" + (manual ? "手动" : "自动") + "检查更新：本地 " + LocalDisplay() + "，仓库 " + repo);
+
+            string body = Net.GitHubApi(url, G.CfgGet("GithubToken"), G.CfgGet("GithubMirror"), 20000);
+            if (body == null)
+            {
+                r.Stage = "fail";
+                r.Err = string.IsNullOrEmpty(G.LastApiErr) ? "网络不可达（API 无响应）" : G.LastApiErr;
+                G.Log("【更新】检查失败（已静默，不弹窗）：" + r.Err);
+                return r;
+            }
+
+            // 解析 releases（JavaScriptSerializer 对数组返回 ArrayList，必须按 IEnumerable 走）
+            Dictionary<string, object> best = null;
+            int bestR = -1;
+            object root = null;
+            try { root = new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(body); }
+            catch (Exception ex) { r.Stage = "fail"; r.Err = "release JSON 解析失败：" + ex.Message; G.Log("【更新】" + r.Err); return r; }
+
+            IEnumerable list = root as IEnumerable;
+            if (list != null && !(root is string))
+            {
+                foreach (object it in list)
+                {
+                    Dictionary<string, object> d = it as Dictionary<string, object>;
+                    if (d == null) continue;
+                    if (Flag(d, "draft") || Flag(d, "prerelease")) continue;   // 草稿与预发布不参与自更新
+                    int rr = ParseR(Str(d, "tag_name"));
+                    if (rr == 0) rr = ParseR(Str(d, "name"));
+                    if (best == null || rr > bestR) { best = d; bestR = rr; }
+                }
+            }
+            if (best == null)
+            {
+                r.Stage = "fail";
+                r.Err = "仓库没有可用 release（0 条或全部草稿/预发布）";
+                G.Log("【更新】" + r.Err);
+                return r;
+            }
+
+            r.Tag = Str(best, "tag_name");
+            r.ReleaseName = Str(best, "name");
+            r.RemoteR = ParseR(r.Tag); if (r.RemoteR == 0) r.RemoteR = ParseR(r.ReleaseName);
+
+            object ao = best.ContainsKey("assets") ? best["assets"] : null;
+            IEnumerable assets = ao as IEnumerable;
+            if (assets != null && !(ao is string))
+            {
+                foreach (object a in assets)
+                {
+                    Dictionary<string, object> ad = a as Dictionary<string, object>;
+                    if (ad == null) continue;
+                    string an = Str(ad, "name");
+                    if (!string.Equals(an, AssetName, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(an, LegacyAssetName, StringComparison.OrdinalIgnoreCase)) continue;
+                    r.AssetSize = Long(ad, "size");
+                    r.AssetDigest = NormDigest(Str(ad, "digest"));
+                    r.AssetId = Str(ad, "id");
+                    r.AssetName = Str(ad, "name");
+                    r.Url = Str(ad, "browser_download_url");
+                    break;
+                }
+            }
+
+            // 新版本判定：优先 R 号比较；任一端取不到 R 号时退化为「资产 size 与本地 exe size 比对」
+            bool newer;
+            string why;
+            if (r.RemoteR > 0 && r.LocalR > 0)
+            {
+                newer = r.RemoteR > r.LocalR;
+                why = "R 号比较（远端 R" + r.RemoteR + " vs 本地 R" + r.LocalR + "）";
+            }
+            else
+            {
+                long ls = LocalExeSize();
+                newer = (r.AssetSize > 0 && ls > 0 && r.AssetSize != ls);
+                why = "退化为资产大小比较（远端 " + r.AssetSize + " B vs 本地 " + ls + " B）";
+            }
+
+            // 只有真正查通才刷新检查时间（失败不消耗 7 天窗口）
+            G.CfgSet("LastManagerUpdateCheck", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            try { Util.SaveCfg(); } catch (Exception ex) { G.Log("【更新】写入检查时间失败：" + ex.Message); }
+
+            if (newer && r.Url != "")
+            {
+                r.Stage = "offer";
+                G.Log("【更新】发现新版本 " + r.Tag + "（" + why + "，资产 " + r.AssetSize + " B，sha256 " +
+                         (r.AssetDigest == "" ? "无" : r.AssetDigest.Substring(0, Math.Min(16, r.AssetDigest.Length))) + "）");
+            }
+            else
+            {
+                r.Stage = "none";
+                if (r.Url == "") G.Log("【更新】远端 " + r.Tag + " 里没有 " + AssetName + "，跳过（" + why + "）");
+                else G.Log("【更新】已是最新（" + why + "），无需更新");
+            }
+            return r;
+        }
+
+        // ====== 用户选“是” → 后台下载 + 校验 ======
+        public static void StartDownload(Result r)
+        {
+            if (r == null) return;
+            if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
+            {
+                G.Log("【更新】有其它下载/检查在进行，取消本次更新下载");
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { DoDownload(r); }
+                catch (Exception ex) { FailDownload(r, "下载异常：" + ex.Message); }
+                finally { Interlocked.Exchange(ref busy, 0); }
+            });
+        }
+
+        static void FailDownload(Result r, string why)
+        {
+            Result f = new Result();
+            f.Stage = "fail"; f.Manual = r.Manual; f.LocalR = r.LocalR; f.RemoteR = r.RemoteR;
+            f.Tag = r.Tag; f.Err = why;
+            G.Log("【更新】下载失败（已静默）：" + why);
+            PostResult(f);
+        }
+
+        /// <summary>下载到同目录 DDBOTManager.new.exe 并校验 size+sha256；成功把 Stage 置 ready 投递给 UI。</summary>
+        public static void DoDownload(Result r)
+        {
+            string dir = Path.GetDirectoryName(ExePath());
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                FailDownload(r, "取不到程序所在目录");
+                return;
+            }
+            string tmp = Path.Combine(dir, AssetName.Replace(".exe", ".new.exe"));
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+
+            // 进度日志节流：每跨越 10% 才记一行（流式下载约 120 行进度会淹没主窗日志）
+            int lastPct = -1;
+            Action<string> progressLog = delegate(string m)
+            {
+                System.Text.RegularExpressions.Match mm = System.Text.RegularExpressions.Regex.Match(m, @"进度\s*(\d+)%");
+                if (mm.Success)
+                {
+                    int pct2 = 0;
+                    if (int.TryParse(mm.Groups[1].Value, out pct2))
+                    {
+                        if (lastPct >= 0 && pct2 / 10 == lastPct / 10) return;
+                        lastPct = pct2;
+                    }
+                }
+                G.Log("【更新】" + m);
+            };
+            G.Log("【更新】开始下载 " + r.Tag + " → " + tmp);
+            bool ok = false;
+            string lastErr = "";
+
+            // 渠道①：GitHub API 资产端点（api.github.com 本机可达；带 Accept: octet-stream，token 会作为 Bearer 带上）
+            if (r.AssetId != "")
+            {
+                try
+                {
+                    Dictionary<string, string> hdr = new Dictionary<string, string>();
+                    hdr["Accept"] = "application/octet-stream";
+                    Net.FastDownload("https://api.github.com/repos/" + Repo() + "/releases/assets/" + r.AssetId,
+                                     tmp, "DDBOT-Manager/" + LocalDisplay(), hdr, G.CfgGet("GithubToken"),
+                                     progressLog, "管理器");
+                    ok = true;
+                }
+                catch (Exception ex) { lastErr = "API 资产下载失败：" + ex.Message; G.Log("【更新】" + lastErr); }
+            }
+
+            // 渠道②：镜像前缀 + browser_download_url（github.com 资产直连本机恒不通）
+            if (!ok && r.Url != "")
+            {
+                string mir = G.CfgGet("GithubMirror");
+                if (string.IsNullOrEmpty(mir) || !mir.StartsWith("http")) mir = DefaultDlMirror;
+                mir = mir.TrimEnd('/') + "/";
+                try
+                {
+                    Net.FastDownload(mir + r.Url, tmp, "DDBOT-Manager/" + LocalDisplay(), null, "",
+                                     progressLog, "管理器");
+                    ok = true;
+                }
+                catch (Exception ex) { lastErr = "镜像下载失败：" + ex.Message; G.Log("【更新】" + lastErr); }
+            }
+
+            if (!ok)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                FailDownload(r, "全部下载渠道失败（" + lastErr + "）");
+                return;
+            }
+
+            // 双闸校验：size 一致 + sha256 一致（远端没给 digest 时只校验 size，日志如实说明）
+            long got = 0; try { got = new FileInfo(tmp).Length; } catch { }
+            if (r.AssetSize > 0 && got != r.AssetSize)
+            {
+                try { File.Delete(tmp); } catch { }
+                FailDownload(r, "大小校验失败（期望 " + r.AssetSize + " B，实际 " + got + " B）");
+                return;
+            }
+            string sha = Sha256File(tmp);
+            if (r.AssetDigest != "" && !string.Equals(sha, r.AssetDigest, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(tmp); } catch { }
+                FailDownload(r, "sha256 校验失败（期望 " + r.AssetDigest + "，实际 " + sha + "）");
+                return;
+            }
+
+            G.Log("【更新】下载完成并校验通过：大小 " + got + " B，sha256 " +
+                     (sha.Length >= 16 ? sha.Substring(0, 16) : sha) +
+                     (r.AssetDigest == "" ? "（远端无 digest，仅校验大小）" : "（与远端 digest 一致）"));
+
+            Result ready = new Result();
+            ready.Stage = "ready"; ready.Manual = r.Manual; ready.LocalR = r.LocalR; ready.RemoteR = r.RemoteR;
+            ready.Tag = r.Tag; ready.AssetSize = got; ready.AssetDigest = sha; ready.LocalPath = tmp;
+            PostResult(ready);
+        }
+
+        static string Sha256File(string p)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder(h.Length * 2);
+                    foreach (byte b in h) sb.Append(b.ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>改名迁移：同目录残留的旧名 exe（DDBOTManagerBeta.exe）改名保留为 DDBOTManagerBeta_prev-&lt;ts&gt;.exe。
+        /// 返回改名后的完整路径；无旧名、或旧名就是当前进程时返回空串（运行中的自己不能改名）。</summary>
+        public static string MigrateLegacyName()
+        {
+            try
+            {
+                string self = ExePath();
+                if (self == null || self == "") return "";
+                string dir = Path.GetDirectoryName(self);
+                if (dir == null || dir == "") return "";
+                string legacy = Path.Combine(dir, LegacyAssetName);
+                if (!File.Exists(legacy)) return "";
+                if (string.Equals(Path.GetFullPath(legacy), Path.GetFullPath(self), StringComparison.OrdinalIgnoreCase))
+                {
+                    G.Log("【改名】当前运行的就是旧文件名，本次不改名（旧文件退出后由下次启动处理）");
+                    return "";
+                }
+                string prev = Path.Combine(dir, Path.GetFileNameWithoutExtension(LegacyAssetName)
+                    + "_prev-" + DateTime.Now.ToString("yyyyMMddHHmmss") + ".exe");
+                File.Move(legacy, prev);
+                G.Log("【改名】旧文件名已保留为 " + Path.GetFileName(prev) + "（不删旧文件）");
+                return prev;
+            }
+            catch (Exception ex)
+            {
+                G.Log("【改名】旧文件改名失败：" + ex.Message);
+                return "";
+            }
+        }
+
+        // ====== 替换：写一个独立 PowerShell 脚本等旧进程退出→Move→重启，然后由调用方 SafeExit ======
+        public static bool LaunchUpdater(string newExe)
+        {
+            try
+            {
+                string target = ExePath();
+                string dir = Path.GetDirectoryName(target);
+                string ps1 = Path.Combine(dir, "selfupdate_apply.ps1");
+                int pid = Process.GetCurrentProcess().Id;
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+                sb.AppendLine("$src = '" + newExe.Replace("'", "''") + "'");
+                sb.AppendLine("$dst = '" + target.Replace("'", "''") + "'");
+                sb.AppendLine("$n = 0");
+                sb.AppendLine("while (Get-Process -Id " + pid + " -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500; $n++; if ($n -gt 240) { break } }");
+                sb.AppendLine("$ok = $false");
+                sb.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
+                sb.AppendLine("  try { Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; $ok = $true; break }");
+                sb.AppendLine("  catch { Start-Sleep -Milliseconds 700 }");
+                sb.AppendLine("}");
+                sb.AppendLine("$legacy = Join-Path (Split-Path -Parent $dst) 'DDBOTManagerBeta.exe'");
+                sb.AppendLine("if ($ok -and (Test-Path -LiteralPath $legacy)) { try { $prev = Join-Path (Split-Path -Parent $dst) ([IO.Path]::GetFileNameWithoutExtension($legacy) + '_prev-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.exe'); Move-Item -LiteralPath $legacy -Destination $prev -Force -ErrorAction Stop } catch { } }");
+                sb.AppendLine("if ($ok) { Start-Process -FilePath $dst }");
+                sb.AppendLine("Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue");
+                File.WriteAllText(ps1, sb.ToString(), new UTF8Encoding(true));   // PS 5.1 需要 BOM
+
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + ps1 + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                if (G.SuppressProcessLaunch)
+                {
+                    G.Log("【更新】替换脚本已生成（测试模式，抑制启动）：" + ps1);
+                    return true;
+                }
+                Process.Start(psi);
+                G.Log("【更新】替换脚本已启动（等待 PID " + pid + " 退出后替换并重启），管理器即将关闭");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                G.Log("【更新】启动替换脚本失败：" + ex.Message);
+                return false;
+            }
+        }
+    }
+}

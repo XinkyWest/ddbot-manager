@@ -1,4 +1,4 @@
-# NavProbe.ps1 -- 独立回归资产：侧栏导航单击切换验证（真实鼠标注入）。
+﻿# NavProbe.ps1 -- 独立回归资产：侧栏导航单击切换验证（真实鼠标注入）。
 # 复现用户场景"从其他窗口切回后单击 nav"：先把控制台切前台（主窗非前台），
 # 再单击目标 nav；用"目标页独有控件 IsWindowVisible"判定切换成功。
 # 用法：NavProbe.ps1（需要管理器实例已在运行、教程不在进行中）。
@@ -29,7 +29,7 @@ public static class NP
     public static string Cls(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
     public static IntPtr MainHwnd()
     {
-        string want = "DDBOT " + (char)0x7BA1 + (char)0x7406 + (char)0x5668 + " Beta";
+        string want = "DDBOT " + (char)0x7BA1 + (char)0x7406 + (char)0x5668 ;
         IntPtr f = IntPtr.Zero;
         EnumWindows(delegate(IntPtr h, IntPtr l)
         {

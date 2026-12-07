@@ -341,44 +341,55 @@ namespace DDBOTManager
 
         public static void AutoClearInvalidToken()
         {
-            // 🔴 防误杀（用户实测 Token 反复被清）：401 也可能来自网络中间设备/代理干扰，
-            // 不一定是 Token 失效——先单独直连轻量端点 rate_limit 重试验证一次：
-            //   重试 200 = 首次 401 是偶发（保留 Token，不清）；
-            //   重试 401 = 确认失效（清除并触发重新登录）；
-            //   重试网络失败(0/异常) = 无法确认（保留 Token，日志提示下次再验）。
+            // R66.2（用户 2026-12-08）：401 全链路只留一行状态——
+            //   「已失效 → 已清除 → 自动重新授权 → 本次用匿名/镜像继续」合并成一句，不再刷 4 行；
+            //   成功后任何分支都不得再出现「重新登录 / 授权作废 / 请点登录获取」这类指令式文案。
+            // 行为不变：先 rate_limit 复验防误杀（200=偶发保留 / 非 401=无法判定保留 / 401=确认清除）。
             string tok = G.CfgGet("GithubToken").Trim();
             if (tok.Length > 0)
             {
                 int code = RateLimitProbe != null ? RateLimitProbe(tok) : DefaultRateLimitProbe(tok);
                 if (code >= 200 && code < 300)
                 {
-                    G.Log("Token 重试验证通过（首次 401 疑似网络/代理干扰）——已保留 Token 不清除");
+                    G.Log("GitHub Token 复验通过（首次 401 疑似网络/代理干扰），已保留（" + Fingerprint(tok) + "）");
                     TokenInvalidWarned = false;
                     return;
                 }
                 if (code != 401)
                 {
-                    G.Log("Token 重试验证网络异常(HTTP " + code + ")——无法确认失效，已保留 Token（下次访问再验）");
+                    G.Log("GitHub Token 复验无法判定（HTTP " + code + "），已保留待下次校验（" + Fingerprint(tok) + "）");
                     return;
                 }
-                G.Log("Token 重试验证仍为 401，确认已失效（" + (tok.Length > 12 ? tok.Substring(0, 12) + "…" : tok) + "）");
             }
-            if (ConfigForm.SetTokenAndSave(""))
-                G.Log("失效 Token 已自动清除（ini + 输入框）——请点『登录获取』重新授权");
-            else
-                G.Log("失效 Token 清除失败（配置文件不可写或被占用），请手动清空后重新授权");
+            bool cleared = ConfigForm.SetTokenAndSave("");
+            string cid = Util.GetGithubClientId();
+            bool canAuto = cleared && cid.Length > 0;
+            G.Log(canAuto
+                ? "GitHub Token 已失效，已自动清除并开始重新授权（无需操作），本次查询用匿名/镜像继续"
+                : "GitHub Token 已失效" + (cleared ? "，已自动清除" : "（清除失败：配置不可写或被占用）")
+                  + "；未配置 Client ID，无法自动重新授权，本次查询用匿名/镜像继续");
+            if (!canAuto) return;
             G.Ui(delegate
             {
-                string cid = Util.GetGithubClientId();
-                if (cid.Length == 0)
-                {
-                    G.Log("未配置 GitHub Client ID，无法自动重新登录——请在版本更新页点『登录获取』按向导配置一次（之后即可全自动）");
-                    return;
-                }
-                if (G.DevFlowBusy) { G.Log("重新登录流程已在进行中，跳过自动触发"); return; }
-                G.Log("自动发起重新登录：浏览器将打开 GitHub 授权页（用户码见弹窗）");
-                StartDeviceFlow(cid);
+                if (G.DevFlowBusy) return;   // 已在授权中：不重复发起，也不另记一行
+                StartDeviceFlow(Util.GetGithubClientId());
             });
+        }
+
+        /// <summary>Token 指纹（R66.2）：日志只允许出现长度 + 前 8 位哈希，绝不出现原文/前缀。</summary>
+        internal static string Fingerprint(string tok)
+        {
+            if (string.IsNullOrEmpty(tok)) return "len=0";
+            try
+            {
+                byte[] h;
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                    h = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(tok));
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                for (int i = 0; i < 4; i++) sb.Append(h[i].ToString("x2"));
+                return "len=" + tok.Length + " sha8=" + sb.ToString();
+            }
+            catch { return "len=" + tok.Length; }
         }
 
         public static string GitHubApi(string url, string token, string mirror, int timeoutMs)
@@ -398,12 +409,11 @@ namespace DDBOTManager
                 if (code == 401)
                 {
                     saw401 = true;
-                    lastErr = "认证失败(HTTP 401)：Token 无效或已过期——请重新『登录获取』或清空 Token";
+                    lastErr = "认证失败(HTTP 401)：Token 无效或已过期";
                     if (a.Token.Length > 0 && IsGitHubApiUrl(a.Url) && !TokenInvalidWarned)
                     {
                         TokenInvalidWarned = true;
-                        G.Log("GitHub Token 已失效(401)：已自动清除并触发重新登录；本次查询继续用匿名/镜像完成。");
-                        AutoClearInvalidToken();
+                        AutoClearInvalidToken();   // R66.2：单行状态统一在 AutoClearInvalidToken 里记
                     }
                 }
                 else if (code == 403) lastErr = "API 拒绝(403)：匿名限流 60 次/时——稍后再试；部分镜像不支持 API";
@@ -422,7 +432,7 @@ namespace DDBOTManager
             if (saw401 && !TokenInvalidWarned && !string.IsNullOrEmpty(token))
             {
                 TokenInvalidWarned = true;
-                G.Log("GitHub Token 已失效(401)：本次已自动用匿名/镜像降级重试；请重新『登录获取』或清空 Token 后保存。");
+                AutoClearInvalidToken();   // R66.2：镜像渠道 401 也走同一行状态
             }
             return null;
         }
@@ -1299,10 +1309,10 @@ namespace DDBOTManager
                     while (DateTime.Now < deadline)
                     {
                         if (G.DevFlowCancel)
-                        { set(new DevFlowResult { Stage = "error", Msg = "已取消。重新点击「登录获取」可再次发起。" }); return; }
+                        { set(new DevFlowResult { Stage = "error", Msg = "已取消本次授权。" }); return; }
                         Thread.Sleep(interval * 1000);
                         if (G.DevFlowCancel)
-                        { set(new DevFlowResult { Stage = "error", Msg = "已取消。重新点击「登录获取」可再次发起。" }); return; }
+                        { set(new DevFlowResult { Stage = "error", Msg = "已取消本次授权。" }); return; }
                         string pbody = "client_id=" + Uri.EscapeDataString(clientId) + "&device_code=" + Uri.EscapeDataString(deviceCode)
                             + "&grant_type=urn:ietf:params:oauth:grant-type:device_code";
                         string pr = HttpPostForm("https://github.com/login/oauth/access_token", pbody, out code);
@@ -1313,7 +1323,7 @@ namespace DDBOTManager
                         string err = JsonStr(JsonGet(pd, "error"));
                         if (err == "authorization_pending") continue;
                         else if (err == "slow_down") interval += 5;
-                        else if (err == "expired_token") { set(new DevFlowResult { Stage = "error", Msg = "用户码已过期，请重新点击「登录获取」" }); return; }
+                        else if (err == "expired_token") { set(new DevFlowResult { Stage = "error", Msg = "用户码已过期，本次授权未完成" }); return; }
                         else if (err == "access_denied") { set(new DevFlowResult { Stage = "error", Msg = "已在浏览器中拒绝授权" }); return; }
                         else if (err.Length > 0) { set(new DevFlowResult { Stage = "error", Msg = "授权失败: " + err }); return; }
                     }

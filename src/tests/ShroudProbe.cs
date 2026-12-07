@@ -1,4 +1,4 @@
-// ShroudProbe.cs — 常驻回归资产：用**真实生产 exe** 的 Onboarding.ShroudForm 验证分层遮罩
+﻿// ShroudProbe.cs — 常驻回归资产：用**真实生产 exe** 的 Onboarding.ShroudForm 验证分层遮罩
 // 点击穿透（反射实例化：WFP 命中 / 屏幕像素 / 鼠标注入点击 6 项断言）。
 // 用法：cmd /c ShroudProbeBuild.bat 编译 → 运行（默认被测 ..\DDBOTManagerBeta.exe，
 // 或传参指定其它 exe 如正式版 DDBOTManager.exe）。改动遮罩/气泡相关代码后必跑。
@@ -30,7 +30,7 @@ namespace ShroudRealProbe
             try { SetProcessDPIAware(); } catch { }
             int fails = 0;
             string exe = args.Length > 0 ? args[0] : System.IO.Path.GetFullPath(
-                System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..\\DDBOTManagerBeta.exe"));
+                System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..\\DDBOTManager.exe"));
             Console.WriteLine("加载生产 exe: " + exe);
             Assembly asm = Assembly.LoadFrom(exe);
             Type shroudType = asm.GetType("DDBOTManager.Onboarding+ShroudForm", true);

@@ -18,7 +18,7 @@ using System.Runtime.InteropServices;
 
 public static class W
 {
-    public const string T_MAIN = "DDBOT \u7BA1\u7406\u5668 Beta";
+    public const string T_MAIN = "DDBOT \u7BA1\u7406\u5668";
     public const string T_DLG  = "\u65B0\u624B\u6559\u7A0B";
     public const string T_YES  = "\u662F";
     public const string T_NO   = "\u5426";
@@ -140,7 +140,7 @@ foreach ($yy in @(85, 110, 140, 260, 360, 450)) { foreach ($xx in @(178, 186, -3
 Write-Host ("main rect = " + $L + "," + $T + "," + $R + "," + $B + "  pts = " + $pts.Count)
 function SamplePts { $v = @(); foreach ($p in $pts) { $v += [W]::LumAt($p[0], $p[1]) }; return $v }
 function DiagShroud($tag) {
-    $proc = Get-Process DDBOTManagerBeta -EA SilentlyContinue | Select-Object -First 1
+    $proc = Get-Process DDBOTManager -EA SilentlyContinue | Select-Object -First 1
     if ($proc) { foreach ($s in [W]::TopsOf([uint32]$proc.Id)) { Write-Host ("  [" + $tag + "] " + $s) } }
     $h0 = [W]::WFP($pts[0][0], $pts[0][1])
     $hn = "?"
