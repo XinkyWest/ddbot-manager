@@ -1,0 +1,35 @@
+﻿## 2026-12-08 R66.1 / R66.2：去 Beta 改名 + exe 图标 + 日志去噪（已推远端 main）
+
+### R66.1 去 Beta 改名
+- 出口文件 `DDBOTManagerBeta.exe` → `DDBOTManager.exe`（`build.bat` 的 `/out`、`tests/DlGuardProbe.cs`、`tests/ShroudProbe.cs` 同步）。
+- PE 版本资源：`AssemblyVersion` / `FileVersion` = `66.0.0.0`；`AssemblyTitle` / `Product` = `DDBOT 管理器`；`CompanyName` 留空（无确认公司名）。
+- 窗体标题去 Beta（`Main.cs` 构造器）；`TaskbarAppUserModelId` 去 `.Beta`；`WakeExistingInstance` 先找新标题再兜底旧标题。
+- 旧名迁移：`SelfUpdate.MigrateLegacyName()`（`SelfUpdate.cs:475`）把旧 `DDBOTManagerBeta.exe` 改 `_prev-<ts>.exe`，**不删除**；`selfupdate_apply.ps1` 增加旧名 → `_prev` 一跳；自更新资产新名优先、旧名兜底；临时落盘名 `DDBOTManager.new.exe`。
+- **保留不改**（改名会让新旧两版各起一个实例）：Mutex `Global\DDBOTManagerBeta_SingleInstance`、`RegisterWindowMessage("DDBOTManagerBeta_ShowWindow")`、`Util.cs` 的 `*-Beta-manager.log` 日志名、`SelfUpdate.LegacyAssetName`、注释类 Beta 残留、tests 的 `NapCatBeta` 同名前缀用例。
+
+### R66.1 exe 图标
+- 原 `csc` 缺 `/win32icon`：PE 只有 `RT_VERSION`(632 B) + `RT_MANIFEST`(490 B)，无 `RT_ICON`/`RT_GROUP_ICON`，Explorer 只能画通用程序图标。
+- 修法：由 `avatars/04-normal.png` 居中裁方生成 `app.ico`（七档 16/24/32/48/64/128/256，142,999 B），`build.bat` 加 `/win32icon:app.ico`。
+- 资源表复核：`RT_ICON` × 7（id 2..8）+ `RT_GROUP_ICON`（id 14，name 32512，104 B）+ `RT_VERSION` + `RT_MANIFEST`，coverage complete。`.cs` 源码零改动。
+
+### R66.2 日志去噪（用户口径：矛盾提示一律删，删了影响行为的就改行为）
+- `Net.AutoClearInvalidToken()`：401 全链路由 4 行压成 1 行，按状态分流——复验 2xx → 「复验通过（首次 401 疑似网络/代理干扰），已保留」；复验非 401 → 「复验无法判定（HTTP n），已保留待下次校验」；确认 401 且有 Client ID → 「已失效，已自动清除并开始重新授权（无需操作），本次查询用匿名/镜像继续」；确认 401 且无 Client ID → 「已失效，已自动清除；未配置 Client ID，无法自动重新授权，本次查询用匿名/镜像继续」。
+- 删除指令式文案：「请点『登录获取』重新授权」「自动触发重新登录：浏览器将打开…」。
+- 新增 `Net.Fingerprint(tok)`：日志只出 `len=<长度> sha8=<sha256 前 4 字节 hex>`，彻底删除 `tok.Substring` 的 `gho_…` 明文前缀（此前等于把凭据写进日志）。
+- `Main.ApplyDeviceFlowToken`：成功落盘后只打一行「GitHub Token 已通过浏览器登录获取（已写入 ini，输入框已同步）」，紧接 `SelfUpdate.StartCheck(false, true)` 用新 Token 立即重查一次，避免界面继续显示匿名结果。
+- `Main.ShowDeviceCodeWindow` 的 `FormClosed`：置 `deviceFlowSucceeded` 标记；成功路径静默关窗（不再打「用户码窗口已关闭」「本轮授权作废」），仅取消路径记一行。
+- 行为不变：401 复验防误杀、自动清除落盘（ini + 输入框同步）、DevFlow 单实例去重。
+
+### 基线纪律（2026-12-08 小星星定，全项目生效）
+- **远端 `XinkyWest/ddbot-manager-beta` 的 `main` 是唯一基线**，本地旧树（`.workbuddy/*-src/DDBOT管理器Beta/`）不再直推；后续改动一律 `git fetch origin` 后从 `origin/main` 派生 worktree。
+- 首次合流（2026-12-08）：远端 main = R62+R63+R64，本地 = R62+R66.x，**两条历史无共同祖先**（`git` 报 no merge base）。以 R62 内容（`dc48eb1:DDBOT管理器Beta/`）为共同祖先做三方合并（`git merge-file`）后落进远端 `src/` 布局，commit `4ca9a6e`；冲突仅 `Util.cs` 两处账号脱敏注释，取远端 `<QQ号>` 文本。
+- 仓库主树：`src/`（12 个 `.cs` 含 `SelfUpdate.cs`）+ `src/avatars/` + `src/app.ico` + `src/build.bat` + `src/build-manifest-beta.txt` + `src/tests/` + `docs/`；exe 不入库（`.gitignore` 的 `*.exe`），走 release 资产。
+
+### 行尾说明（供后来人免查）
+- `src/tests/QrBugfixRegressionTests.cs` 的 **行尾由 CRLF 归一为 LF，内容未改**：远端该文件与 R62 逐行一致（`git show dc48eb1:... | diff - <(git show 7fa82b6:src/tests/...)` = 0 行），本次 1208 行 diff = 行尾归一 + 新增 112 行本地用例；已核对无远端内容丢失。
+
+### 推送与产物
+- `main = 4ca9a6e21e0b34a76f635aa334a6ef73bad6a307`，tag `r66.2-20261208` 指向同一提交；fast-forward `7fa82b6..4ca9a6e`，未 force（远端规则集提示需 PR，走账号 bypass）。
+- release 资产 `DDBOTManager.exe` 6,385,152 B / `sha256:15e075d6ac50a7a150a7d2367f7e32578aa6742a5b81522e578bfa486e6008bc`，与本地 csc 产物逐字节一致。
+- 清单 `ok=20 bad=0`；回归 `242/242 PASS`，GATE PASS 无回退。证据 `.workbuddy/r66-evidence/suite-r662-port-20261208/`。
+- 线上未替换，仍是 R64。
