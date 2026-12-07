@@ -346,18 +346,63 @@ namespace DDBOTManager
             }
             else
             {
-                // R63（#4888-2 ②）：上游 NapNeko/NapCatQQ 已清空（size 1KB / releases 0 条 / latest 404）。
-                // 「查不到版本」不是网络问题，必须说清是上游停更——绝不写成「已是最新」，也不用含糊的「查询失败」糊过去。
-                bool napUpstreamGone = napBody != null || (napRelErr != null && napRelErr.IndexOf("404") >= 0);
-                if (napUpstreamGone)
-                    lines.Add("NapCat  上游已停止维护（仓库已清空，0 个 release），无法检查更新；本地实况：" + napSelfCheck
-                        + "——换版本请点『手动更新』填 URL 或本地 zip");
-                else
-                    lines.Add("NapCat  查询失败（" + napRelErr + "）；本地实况：" + napSelfCheck
-                        + "——可点『手动更新』填 URL 或本地 zip");
-                G.Log(string.Format("  NapCat：napBody={0} / napRel={1} / napRelErr={2} ⇒ 判定={3}",
-                    napBody == null ? "null" : napBody.Length + "B", napRel.Length, napRelErr ?? "",
-                    napUpstreamGone ? "上游停更" : "查询失败"));
+                // R64：官方源为空 → 回落备源仓库（默认 XinkyWest/NapCatQQ 自建编译产物）。
+                // 只取最新一份；安装仍走 NapInstallThread 的备份/替换流程，不覆盖正在用的 NapCat。
+                string fbRepo = G.CfgGet("NapCatFallbackRepo");
+                if (!string.IsNullOrEmpty(fbRepo))
+                {
+                    string fbErr = null;
+                    try
+                    {
+                        string fbBody = Net.GitHubApi("https://api.github.com/repos/" + fbRepo + "/releases?per_page=10", cfgToken, mirror, 30000);
+                        fbErr = G.LastApiErr;
+                        object[] fbRel = Net.JsonArr(fbBody == null ? null : Net.JsonArray(fbBody));
+                        foreach (object ro in fbRel)
+                        {
+                            Dictionary<string, object> fr = Net.JsonObj(ro);
+                            if (fr == null) continue;
+                            var fassets = Net.JsonArr(Net.JsonGet(fr, "assets")).Select(o => Net.JsonObj(o)).Where(d => d != null).ToList();
+                            var fasset = fassets.FirstOrDefault(a => Net.JsonStr(Net.JsonGet(a, "name")) == "NapCat.Shell.zip");
+                            if (fasset == null) fasset = fassets.FirstOrDefault(a => { string n = Net.JsonStr(Net.JsonGet(a, "name")); return n.StartsWith("NapCat.") && n.EndsWith(".zip"); });
+                            if (fasset == null) continue;
+                            string ftag = Net.JsonStr(Net.JsonGet(fr, "tag_name"));
+                            napList.Add(new VerEntry
+                            {
+                                Label = "NapCat " + ftag + "·备源",
+                                Tag = ftag,
+                                ZipUrl = Net.JsonStr(Net.JsonGet(fasset, "browser_download_url")),
+                                PanUrls = new string[0],
+                                Date = TrimDate(Net.JsonGet(fr, "published_at"))
+                            });
+                            break;   // 只取最新一份，不铺历史
+                        }
+                        if (napList.Count > 0)
+                        {
+                            napLatest = napList[0].Tag;
+                            lines.Add(string.Format("NapCat 当前: {0}  最新: {1}（官方源已停更，已回落备源 {2}，仅列最新一份）",
+                                string.IsNullOrEmpty(napLocal) ? "未知" : napLocal, napLatest, fbRepo));
+                            G.Log("  NapCat：官方源为空 → 回落备源 " + fbRepo + "，取到 " + napLatest);
+                        }
+                        else
+                            G.Log("  NapCat：官方源为空，备源 " + fbRepo + " 无可用 NapCat*.zip（" + (fbErr ?? "无 release") + "）");
+                    }
+                    catch (Exception exFb) { G.Log("  NapCat：备源查询异常 " + exFb.Message); }
+                }
+                if (napList.Count == 0)
+                {
+                    // R63（#4888-2 ②）：上游 NapNeko/NapCatQQ 已清空（size 1KB / releases 0 条 / latest 404）。
+                    // 「查不到版本」不是网络问题，必须说清是上游停更——绝不写成「已是最新」，也不用含糊的「查询失败」糊过去。
+                    bool napUpstreamGone = napBody != null || (napRelErr != null && napRelErr.IndexOf("404") >= 0);
+                    if (napUpstreamGone)
+                        lines.Add("NapCat  上游已停止维护（仓库已清空，0 个 release），无法检查更新；本地实况：" + napSelfCheck
+                            + "——换版本请点『手动更新』填 URL 或本地 zip");
+                    else
+                        lines.Add("NapCat  查询失败（" + napRelErr + "）；本地实况：" + napSelfCheck
+                            + "——可点『手动更新』填 URL 或本地 zip");
+                    G.Log(string.Format("  NapCat：napBody={0} / napRel={1} / napRelErr={2} ⇒ 判定={3}",
+                        napBody == null ? "null" : napBody.Length + "B", napRel.Length, napRelErr ?? "",
+                        napUpstreamGone ? "上游停更" : "查询失败"));
+                }
             }
             vl.Nap = napList;
 
