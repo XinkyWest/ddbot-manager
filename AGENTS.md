@@ -1,4 +1,4 @@
-﻿## 2026-12-08 R66.1 / R66.2：去 Beta 改名 + exe 图标 + 日志去噪（已推远端 main）
+## 2026-12-08 R66.1 / R66.2：去 Beta 改名 + exe 图标 + 日志去噪（已推远端 main）
 
 ### R66.1 去 Beta 改名
 - 出口文件 `DDBOTManagerBeta.exe` → `DDBOTManager.exe`（`build.bat` 的 `/out`、`tests/DlGuardProbe.cs`、`tests/ShroudProbe.cs` 同步）。
@@ -33,3 +33,17 @@
 - release 资产 `DDBOTManager.exe` 6,385,152 B / `sha256:15e075d6ac50a7a150a7d2367f7e32578aa6742a5b81522e578bfa486e6008bc`，与本地 csc 产物逐字节一致。
 - 清单 `ok=20 bad=0`；回归 `242/242 PASS`，GATE PASS 无回退。证据 `.workbuddy/r66-evidence/suite-r662-port-20261208/`。
 - 线上未替换，仍是 R64。
+
+## 2026-12-09 R66.3：日志去噪落地到 main（文案 4 处）
+
+### 落地内容（按小星星裁决，以 main 现有行文为准重新落地，不搬旧树）
+- `src/Net.cs` 无 Client ID 分支尾部补可执行指引：「（可在「版本更新」页点「登录获取」按向导填写后重新授权）」。
+- `src/Net.cs` 401 分支：`认证失败(HTTP 401)：Token 无效或已过期` → `认证失败(HTTP 401)：Token 已失效并自动清除，正在后台重新授权`（一处修好 `Versions.cs` 三个消费点）。
+- `src/Onboarding.cs` 教程 Token 验证失败日志：删除指令式尾巴「，请按遮罩引导操作」。
+- `src/Net.cs` Device Flow `授权失败`：保留协议错误码原文（不做中文映射），追加两条守卫——`err` 为 null/空/纯空白时只写「授权失败」（不输出带冒号的空尾巴）；`err` 超 200 字符截断到 200 并加 `…`，避免 MessageBox 被撑爆。
+
+### 产物与验证
+- csc 直调（`/win32icon:app.ico` 保留）：`DDBOTManager.exe` 6,385,152 B / FileVersion `66.2.0.0`（PE 版本资源未随文案改动变更）。
+- 回归 `TOTAL=242 PASS=242 FAIL=0`；GATE PASS 无回退。
+- 推送方式 fast-forward，未 force；worktree `r663-main` 用完即删。
+- 线上仍是旧版，未替换。

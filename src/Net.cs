@@ -367,7 +367,7 @@ namespace DDBOTManager
             G.Log(canAuto
                 ? "GitHub Token 已失效，已自动清除并开始重新授权（无需操作），本次查询用匿名/镜像继续"
                 : "GitHub Token 已失效" + (cleared ? "，已自动清除" : "（清除失败：配置不可写或被占用）")
-                  + "；未配置 Client ID，无法自动重新授权，本次查询用匿名/镜像继续");
+                  + "；未配置 Client ID，无法自动重新授权，本次查询用匿名/镜像继续（可在「版本更新」页点「登录获取」按向导填写后重新授权）");
             if (!canAuto) return;
             G.Ui(delegate
             {
@@ -409,7 +409,7 @@ namespace DDBOTManager
                 if (code == 401)
                 {
                     saw401 = true;
-                    lastErr = "认证失败(HTTP 401)：Token 无效或已过期";
+                    lastErr = "认证失败(HTTP 401)：Token 已失效并自动清除，正在后台重新授权";
                     if (a.Token.Length > 0 && IsGitHubApiUrl(a.Url) && !TokenInvalidWarned)
                     {
                         TokenInvalidWarned = true;
@@ -1325,7 +1325,13 @@ namespace DDBOTManager
                         else if (err == "slow_down") interval += 5;
                         else if (err == "expired_token") { set(new DevFlowResult { Stage = "error", Msg = "用户码已过期，本次授权未完成" }); return; }
                         else if (err == "access_denied") { set(new DevFlowResult { Stage = "error", Msg = "已在浏览器中拒绝授权" }); return; }
-                        else if (err.Length > 0) { set(new DevFlowResult { Stage = "error", Msg = "授权失败: " + err }); return; }
+                        else if ((err ?? "").Length > 0)
+                        {
+                            string em = err.Trim();
+                            if (em.Length > 200) em = em.Substring(0, 200) + "…";
+                            set(new DevFlowResult { Stage = "error", Msg = em.Length == 0 ? "授权失败" : "授权失败: " + em });
+                            return;
+                        }
                     }
                     set(new DevFlowResult { Stage = "error", Msg = "未在时限内完成授权（超时 15 分钟）" });
                 }
