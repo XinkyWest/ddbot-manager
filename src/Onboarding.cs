@@ -825,7 +825,7 @@ namespace DDBOTManager
                                 {
                                     string resp = Net.GitHubApi("https://api.github.com/rate_limit", t, "", 8000);
                                     if (resp != null) { tokenValidated = true; G.Log("教程：GitHub Token 验证通过，进入下一步"); }
-                                    else G.Log("教程：GitHub Token 验证未通过（失效已自动清除并触发重新登录）");
+                                    else G.Log("教程：GitHub Token 验证未通过（已自动清除并开始后台重新授权）");
                                     tokenChecking = false;
                                 });
                             }

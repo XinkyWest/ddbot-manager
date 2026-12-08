@@ -47,3 +47,21 @@
 - 回归 `TOTAL=242 PASS=242 FAIL=0`；GATE PASS 无回退。
 - 推送方式 fast-forward，未 force；worktree `r663-main` 用完即删。
 - 线上仍是旧版，未替换。
+
+## 2026-12-09 R66.4：干净克隆可自证（文案 1 处 + 两份外部数据入库）
+
+### 债 1：`src/Onboarding.cs` 教程 Token 验证失败日志
+- 改前：`教程：GitHub Token 验证未通过（失效已自动清除并触发重新登录）`
+- 改后：`教程：GitHub Token 验证未通过（已自动清除并开始后台重新授权）`
+- 运行时 `重新登录` 残留仅 QQ 扫码登录功能（`Main.cs` 4 处、`SubsPage.cs` 5 处），属 R62「重新登录QQ」功能文案，非授权提示，经用户裁决保留。
+
+### 债 2：干净克隆必现 1 FAIL → 走方案 A（数据入库）
+- 根因：`AUTO-R35-020` 需要 `docs/evidence/20261026-r35/docs/expected-command-cases.json`（被 `.gitignore` 的 `evidence/` 排除）；`GATE` 需要 `.workbuddy/p0-baseline/results-baseline.json`（被 `.gitignore` 的 `.workbuddy/` 排除）→ 干净克隆既缺清单又缺基线，只能报 1 FAIL + `GATE SKIP`。
+- 处置：两份文件入库（`git add -f` 绕过忽略规则）——清单 14,869 B / `d11f5797ab7a39f7`、基线 42,632 B / `c03fd7f7ce40faf1`；均已扫描：无凭据、无本机绝对路径、无邮箱/IP。基线 225 条全 PASS，`AUTO-R35-020` 已是 PASS，无需改基线数字。
+- 注意：两文件已强制跟踪，后续重新生成需 `git add -f`，否则改动不会进提交。
+
+### 验证
+- 本机 worktree 回归：`TOTAL=242 PASS=242 FAIL=0` / `GATE PASS: 无回退`。
+- 干净 `git clone` 全新目录回归：`TOTAL=242 PASS=242 FAIL=0` / `GATE PASS`（自证成立，不再需要外部数据）。
+- fast-forward 推送，未 force；worktree 与 clone 目录用完即删。
+- 线上仍是旧版，未替换。

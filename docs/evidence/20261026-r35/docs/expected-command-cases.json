@@ -1,0 +1,676 @@
+{
+  "source": "Official commands docs snapshot; examples allow equivalent documented option ordering and explicit defaults",
+  "cases": [
+    {
+      "family": "watch",
+      "values": {
+        "id": "1",
+        "site": "bilibili",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch 1"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "6655",
+        "site": "douyu",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s douyu 6655"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "xiaoleyan",
+        "site": "huya",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s huya xiaoleyan"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "1",
+        "site": "acfun",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s acfun 1"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "UCvEX2UICvFAa_T6pqizC20g",
+        "site": "youtube",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s youtube UCvEX2UICvFAa_T6pqizC20g"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "5462373877",
+        "site": "weibo",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s weibo 5462373877"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "sample_user",
+        "site": "twitcasting",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s twitcasting sample_user"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "sampleuser",
+        "site": "twitter",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s twitter sampleuser"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "sample123",
+        "site": "douyin",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/watch -s douyin sample123"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "1",
+        "site": "bilibili",
+        "private": false,
+        "news": true
+      },
+      "expected_example": "/watch -t news 1"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "1",
+        "site": "bilibili",
+        "private": true,
+        "news": true,
+        "group": "123456"
+      },
+      "expected_example": "/watch -g 123456 -t news 1"
+    },
+    {
+      "family": "watch",
+      "values": {
+        "id": "@example",
+        "site": "youtube",
+        "private": true,
+        "news": true,
+        "group": "123456"
+      },
+      "expected_example": "/watch -g 123456 -s youtube -t news @example"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "1",
+        "site": "bilibili",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch 1"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "6655",
+        "site": "douyu",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s douyu 6655"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "xiaoleyan",
+        "site": "huya",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s huya xiaoleyan"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "1",
+        "site": "acfun",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s acfun 1"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "UCvEX2UICvFAa_T6pqizC20g",
+        "site": "youtube",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s youtube UCvEX2UICvFAa_T6pqizC20g"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "5462373877",
+        "site": "weibo",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s weibo 5462373877"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "sample_user",
+        "site": "twitcasting",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s twitcasting sample_user"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "sampleuser",
+        "site": "twitter",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s twitter sampleuser"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "sample123",
+        "site": "douyin",
+        "private": false,
+        "news": false
+      },
+      "expected_example": "/unwatch -s douyin sample123"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "1",
+        "site": "bilibili",
+        "private": false,
+        "news": true
+      },
+      "expected_example": "/unwatch -t news 1"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "1",
+        "site": "bilibili",
+        "private": true,
+        "news": true,
+        "group": "123456"
+      },
+      "expected_example": "/unwatch -g 123456 -t news 1"
+    },
+    {
+      "family": "unwatch",
+      "values": {
+        "id": "@example",
+        "site": "youtube",
+        "private": true,
+        "news": true,
+        "group": "123456"
+      },
+      "expected_example": "/unwatch -g 123456 -s youtube -t news @example"
+    },
+    {
+      "family": "list",
+      "values": {},
+      "expected_example": "/list"
+    },
+    {
+      "family": "list",
+      "values": {
+        "private": true,
+        "group": "123456",
+        "site": "bilibili"
+      },
+      "expected_example": "/list -g 123456 -s bilibili"
+    },
+    {
+      "family": "config at_all",
+      "values": {
+        "id": "1",
+        "state": "on"
+      },
+      "expected_example": "/config at_all 1 on"
+    },
+    {
+      "family": "config at_all",
+      "values": {
+        "id": "1",
+        "state": "off"
+      },
+      "expected_example": "/config at_all 1 off"
+    },
+    {
+      "family": "config title_notify",
+      "values": {
+        "id": "1",
+        "state": "on"
+      },
+      "expected_example": "/config title_notify 1 on"
+    },
+    {
+      "family": "config title_notify",
+      "values": {
+        "id": "1",
+        "state": "off"
+      },
+      "expected_example": "/config title_notify 1 off"
+    },
+    {
+      "family": "config offline_notify",
+      "values": {
+        "id": "1",
+        "state": "on"
+      },
+      "expected_example": "/config offline_notify 1 on"
+    },
+    {
+      "family": "config offline_notify",
+      "values": {
+        "id": "1",
+        "state": "off"
+      },
+      "expected_example": "/config offline_notify 1 off"
+    },
+    {
+      "family": "config at add",
+      "values": {
+        "id": "1",
+        "members": "10000 10001"
+      },
+      "expected_example": "/config at 1 add 10000 10001"
+    },
+    {
+      "family": "config at remove",
+      "values": {
+        "id": "1",
+        "members": "10000 10001"
+      },
+      "expected_example": "/config at 1 remove 10000 10001"
+    },
+    {
+      "family": "config at show",
+      "values": {
+        "id": "1",
+        "members": ""
+      },
+      "expected_example": "/config at 1 show"
+    },
+    {
+      "family": "config at clear",
+      "values": {
+        "id": "1",
+        "members": ""
+      },
+      "expected_example": "/config at 1 clear"
+    },
+    {
+      "family": "config filter type",
+      "values": {
+        "id": "1",
+        "value": "图片 文字"
+      },
+      "expected_example": "/config filter type 1 图片 文字"
+    },
+    {
+      "family": "config filter not_type",
+      "values": {
+        "id": "1",
+        "value": "转发"
+      },
+      "expected_example": "/config filter not_type 1 转发"
+    },
+    {
+      "family": "config filter text",
+      "values": {
+        "id": "1",
+        "value": "关键词1 关键词2"
+      },
+      "expected_example": "/config filter text 1 关键词1 关键词2"
+    },
+    {
+      "family": "config filter show",
+      "values": {
+        "id": "1",
+        "value": ""
+      },
+      "expected_example": "/config filter show 1"
+    },
+    {
+      "family": "config filter clear",
+      "values": {
+        "id": "1",
+        "value": ""
+      },
+      "expected_example": "/config filter clear 1"
+    },
+    {
+      "family": "grant command",
+      "values": {
+        "command": "watch",
+        "qq": "10000"
+      },
+      "expected_example": "/grant -c watch 10000"
+    },
+    {
+      "family": "revoke command",
+      "values": {
+        "command": "watch",
+        "qq": "10000"
+      },
+      "expected_example": "/grant -d -c watch 10000"
+    },
+    {
+      "family": "grant role",
+      "values": {
+        "qq": "10000"
+      },
+      "expected_example": "/grant -r GroupAdmin 10000"
+    },
+    {
+      "family": "enable",
+      "values": {
+        "command": "watch"
+      },
+      "expected_example": "/enable watch"
+    },
+    {
+      "family": "enable",
+      "values": {
+        "command": "watch",
+        "private": true,
+        "group": "123456"
+      },
+      "expected_example": "/enable -g 123456 watch"
+    },
+    {
+      "family": "enable global",
+      "values": {
+        "command": "watch"
+      },
+      "expected_example": "/enable --global watch"
+    },
+    {
+      "family": "disable",
+      "values": {
+        "command": "watch"
+      },
+      "expected_example": "/disable watch"
+    },
+    {
+      "family": "disable",
+      "values": {
+        "command": "watch",
+        "private": true,
+        "group": "123456"
+      },
+      "expected_example": "/disable -g 123456 watch"
+    },
+    {
+      "family": "disable global",
+      "values": {
+        "command": "watch"
+      },
+      "expected_example": "/disable --global watch"
+    },
+    {
+      "family": "silence",
+      "values": {
+        "off": false,
+        "group": "123456",
+        "private": true
+      },
+      "expected_example": "/silence -g 123456"
+    },
+    {
+      "family": "silence",
+      "values": {
+        "off": true,
+        "group": "123456",
+        "private": true
+      },
+      "expected_example": "/silence -d -g 123456"
+    },
+    {
+      "family": "whosyourdaddy",
+      "values": {},
+      "expected_example": "/whosyourdaddy"
+    },
+    {
+      "family": "sysinfo",
+      "values": {},
+      "expected_example": "/sysinfo"
+    },
+    {
+      "family": "ping",
+      "values": {},
+      "expected_example": "/ping"
+    },
+    {
+      "family": "admin",
+      "values": {},
+      "expected_example": "/admin"
+    },
+    {
+      "family": "检测异常订阅",
+      "values": {},
+      "expected_example": "/检测异常订阅"
+    },
+    {
+      "family": "退订更新",
+      "values": {},
+      "expected_example": "/退订更新"
+    },
+    {
+      "family": "help",
+      "values": {},
+      "expected_example": "/help"
+    },
+    {
+      "family": "log",
+      "values": {
+        "count": "20",
+        "keyword": "error"
+      },
+      "expected_example": "/log 20 -k error"
+    },
+    {
+      "family": "quit",
+      "values": {
+        "group": "123456",
+        "force": true
+      },
+      "expected_example": "/quit 123456 -f"
+    },
+    {
+      "family": "mode",
+      "values": {
+        "mode": ""
+      },
+      "expected_example": "/mode"
+    },
+    {
+      "family": "mode",
+      "values": {
+        "mode": "公开"
+      },
+      "expected_example": "/mode 公开"
+    },
+    {
+      "family": "mode",
+      "values": {
+        "mode": "私人"
+      },
+      "expected_example": "/mode 私人"
+    },
+    {
+      "family": "mode",
+      "values": {
+        "mode": "审核"
+      },
+      "expected_example": "/mode 审核"
+    },
+    {
+      "family": "好友申请",
+      "values": {
+        "action": "show",
+        "id": ""
+      },
+      "expected_example": "/好友申请"
+    },
+    {
+      "family": "好友申请",
+      "values": {
+        "action": "accept",
+        "id": "1234"
+      },
+      "expected_example": "/好友申请 1234"
+    },
+    {
+      "family": "好友申请",
+      "values": {
+        "action": "reject",
+        "id": "1234"
+      },
+      "expected_example": "/好友申请 --reject 1234"
+    },
+    {
+      "family": "好友申请",
+      "values": {
+        "action": "accept_all",
+        "id": ""
+      },
+      "expected_example": "/好友申请 --all"
+    },
+    {
+      "family": "好友申请",
+      "values": {
+        "action": "reject_all",
+        "id": ""
+      },
+      "expected_example": "/好友申请 --all --reject"
+    },
+    {
+      "family": "群邀请",
+      "values": {
+        "action": "show",
+        "id": ""
+      },
+      "expected_example": "/群邀请"
+    },
+    {
+      "family": "群邀请",
+      "values": {
+        "action": "accept",
+        "id": "1234"
+      },
+      "expected_example": "/群邀请 1234"
+    },
+    {
+      "family": "群邀请",
+      "values": {
+        "action": "reject",
+        "id": "1234"
+      },
+      "expected_example": "/群邀请 --reject 1234"
+    },
+    {
+      "family": "群邀请",
+      "values": {
+        "action": "accept_all",
+        "id": ""
+      },
+      "expected_example": "/群邀请 --all"
+    },
+    {
+      "family": "群邀请",
+      "values": {
+        "action": "reject_all",
+        "id": ""
+      },
+      "expected_example": "/群邀请 --all --reject"
+    },
+    {
+      "family": "清除订阅",
+      "values": {
+        "abnormal": true,
+        "site": "bilibili",
+        "type": "live"
+      },
+      "expected_example": "/清除订阅 --abnormal --site bilibili --type live"
+    },
+    {
+      "family": "清除订阅",
+      "values": {
+        "groups": "123456,223456",
+        "site": "bilibili",
+        "type": "live"
+      },
+      "expected_example": "/清除订阅 -g 123456,223456 --site bilibili --type live"
+    },
+    {
+      "family": "command help",
+      "values": {
+        "command": "watch"
+      },
+      "expected_example": "/watch -h"
+    }
+  ],
+  "required_negative_inputs": [
+    "empty UID",
+    "empty/invalid private group",
+    "CR/LF command injection",
+    "non-numeric Bili UID",
+    "valid nonnumeric platform identifiers",
+    "private-only command with a forced -g",
+    "silence private group missing must not silently become global",
+    "invalid zero/negative log count",
+    "missing applicant ID for selected one-request action",
+    "filter show/clear must not append stale payload",
+    "clear-subscription requires explicit abnormal or target groups",
+    "normal navigation state retained after copy"
+  ],
+  "excluded_entertainment": [
+    "roll",
+    "签到",
+    "查询积分",
+    "倒放",
+    "lsp",
+    "色图"
+  ]
+}

@@ -1,0 +1,1587 @@
+{
+ "startedAgainst": "RegressionTests.exe",
+ "finishedUtc": "2026-11-21T07:49:10.9987568Z",
+ "runtime": "4.0.30319.42000",
+ "total": 225,
+ "passed": 225,
+ "failed": 0,
+ "scope": "isolated file and in-process tests; no production components or external services",
+ "cases": [
+  {
+   "id": "AUTO-LOG-001",
+   "name": "首次写入保留已有日志",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 34
+  },
+  {
+   "id": "AUTO-LOG-002",
+   "name": "并发日志不丢行且不产生伪写入失败",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 258
+  },
+  {
+   "id": "AUTO-LOG-003",
+   "name": "超过阈值的历史日志轮转而非清空",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 14
+  },
+  {
+   "id": "AUTO-LOG-004",
+   "name": "主目录不可写时先退程序目录",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-LOG-005",
+   "name": "所有目录不可写只提示一次且队列有界",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-LOG-006",
+   "name": "日志快照与内容版本原子一致",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 74
+  },
+  {
+   "id": "AUTO-ZIP-001",
+   "name": "正常嵌套文件可解压",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 49
+  },
+  {
+   "id": "AUTO-ZIP-002",
+   "name": "父级路径不得写出安装目录",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-ZIP-003",
+   "name": "绝对路径不得覆盖目录外文件",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-ZIP-004",
+   "name": "非法后续条目在任何写入前拒绝",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-ZIP-005",
+   "name": "保留目录按Windows大小写语义匹配",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 8
+  },
+  {
+   "id": "AUTO-ZIP-006",
+   "name": "反斜线目录同样保留配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-ZIP-007",
+   "name": "拒绝备用数据流路径",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-ZIP-008",
+   "name": "允许正常点前缀并保留配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-CFG-001",
+   "name": "ini中文与等号值往返",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-CFG-002",
+   "name": "notify.conf位于根目录且非法冷却回落",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-CFG-003",
+   "name": "空配置的自动行为默认值",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-NET-001",
+   "name": "对象根与数组根的嵌套JSON数组兼容",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 54
+  },
+  {
+   "id": "AUTO-TPL-001",
+   "name": "内嵌模板无凭据并保留冷却守卫",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-IO-001",
+   "name": "缓存独占打开检测",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-IO-002",
+   "name": "邮件Base64每行不超过76字符",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-START-001",
+   "name": "StartViaCmd 链路无双 /c 且退出码可达",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 312
+  },
+  {
+   "id": "AUTO-SEC-001",
+   "name": "Token只允许HTTPS官方API精确来源",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-SEC-002",
+   "name": "第三方请求删除显式Authorization且保留UA等头",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 35
+  },
+  {
+   "id": "AUTO-INS-001",
+   "name": "同版本CLI和CGO缓存身份不同",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-INS-002",
+   "name": "不同资产URL缓存隔离且文件名有效",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-INS-003",
+   "name": "包选择排除非DDBOT程序并匹配变体",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-INS-004",
+   "name": "单包含cli+cgo时按勾选安装对应变体",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-INS-005",
+   "name": "实际变体不被旧文件名或安装偏好冒充",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-INS-006",
+   "name": "备份进备份文件夹且保留原程序名",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 9
+  },
+  {
+   "id": "AUTO-INS-007",
+   "name": "旧程序移走后目录只剩新程序",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-INS-008",
+   "name": "备份只保留指定份数",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 13
+  },
+  {
+   "id": "AUTO-INS-009",
+   "name": "缓存可用/半截/被占用的判定与文案",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3006
+  },
+  {
+   "id": "AUTO-INS-010",
+   "name": "备份目录不可用时给中文引导",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-INS-011",
+   "name": "NapCat目录备份的列表/忽略归档/份数清理",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-INS-012",
+   "name": "DDBOT备份候选过滤杂牌文件",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-INS-013",
+   "name": "备份目录与组件目录双向防套娃",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-INS-014",
+   "name": "无缓存时DDBOT安装走下载分支",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5467
+  },
+  {
+   "id": "AUTO-CFG-006",
+   "name": "毒化ini的乱码值被丢弃不污染路径",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-GUI-014",
+   "name": "主页版本行：Go构建信息解析与UTC转本地",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-GUI-015",
+   "name": "下拉条目统一3行高且不裁字",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 356
+  },
+  {
+   "id": "AUTO-GUI-016",
+   "name": "CI条目Label完整标题+精简前缀",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-DWN-005",
+   "name": "系统代理开启时直连提前到候选首位",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-NET-006",
+   "name": "API尝试顺序：直连短超时+镜像完整超时",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-VER-027",
+   "name": "版本显示条数截断（推荐置顶不占额）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-AUT-003",
+   "name": "Token失效自动清除（ini+UI同步）且不误触登录",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-AUT-004",
+   "name": "ClientID内嵌默认回落与ini优先",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-JOB-001",
+   "name": "同组件作业拒绝重入但跨组件可并行",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-JOB-002",
+   "name": "NapCat先完成不解除DDBOT保活挂起",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-JOB-003",
+   "name": "QQ取消完成后新任务可重试",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-JOB-004",
+   "name": "全部任务完成前取消标志不能复位",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-JOB-005",
+   "name": "跨组件配置投递合并不覆盖",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-JOB-006",
+   "name": "DDBOT完成后Hold语义保留",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-AUT-001",
+   "name": "用户码阶段仍保持授权Busy及取消请求",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-AUT-002",
+   "name": "授权终态清理标志且结果只能消费一次",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-WSC-001",
+   "name": "缺WS数组的空network配置合法插入",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 11
+  },
+  {
+   "id": "AUTO-WSC-002",
+   "name": "非空network插入保持其他字段原文",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-WSC-003",
+   "name": "格式化WS客户端幂等替换不重复",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-WSC-004",
+   "name": "嵌套同名成员不误替换",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-WSC-005",
+   "name": "字符串反斜线引号与控制字符往返",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-WSC-006",
+   "name": "非法JSON拒绝写回原文件不变",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-WSC-007",
+   "name": "WS配置文件原子写回及状态判定",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-CFG-004",
+   "name": "确认不保存时内存与后续落盘均不变化",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-CFG-005",
+   "name": "接受不完整配置才提交候选",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-ZIP-009",
+   "name": "同前缀兄弟目录路径不能逃逸",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-ZIP-010",
+   "name": "Windows大小写重复目标预检拒绝",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-ZIP-011",
+   "name": "Windows保留设备名预检拒绝",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-DWN-001",
+   "name": "本地HTTP完整流式下载原子替换缓存",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 12
+  },
+  {
+   "id": "AUTO-DWN-002",
+   "name": "本地HTTP截断响应不发布半截缓存",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-DWN-003",
+   "name": "停止请求可中断等待响应而非只在读后检查",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 206
+  },
+  {
+   "id": "AUTO-DWN-004",
+   "name": "多个下载任务计数归零且各自结果完整",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-FLOW-001",
+   "name": "WS双写：DDBOT侧失败如实返回不假成功",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-FLOW-002",
+   "name": "B站凭据判定：SESSDATA+bili_jct齐备才算已配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-FLOW-003",
+   "name": "Owner已有凭据不死等（yaml证据一轮即成立）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-FLOW-004",
+   "name": "NapCat入口识别：napcat.bat优先且quickLogin最高",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-FLOW-005",
+   "name": "Owner拆步：qrlogin写入触发自动重启DDBOT且不重复",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-FLOW-006",
+   "name": "跳步状态机：前进/后退/V_Detect/链首边界",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 23
+  },
+  {
+   "id": "AUTO-FLOW-007",
+   "name": "N_Qr检测重写：快速登录无码推进/新码识别",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 16
+  },
+  {
+   "id": "AUTO-FLOW-008",
+   "name": "N_Qr成功收尾：探针接线+推进Connect",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-UI-001",
+   "name": "主页最小及大窗口布局无裁切且操作控件保持同一实例",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 698
+  },
+  {
+   "id": "AUTO-UI-002",
+   "name": "导航和窗口按钮可聚焦且输入框不覆盖浏览按钮",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 772
+  },
+  {
+   "id": "AUTO-UI-003",
+   "name": "空引号及YAML空值不误报B站已配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-UI-004",
+   "name": "删除二维码和历史成功日志不推进本次教程",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-UI-005",
+   "name": "组件状态区分检测中和部分进程运行",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-LOGIN-001",
+   "name": "停用注释配置且保留其他平台，恢复不丢凭据",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 26
+  },
+  {
+   "id": "AUTO-LOGIN-002",
+   "name": "清除登录只清目标凭据并关闭自动扫码",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 15
+  },
+  {
+   "id": "AUTO-LOGIN-003",
+   "name": "无码窗口可刷新，失败不误报且移除旧图",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 169
+  },
+  {
+   "id": "AUTO-LOGIN-004",
+   "name": "设置配置页有清除登录且扫码窗无清除",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 736
+  },
+  {
+   "id": "AUTO-LOGIN-005",
+   "name": "停用后清登录保持停用，重新扫码才恢复",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 11
+  },
+  {
+   "id": "AUTO-LOGIN-006",
+   "name": "实际设置页状态灯随配置绿红恢复",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 89
+  },
+  {
+   "id": "AUTO-LOGIN-007",
+   "name": "登录变更后台执行且保活挂起正确恢复",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 422
+  },
+  {
+   "id": "AUTO-QRN-001",
+   "name": "扫码告警冷却：首封发信、普通抖动静默、重启后未恢复绕过冷却",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 262
+  },
+  {
+   "id": "AUTO-QRN-002",
+   "name": "持续掉线告警标题与首封标题严格区分",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 194
+  },
+  {
+   "id": "AUTO-QRN-003",
+   "name": "多轮约4分钟持续掉线每轮都发信不再被30m冷却吞",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 196
+  },
+  {
+   "id": "AUTO-QRN-004",
+   "name": "崩溃分支15m独立冷却不受扫码冷却改动影响",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 183
+  },
+  {
+   "id": "AUTO-QRN-005",
+   "name": "人工重启静默期后过期NapCatQrRecoverAt导致afterRecovery误判的边界",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 181
+  },
+  {
+   "id": "AUTO-QRN-006",
+   "name": "QrOutageSince超过冷却且重启未过期时仍发持续掉线告警",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 439
+  },
+  {
+   "id": "AUTO-QRN-007",
+   "name": "R41 TickNapCatSession在线分支清零QrOutageSince与全部冷却字段",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 387
+  },
+  {
+   "id": "AUTO-QRCLR-001",
+   "name": "ClearQrImage只清UI不删二维码文件与SESSDATA凭证",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 8
+  },
+  {
+   "id": "AUTO-QRCLR-002",
+   "name": "PollQr遇文件消失或0字节立即清空且稳定期不清空不删文件",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6
+  },
+  {
+   "id": "AUTO-QRCLR-003",
+   "name": "RemoveStaleQrPng白名单只删指定png且凭证与登录态字节不变",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-QRCLR-004",
+   "name": "BotTimerTick残留码清理：旧png删除、本轮有效png保留、凭证不变",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 394
+  },
+  {
+   "id": "AUTO-OQR-001",
+   "name": "R09 QQ号校验只接受5-12位纯数字",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-OQR-002",
+   "name": "R07 进度flag映射稳定且非法值回落",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-OQR-003",
+   "name": "R12 新装默认两个自动拉起均为关",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-OQR-004",
+   "name": "R08 未配置目录时刷新返回中文原因不抛异常",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-OQR-005",
+   "name": "P0 导航通知不递归（真实 MainForm）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 203
+  },
+  {
+   "id": "AUTO-OQR-006",
+   "name": "R07 按 flag 恢复教程可进入真实步骤",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 193
+  },
+  {
+   "id": "AUTO-OQR-007",
+   "name": "R02 用户码窗可复用/可关闭且不残留",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 298
+  },
+  {
+   "id": "AUTO-OQR-010",
+   "name": "R02 done 终态消费：Token 落盘 + 窗自动关 + 完成标记",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 322
+  },
+  {
+   "id": "AUTO-OQR-011",
+   "name": "R02 保存失败：返回 false、Token 未写入、窗不残留",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 343
+  },
+  {
+   "id": "AUTO-OQR-012",
+   "name": "R02 先成功后迟到 code 不弹窗，新一轮授权可重开",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 374
+  },
+  {
+   "id": "AUTO-OQR-008",
+   "name": "R10 已知键缺缩进可定位并局部修复，无关字节保留",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-OQR-009",
+   "name": "R10 值含冒号判歧义不自动改",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-YML-001",
+   "name": "R10 已知键落在无关段必须判歧义不得缩进进去",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-YML-002",
+   "name": "R10 同段已知键缩进不一致须检出并补齐",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-YML-003",
+   "name": "R10 修复保留混合行尾与末尾无换行",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-YML-004",
+   "name": "R10 整段统一 1 空格缩进属合法，不误报",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-YML-005",
+   "name": "R10 启动闸门映射：歧义/未知一律中止，绝不放行",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-YML-006",
+   "name": "R10 预检读取失败时闸门中止（旧实现 catch 后放行）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-YML-007",
+   "name": "R10 修复写失败时原文件字节不变、临时文件不残留",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-YML-008",
+   "name": "R10 写入凭据前预检，缩进损坏时拒绝写入且不改文件",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-YML-010",
+   "name": "R10 两已知键全丢缩进须检出并补到 2 空格",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-YML-011",
+   "name": "R10 单键丢缩进（weibo.sub）须检出",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-YML-012",
+   "name": "R10 整段统一 4 空格合法，不误报",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-YML-013",
+   "name": "R10 4/1 混用按 4 空格目标修复且复检通过",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-YML-014",
+   "name": "R10 拒绝修复时文件字节不变（不启动路径）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-YML-015",
+   "name": "R10 BOM + 混合换行修复后保真",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-YML-016",
+   "name": "R10 值只有行尾注释（注释里带冒号）不得判歧义",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-YML-017",
+   "name": "R10 值里 a:b 属合法纯量，只有\": \"才算歧义",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-SES-001",
+   "name": "R09 无 qrcode.png 且真实 ONLINE 时也会回填（且不重复发起）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 197
+  },
+  {
+   "id": "AUTO-SES-002",
+   "name": "R09 首次取号失败不标已填，退避到点后可重试",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 201
+  },
+  {
+   "id": "AUTO-SES-003",
+   "name": "R09 第二次成功后落盘、标已填，重启可读回",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 187
+  },
+  {
+   "id": "AUTO-SES-004",
+   "name": "R09 保存失败回滚内存值、退避重试、不标已填",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 191
+  },
+  {
+   "id": "AUTO-SES-005",
+   "name": "R09 掉线后旧会话回调被丢弃，不写入配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 190
+  },
+  {
+   "id": "AUTO-SES-006",
+   "name": "R09 旧请求晚到不得清新请求在途标记（下一 tick 不重复发起）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 193
+  },
+  {
+   "id": "AUTO-R12-001",
+   "name": "R12 两开关四种组合可切且重开保持",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-R12-002",
+   "name": "R12 老用户显式开过的值原样保留不被重置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-R12-003",
+   "name": "R12 落盘失败回滚并返回 false",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-R12-004",
+   "name": "R12 两个开关挂在最终指令窗且文本反映真实配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-R11-001",
+   "name": "R11 码窗仍开时收尾：两个码窗都被关闭且引用清空",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 258
+  },
+  {
+   "id": "AUTO-R11-002",
+   "name": "R11 超快登录：成功即收尾，不残留可见 TopMost 窗",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 428
+  },
+  {
+   "id": "AUTO-R11-003",
+   "name": "R11 手动关窗后可重新弹出（不会永久压住码）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 376
+  },
+  {
+   "id": "AUTO-R11-004",
+   "name": "R11 双平台同时出码：一次收尾两个都关，互不影响",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 394
+  },
+  {
+   "id": "AUTO-R11-005",
+   "name": "R11 教程弹窗期间抑制码窗，教程结束自动恢复",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 325
+  },
+  {
+   "id": "AUTO-R11-007",
+   "name": "R11 码窗文案按平台（微博/B站不写机器人QQ）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 114
+  },
+  {
+   "id": "AUTO-R11-008",
+   "name": "R11 切换账号：已有凭据开窗+凭据变化+成功事件→自动关窗",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1234
+  },
+  {
+   "id": "AUTO-R11-009",
+   "name": "R11 同号重登（凭据快照不变）不自动关窗",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 277
+  },
+  {
+   "id": "AUTO-R11-010",
+   "name": "R11 外部看图窗零触碰（归属不可证不自动关——安全限制）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 8761
+  },
+  {
+   "id": "AUTO-R11-011",
+   "name": "R11 生命周期：ExitTutorial/宿主销毁后非模态气泡关闭+旧回调不推进",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 952
+  },
+  {
+   "id": "AUTO-R13-001",
+   "name": "R13 无码+进程在跑+OFFLINE/UNKNOWN：GuideDismissed 留在 N_Qr",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-R13-002",
+   "name": "R13 无码+当前目标真实 ONLINE：GuideDismissed 推进一次",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-R14-001",
+   "name": "R14 真实取消+迟到done：Token 不落盘（内存+ini），Busy/Cancel 正确",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 785
+  },
+  {
+   "id": "AUTO-HTTP-001",
+   "name": "R08 服务端 3s 延迟仍成功（15s 超时不被 2s 卡断）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3025
+  },
+  {
+   "id": "AUTO-HTTP-002",
+   "name": "R08 已登录返回中文原因，不误判成功",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4
+  },
+  {
+   "id": "AUTO-HTTP-003",
+   "name": "R08 restarting 返回明确原因（调用方不再叠加重启）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-HTTP-004",
+   "name": "R08 每次刷新/关窗都推进代次，旧任务结果被作废",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 214
+  },
+  {
+   "id": "AUTO-R11-006",
+   "name": "R09 已扫码待确认不推进教程（只认真实登录）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 11
+  },
+  {
+   "id": "AUTO-R07-001",
+   "name": "R07 flag=9 恢复到 Token 步骤并真的显示气泡",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 273
+  },
+  {
+   "id": "AUTO-R07-002",
+   "name": "R07 flag=1 恢复重新弹询问（不是停在无指引的 AskHave）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 239
+  },
+  {
+   "id": "AUTO-R04-001",
+   "name": "R04 连续两个不同错页都要有提示，同页不重复刷",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 238
+  },
+  {
+   "id": "AUTO-R04-002",
+   "name": "R04 回到正确页重新施加气泡，再离开仍能提示",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 323
+  },
+  {
+   "id": "AUTO-R18-001",
+   "name": "R18 启动恢复：flag7/99 只留返回入口不激活不写进度",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 7
+  },
+  {
+   "id": "AUTO-R18-002",
+   "name": "R18 显式重新开始：Restart 清 flag0 走首启询问",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 5
+  },
+  {
+   "id": "AUTO-R19-001",
+   "name": "R19 N_Qr 导航重施不清 napMissingWarned（单代次单提示）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 326
+  },
+  {
+   "id": "AUTO-R19-002",
+   "name": "R19 旧气泡回调零副作用（代次校验唯一处理器）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 720
+  },
+  {
+   "id": "AUTO-OL-001",
+   "name": "OL 码文件仍在但 API 已 ONLINE：真实 QrPopup 自关且不再弹旧码",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1228
+  },
+  {
+   "id": "AUTO-OL-002",
+   "name": "OL 已扫码待确认：窗保持并提示确认，ONLINE 后才关",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1193
+  },
+  {
+   "id": "AUTO-OL-003",
+   "name": "OL 无码快速登录：ONLINE 直接回填 QQ 并落盘",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 216
+  },
+  {
+   "id": "AUTO-OL-004",
+   "name": "OL 过期旧码（非本次启动）不弹",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 229
+  },
+  {
+   "id": "AUTO-OWN-001",
+   "name": "OWN 只有落在配置目录下的进程才判归属",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-OWN-002",
+   "name": "OWN 同前缀兄弟目录不得误判（NapCat vs NapCatBeta）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-OWN-003",
+   "name": "OWN 无法确认归属时不杀（null/空/其他盘）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-R31-001",
+   "name": "R31 身份未落盘时教程不得代点连接（避免空账号重启）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2765
+  },
+  {
+   "id": "AUTO-R31-002",
+   "name": "R31 身份已就绪时才代点连接",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2765
+  },
+  {
+   "id": "AUTO-R31-003",
+   "name": "R31 状态未知且已有号码：不弹扫码窗；无号码时允许首次登录",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 229
+  },
+  {
+   "id": "AUTO-R31-004",
+   "name": "R31 跳步文案精确匹配用户要求",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-R31-005",
+   "name": "R31 组件路径页有迁移按钮且与重新检测同排不重叠",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 54
+  },
+  {
+   "id": "AUTO-R31-006",
+   "name": "R31 迁移预检：同目录跳过/缺主目录/源缺失/目标非空/父子越界",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 12
+  },
+  {
+   "id": "AUTO-R31-007",
+   "name": "R31 迁移执行：复制成功、配置更新、源保留、QrPngPath 重定位",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 33
+  },
+  {
+   "id": "AUTO-R31-008",
+   "name": "R31 迁移保存失败时回退目标目录与配置",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 24
+  },
+  {
+   "id": "AUTO-R32-001",
+   "name": "R32 预览后目标新出现文件：必须失败且保留该文件",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 12
+  },
+  {
+   "id": "AUTO-R32-002",
+   "name": "R32 两个组件都已在目标位置：Ok 且双 Skip（no-op 合法）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-R32-003",
+   "name": "R32 NapCat 下的 QrPngPath 与 quickLogin 脚本按新目录重写",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 22
+  },
+  {
+   "id": "AUTO-R32-004",
+   "name": "R32 旧配置QQ号不能当作身份就绪",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 227
+  },
+  {
+   "id": "AUTO-R32-005",
+   "name": "R32 教程代次变化后旧等待不得代点连接",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1822
+  },
+  {
+   "id": "AUTO-R32-006",
+   "name": "R32 扫码三态：在线/已填/未登录",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 221
+  },
+  {
+   "id": "AUTO-R32-007",
+   "name": "R32 迁移后目标文件字节一致（哈希校验生效）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 20
+  },
+  {
+   "id": "AUTO-R32-008",
+   "name": "R32 跳步长文案真实测量不超过气泡宽度",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-R35-001",
+   "name": "R35 订阅/退订：默认、动态、私聊-g、虎牙字符串ID",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-R35-002",
+   "name": "R35 列表命令（全部/平台/私聊）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-R35-003",
+   "name": "R35 推送配置：at_all/at/title/offline/filter",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3
+  },
+  {
+   "id": "AUTO-R35-004",
+   "name": "R35 权限：grant 三形态、enable/disable、silence 四形态、admin",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-R35-005",
+   "name": "R35 管理与诊断：认主/sysinfo/ping/log/quit/mode/申请/异常/清除/更新",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-R35-006",
+   "name": "R35 帮助与非法输入：空ID/非数字/换行/多命令/缺群号",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-R35-007",
+   "name": "R35 命令页组件：改值驱动预览/复制禁用/默认值/搜索/最小宽度",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 201
+  },
+  {
+   "id": "AUTO-R35-009",
+   "name": "R35 命令页最小宽度不越界、预览不为负宽",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 246
+  },
+  {
+   "id": "AUTO-R35-008",
+   "name": "R35 B站凭据出现后进入扫码后重启阶段，不直接弹认主",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 220
+  },
+  {
+   "id": "AUTO-R35-009",
+   "name": "R35 只有真实连接成功才进入认主",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 254
+  },
+  {
+   "id": "AUTO-R35-010",
+   "name": "R35 扫码前重启不算，补重启只发一次",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 232
+  },
+  {
+   "id": "AUTO-R35-011",
+   "name": "R35 同名其他目录/扫码前实例都不算扫码后重启",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-R35-012",
+   "name": "R35 非再连接阶段调 NotifyConnect 不得推进认主",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 265
+  },
+  {
+   "id": "AUTO-R35-020",
+   "name": "R35 官方 78 条命令示例逐项对照",
+   "status": "PASS",
+   "detail": "全部断言满足（R62 起官方 78 条命令示例已内置对照，2026-12-08 同步基线）",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-R9E-001",
+   "name": "R9 教程重新检测：只停配置目录实例，另一套安装零停止",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2554
+  },
+  {
+   "id": "AUTO-R9E-002",
+   "name": "R9 重启DDBOT入口：只停配置目录实例（禁止全局按名）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6464
+  },
+  {
+   "id": "AUTO-R9E-003",
+   "name": "R9 隔离模式：重启NapCat入口零真实停启",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 902
+  },
+  {
+   "id": "AUTO-R9E-004",
+   "name": "R9 取消/拒绝决策：零停止零启动（R7继承）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 392
+  },
+  {
+   "id": "AUTO-R9E-005",
+   "name": "R9 非归属候选零停止：echo/type/参数/相对形态不触碰（R10 审查）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1745
+  },
+  {
+   "id": "AUTO-R9S-001",
+   "name": "R9 目录规范化与路径在下判定（尾分隔/大小写/同前缀兄弟目录）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 0
+  },
+  {
+   "id": "AUTO-R9S-002",
+   "name": "R9 exe 归属：目录下算、路径穿越/另一套安装不算",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2
+  },
+  {
+   "id": "AUTO-R9S-003",
+   "name": "R9 命令行归属：引用目录下真实脚本才算（仅提及/不存在/非脚本/相对路径不算）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 10
+  },
+  {
+   "id": "AUTO-R9S-004",
+   "name": "R9 无法确认身份一律不判归属",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1
+  },
+  {
+   "id": "AUTO-R9S-005",
+   "name": "R9 同一实例复检：启动时间不一致/PID不存在→保守跳过",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 93
+  },
+  {
+   "id": "AUTO-R9S-006",
+   "name": "R9 可计数适配器：生产入口只停目标、跳过项零停止",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1038
+  },
+  {
+   "id": "AUTO-R9S-007",
+   "name": "R9 NapCat 停止入口：启动窗+boot 只选配置目录（两套假目录）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1710
+  },
+  {
+   "id": "AUTO-R9S-008",
+   "name": "R9 优雅停止：无窗口假组件确认退出、退出后身份不复检通过",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 321
+  },
+  {
+   "id": "AUTO-R9S-009",
+   "name": "R9 副作用门控：身份缺失/不一致时优雅停止零副作用（R10 审查）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 318
+  },
+  {
+   "id": "AUTO-R9S-010",
+   "name": "R9 窗口夹具：身份缺失/不一致时 0 次 WM_CLOSE（R10 审查原生 RED→GREEN）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 2562
+  },
+  {
+   "id": "AUTO-R9S-011",
+   "name": "R9 原生验收：重启DDBOT慢停止期间 UI 心跳不中断且停止离开UI线程",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 9235
+  },
+  {
+   "id": "AUTO-R9S-012",
+   "name": "R9 原生验收：NapCat 启动窗慢停止实测计时 + 入口快速返回",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 6639
+  },
+  {
+   "id": "AUTO-R9S-013",
+   "name": "R9 原生验收：教程检测慢停止期间 UI 心跳不中断且完成后推进",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4075
+  },
+  {
+   "id": "AUTO-R9S-014",
+   "name": "R10 审查：检测单飞——慢停止期间重复点击不排队并行停止",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 3779
+  },
+  {
+   "id": "AUTO-R9S-015",
+   "name": "R10 审查：检测代次——ABA 回同步/显式退出后旧完成回调不生效",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 1002
+  },
+  {
+   "id": "AUTO-R9S-016",
+   "name": "R10 审查：UI 宿主销毁后完成回调放弃推进（无 fallback 改状态）",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 4320
+  },
+  {
+   "id": "AUTO-AVATAR-001",
+   "name": "标题栏四种形象可切换并记住选择",
+   "status": "PASS",
+   "detail": "全部断言满足",
+   "durationMs": 938
+  }
+ ],
+ "baselineSyncedUtc": "2026-12-07T17:54:35Z"
+}
