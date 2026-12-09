@@ -195,7 +195,7 @@ namespace DDBOTManager
             string ddCiErr = "";
             try
             {
-                string runsBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/actions/runs?branch=next-dev&status=success&per_page=" + Math.Min(100, ddMaxCi + 5), cfgToken, mirror, 25000);
+                string runsBody = Net.GitHubApi("https://api.github.com/repos/" + ddbotRepo + "/actions/runs?branch=next-dev&status=success&per_page=" + Math.Min(100, ddMaxCi * 2 + 10), cfgToken, mirror, 25000);
                 if (runsBody == null)
                 {
                     ddCiErr = G.LastApiErr;
@@ -210,6 +210,9 @@ namespace DDBOTManager
                         if (ddCiShown >= ddMaxCi) break;
                         Dictionary<string, object> r = Net.JsonObj(ro);
                         if (r == null) continue;
+                        string wfName = Net.JsonStr(Net.JsonGet(r, "name"));
+                        if (wfName.Equals("CodeQL", StringComparison.OrdinalIgnoreCase) ||
+                            wfName.IndexOf("PR quality", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                         string rid = Net.JsonStr(Net.JsonGet(r, "id"));
                         string created = TrimDate(Net.JsonGet(r, "created_at"));
                         string title = CleanTitle(Net.JsonStr(Net.JsonGet(r, "display_title")));

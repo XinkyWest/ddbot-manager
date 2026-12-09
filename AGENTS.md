@@ -81,3 +81,17 @@
   - `src/BotConfig.cs`（`QrPopup`）、`src/Main.cs`（`ShowLoginQrPopup` / `RestoreQrTopMost`）、`src/Onboarding.cs`（`MaybeStart` / `ShowGuideCore` / `ShowOwnerDialog`）、`src/SubsPage.cs`（`DemoteAllLoginWindows`）统一设为 `TopMost = false` 并使用 `BringToFront()` / `Activate()`，允许其他窗口正常覆盖。
   - 静态扫描 `src/`（排除 `src/tests/`）`TopMost = true` 为 0 处。
 - **验证**：`csc.exe` 编译 exit 0（6,386,688 B / sha256 `05012bcbe931f31152d187474a05b92d8db4179ee26fb3e751dc62bb6b108ae4`）；新增 `AUTO-QRN-011`、`AUTO-QRN-012`（`src/tests/QrBugfixRegressionTests.cs`）全部 PASS；隔离沙箱桌面（`WinSta0\exebox-...`）下全量回归 `242/244 PASS`（仅 `AUTO-LOGIN-004`、`AUTO-AVATAR-001` 因沙箱桌面不支持 `Graphics.CopyFromScreen` 报句柄无效）。
+
+## 2026-12-10：兼容性修复 + 新版 DDBOT Admin 对接与「推送监控」面板（兼容旧版 DDBOT）
+- **4 项 P0/P1 兼容修复**：
+  - `src/Util.cs`（`DdbotLog.Pump` / `BotOnlineNowRaw`）：兼容新版「B站扫码登录成功」与旧版「登陆」；提取机器人 QQ 号兼容新版 `bot 已上线：<QQ>` 与旧版 `Bot online: <QQ>`。
+  - `src/Versions.cs`：拉取 `next-dev` CI runs 时跳过 `CodeQL` / `PR quality` 等无 Windows 产物的 workflow，避免挤占 CI 条数与 API 额度。
+  - `src/Main.cs`（`NapCatQrRecover`）：60s 宽限期内恢复在线退出前调用 `Net.StopOfflineWS()` 释放抢占 WS；重启前补齐 `Util.StopOwnedNapCatBoot(dir)` 与 `StopQQForNapCatRestart()`。
+- **新版 DDBOT Admin API 客户端与兼容降级（`src/DdbotAdminApi.cs`）**：
+  - 从 `application.yaml` `admin` 段读取 `enable/addr/token`（严禁日志输出 token）；未启用、旧版 404 或断连时静默降级为兼容模式并退避探测。
+  - 集成健康与 OneBot 状态探测、B站/微博账号状态检查、推送流水、订阅汇总/列表/增删、配置热重载（`POST /api/v1/config/reload`）以及白名单过期 `.log` 清理与磁盘统计。
+- **「推送监控」面板与后台巡检（`src/PushMonitorPage.cs` + `src/Main.cs`）**：
+  - 侧边栏末尾新增第 8 项「推送监控」（索引 7，原有 0..6 索引不变）；支持健康/Cookie/磁盘摘要、最近推送流水筛选、多平台（含抖音/小红书/小黑盒等）可视化订阅增删、热重载（旧版回落询问重启）、一键打开 WebUI、清理 7 天前日志。
+  - `BotTimerTick` 接入 `TickPushHealthWatchdog()`：OneBot WS 假死（NapCat 在线但 DDBOT WS 断开 ≥90s）邮件告警（30m 冷却）；B站/微博 Cookie 失效每 10 分钟巡检并告警（单平台 6h 冷却）。
+- **构建与发布**：`src/build.bat`、`src/tests/run-tests.ps1` 同步纳入新源码；新增一键构建/发布脚本 `scripts/release.ps1`。
+- **验证**：`scripts/release.ps1` 编译通过（6,411,264 B / sha256 `5c76fe31c2a06a2a6cec1bea29de2b394d74f588a4de7d572380b92beec674b0`）；新增 `AUTO-ADM-001..005`（`src/tests/DdbotAdminTests.cs`）全部 PASS；沙箱全量回归 `247/249 PASS`（仅 `AUTO-LOGIN-004`、`AUTO-AVATAR-001` 受 `exebox` 隔离桌面不支持 `CopyFromScreen` 限制）。

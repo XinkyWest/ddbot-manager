@@ -1055,10 +1055,10 @@ namespace DDBOTManager
                     raw.Contains("bot 已上线") || raw.Contains("BOT已上线"))
                 {
                     LastBotOnlineAt = DateTime.Now;
-                    Match m = Regex.Match(raw, @"Bot online:\s*(\d{5,12})");
+                    Match m = Regex.Match(raw, @"(?:Bot online:|bot\s*已上线[：:])\s*(\d{5,12})", RegexOptions.IgnoreCase);
                     if (m.Success) LastBotUin = m.Groups[1].Value;
                 }
-                if (raw.Contains("B站扫码登陆成功")) LastBiliScanOkAt = DateTime.Now;
+                if (raw.Contains("B站扫码登陆成功") || raw.Contains("B站扫码登录成功")) LastBiliScanOkAt = DateTime.Now;
                 if (raw.Contains("微博扫码登陆成功") || raw.Contains("微博扫码登录成功")) LastWeiboScanOkAt = DateTime.Now;
                 // 2026-10-24 用户实测：微博扫码后码窗不关——DDBOT 微博扫码模块（lsp/weibo/qrlogin.go）
                 // 从不打"微博扫码登陆成功"，实际成功链日志是"提取到票据 ALT"/"SUB 已获取"/
@@ -1139,7 +1139,7 @@ namespace DDBOTManager
                             online = true;
                             if (uin.Length == 0)
                             {
-                                Match m = Regex.Match(ln, @"Bot online:\s*(\d{5,12})");
+                                Match m = Regex.Match(ln, @"(?:Bot online:|bot\s*已上线[：:])\s*(\d{5,12})", RegexOptions.IgnoreCase);
                                 if (m.Success) uin = m.Groups[1].Value;
                             }
                             if (uin.Length > 0) break;   // 已拿到 QQ 号，无需再回溯

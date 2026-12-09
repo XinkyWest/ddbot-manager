@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using DDBOTManager;
+
+namespace DDBOTManagerTests
+{
+    internal static partial class RegressionTests
+    {
+        private static void RunDdbotAdmin()
+        {
+            Run("AUTO-ADM-001", "新版与旧版 DDBOT 日志格式双兼容（B站扫码与中文上线提QQ号）", AdminLogCompat);
+            Run("AUTO-ADM-002", "新版 DDBOT Admin API 读写、热重载与 Bearer 鉴权闭环", AdminApiRoundTrip);
+            Run("AUTO-ADM-003", "旧版 DDBOT 无 Admin API / 404 时静默降级为兼容模式", AdminLegacyFallback);
+            Run("AUTO-ADM-004", "安全日志清理严格白名单（只删超期 .log，不碰配置与数据库）", AdminSafeLogCleanup);
+            Run("AUTO-ADM-005", "推送监控导航挂载且不改变原索引、不遮挡侧栏底部按钮", AdminPushNavLayout);
+        }
+
+        private static void ResetDdbotLogStatics()
+        {
+            Type t = typeof(DdbotLog);
+            t.GetField("curPath", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, null);
+            t.GetField("curOffset", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, 0L);
+            t.GetField("primed", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, false);
+            DdbotLog.LastBotOnlineAt = null;
+            DdbotLog.LastBotUin = "";
+            DdbotLog.LastBiliScanOkAt = null;
+            DdbotLog.LastWeiboScanOkAt = null;
+        }
+
+        private static void AdminLogCompat()
+        {
+            string dir = Fixture("adm-log-compat");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            string logs = Path.Combine(dd, "logs");
+            Directory.CreateDirectory(logs);
+            G.CfgSet("DDBotDir", dd);
+            string today = Path.Combine(logs, DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+            try
+            {
+                ResetDdbotLogStatics();
+                File.WriteAllText(today, "", Encoding.UTF8);
+                DdbotLog.Pump(); // Prime
+
+                File.AppendAllText(today,
+                    "time=\"2026-12-10T02:00:01+08:00\" level=info msg=\"bot 已上线：123456789\"\n" +
+                    "time=\"2026-12-10T02:00:02+08:00\" level=info msg=\"B站扫码登录成功，已在当前进程生效\"\n",
+                    Encoding.UTF8);
+                DdbotLog.Pump();
+                Assert(DdbotLog.LastBotUin == "123456789", "新版中文上线日志应提取 QQ 号，实际=" + DdbotLog.LastBotUin);
+                Assert(DdbotLog.LastBiliScanOkAt != null, "新版简体「B站扫码登录成功」必须触发 LastBiliScanOkAt");
+
+                DdbotLog.LastBiliScanOkAt = null;
+                File.AppendAllText(today,
+                    "time=\"2026-12-10T02:01:01+08:00\" level=info msg=\"Bot online: 987654321\"\n" +
+                    "time=\"2026-12-10T02:01:02+08:00\" level=info msg=\"B站扫码登陆成功，请重启DDBOT-WSa\"\n",
+                    Encoding.UTF8);
+                DdbotLog.Pump();
+                Assert(DdbotLog.LastBotUin == "987654321", "旧版英文上线日志应提取 QQ 号，实际=" + DdbotLog.LastBotUin);
+                Assert(DdbotLog.LastBiliScanOkAt != null, "旧版「B站扫码登陆成功」必须继续兼容");
+            }
+            finally
+            {
+                ResetDdbotLogStatics();
+            }
+        }
+
+        private static void AdminApiRoundTrip()
+        {
+            string dir = Fixture("adm-api-ok");
+            Reset(dir);
+            int port = FreePort();
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            bool authFailed = false;
+            bool reloaded = false;
+            bool subAdded = false;
+            bool subRemoved = false;
+
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string auth = ctx.Request.Headers["Authorization"] ?? "";
+                    if (auth != "Bearer adm-test-tok")
+                    {
+                        authFailed = true;
+                        byte[] b401 = Encoding.UTF8.GetBytes("{\"error\":\"unauthorized\"}");
+                        ctx.Response.StatusCode = 401;
+                        ctx.Response.OutputStream.Write(b401, 0, b401.Length);
+                        ctx.Response.Close();
+                        continue;
+                    }
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string resp = "{}";
+                    if (path == "/api/v1/health") resp = "{\"ok\":true,\"uptimeSec\":42,\"version\":\"next-dev\"}";
+                    else if (path == "/api/v1/onebot/status") resp = "{\"online\":true,\"good\":true}";
+                    else if (path == "/api/v1/platform/account") resp = "{\"site\":\"bilibili\",\"loggedIn\":true,\"name\":\"测试号\"}";
+                    else if (path == "/api/v1/subs/summary") resp = "{\"total\":2,\"bySite\":{\"bilibili\":1,\"douyin\":1}}";
+                    else if (path == "/api/v1/pushes") resp = "{\"pushes\":[{\"time\":\"2026-12-10T02:00:00+08:00\",\"site\":\"bilibili\",\"type\":\"live\",\"groupCode\":10001,\"target\":\"测试主播\",\"summary\":\"开播了\",\"status\":\"sent\"}]}";
+                    else if (path == "/api/v1/subs/list") resp = "[{\"site\":\"douyin\",\"id\":\"dy123\",\"type\":\"live\",\"groupCode\":10001,\"name\":\"抖音主播\"}]";
+                    else if (path == "/api/v1/subs/add") { subAdded = true; resp = "{\"ok\":true}"; }
+                    else if (path == "/api/v1/subs/remove") { subRemoved = true; resp = "{\"ok\":true}"; }
+                    else if (path == "/api/v1/config/reload") { reloaded = true; resp = "{\"reload\":{\"ok\":true}}"; }
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                DdbotAdminApi.ResetForTest();
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "adm-test-tok";
+
+                DdbotAdminApi.ProbeSync();
+                Assert(DdbotAdminApi.Available, "Admin API 探测应成功");
+                Assert(DdbotAdminApi.OneBotOnline == true && DdbotAdminApi.UptimeSec == 42, "OneBot 在线与运行时长应正确解析");
+
+                bool li; string nm, msg, err;
+                Assert(DdbotAdminApi.GetPlatformAccount("bilibili", out li, out nm, out msg, out err) && li && nm == "测试号", "平台账号查询失败: " + err);
+
+                var pushes = DdbotAdminApi.GetPushes(20, "", "", out err);
+                Assert(pushes.Count == 1 && pushes[0].Site == "bilibili" && pushes[0].Status == "sent", "推送流水解析失败: " + err);
+
+                int total; Dictionary<string, int> bySite;
+                Assert(DdbotAdminApi.GetSubsSummary(out total, out bySite, out err) && total == 2 && bySite["douyin"] == 1, "订阅摘要解析失败: " + err);
+
+                var subs = DdbotAdminApi.GetSubsList(out err);
+                Assert(subs.Count == 1 && subs[0].Site == "douyin" && subs[0].ID == "dy123", "订阅列表解析失败: " + err);
+
+                Assert(DdbotAdminApi.AddSub("huya", "9988", "live", 10001, out err) && subAdded, "添加订阅失败: " + err);
+                Assert(DdbotAdminApi.RemoveSub("huya", "9988", "live", 10001, out err) && subRemoved, "删除订阅失败: " + err);
+                Assert(DdbotAdminApi.TryReloadConfig(out err) && reloaded, "热重载配置失败: " + err);
+                Assert(!authFailed, "所有请求都必须携带正确的 Bearer token");
+            }
+            finally
+            {
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminLegacyFallback()
+        {
+            string dir = Fixture("adm-legacy");
+            Reset(dir);
+            int port = FreePort();
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    byte[] b = Encoding.UTF8.GetBytes("404 Not Found");
+                    ctx.Response.StatusCode = 404;
+                    ctx.Response.OutputStream.Write(b, 0, b.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                DdbotAdminApi.ResetForTest();
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.ProbeSync();
+                Assert(!DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == null, "404 时必须降级为不可用兼容模式");
+                string err;
+                Assert(!DdbotAdminApi.TryReloadConfig(out err) && err.Length > 0, "旧版热重载应返回 false 并给出原因");
+            }
+            finally
+            {
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminSafeLogCleanup()
+        {
+            string dir = Fixture("adm-clean-logs");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            string ddLogs = Path.Combine(dd, "logs");
+            string qqLogs = Path.Combine(dd, "qq-logs");
+            string napLogs = Path.Combine(dir, "NapCat", "logs");
+            Directory.CreateDirectory(ddLogs);
+            Directory.CreateDirectory(qqLogs);
+            Directory.CreateDirectory(napLogs);
+
+            string old1 = Path.Combine(ddLogs, "2026-11-01.log");
+            string old2 = Path.Combine(qqLogs, "2026-11-01.log");
+            string old3 = Path.Combine(napLogs, "2026-11-01.log");
+            string freshLog = Path.Combine(ddLogs, "today.log");
+            string yaml = Path.Combine(dd, "application.yaml");
+            string db = Path.Combine(dd, ".lsp.db");
+            string ini = Path.Combine(dir, "ddbot-manager.ini");
+
+            foreach (string f in new[] { old1, old2, old3, freshLog, yaml, db, ini })
+            {
+                File.WriteAllText(f, "keep-or-clean-sample-data", Encoding.UTF8);
+            }
+            DateTime oldTime = DateTime.Now.AddDays(-10);
+            File.SetLastWriteTime(old1, oldTime);
+            File.SetLastWriteTime(old2, oldTime);
+            File.SetLastWriteTime(old3, oldTime);
+            File.SetLastWriteTime(yaml, oldTime);
+            File.SetLastWriteTime(db, oldTime);
+            File.SetLastWriteTime(ini, oldTime);
+
+            G.CfgSet("DDBotDir", dd);
+            G.CfgSet("NapCatDir", Path.Combine(dir, "NapCat"));
+            G.CfgSet("ManagerHome", dir);
+
+            int del; long freed;
+            DdbotAdminApi.CleanOldLogs(7, out del, out freed);
+            Assert(del == 3 && freed > 0, "应仅删除 3 个过期 .log 文件，实际=" + del);
+            Assert(!File.Exists(old1) && !File.Exists(old2) && !File.Exists(old3), "过期 .log 必须被清理");
+            Assert(File.Exists(freshLog), "未过期的当天日志不得删除");
+            Assert(File.Exists(yaml) && File.Exists(db) && File.Exists(ini), "白名单外配置与数据库即使很旧也绝不能删除");
+        }
+
+        private static void AdminPushNavLayout()
+        {
+            string dir = Fixture("adm-nav-layout");
+            Reset(dir);
+            string[] titles = MainForm.NavItemTitles;
+            Assert(titles.Length == 8, "导航总数应为 8");
+            Assert(titles[0] == "主页" && titles[5] == "命令定制" && titles[6] == "版本更新" && titles[7] == "推送监控",
+                "原有 0..6 导航索引必须保持不变，第 8 项为推送监控");
+
+            using (var form = new MainForm(true))
+            {
+                form.Show();
+                form.OpenPushMonitorPage();
+                Application.DoEvents();
+                Assert(form.PushMonitorVisible, "切换到推送监控页后应可见");
+
+                var navBtns = (List<Button>)typeof(MainForm).GetField("navBtns", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                var btnCheckUpdate = (Button)typeof(MainForm).GetField("btnCheckUpdate", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                Assert(navBtns.Count == 8 && btnCheckUpdate != null, "侧栏导航按钮与检查更新按钮必须齐全");
+                Rectangle lastNavRect = navBtns[7].Bounds;
+                Rectangle updRect = btnCheckUpdate.Bounds;
+                Assert(!lastNavRect.IntersectsWith(updRect), "新增导航项不得与底部检查更新按钮重叠");
+                form.Hide();
+            }
+        }
+    }
+}

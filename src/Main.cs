@@ -336,13 +336,14 @@ namespace DDBOTManager
         }
 
         // ================= Beta UI：ALAS 式一体深色窗（无边框 + 自绘标题栏 + 侧边导航 + 卡片） =================
-        private Panel navPanel, homePanel, cfgPanel, cmdPanel, titleBar;
+        private Panel navPanel, homePanel, cfgPanel, cmdPanel, pushPanel, titleBar;
         private CommandsPage cmdPage;
+        private PushMonitorPage pushPage;
         private Label stateDot = null, stateText = null;
         private ConfigForm cfgForm = null;
         private readonly List<Button> navBtns = new List<Button>();
-        private static readonly string[] NavItems = { "主页", "组件路径", "邮件凭据", "备用通道", "机器人订阅", "命令定制", "版本更新" };
-        private static readonly string[] NavPages = { "", "组件路径", "邮件凭据", "备用通道与模板", "机器人订阅", "", "版本更新" };
+        private static readonly string[] NavItems = { "主页", "组件路径", "邮件凭据", "备用通道", "机器人订阅", "命令定制", "版本更新", "推送监控" };
+        private static readonly string[] NavPages = { "", "组件路径", "邮件凭据", "备用通道与模板", "机器人订阅", "", "版本更新", "" };
 
         // ALAS 真值色板（dark-alas.css + 真机截图 2026-10-17 修正：中性灰 + 克制紫，否定旧蓝黑高对比）
         internal static readonly Color Back = Color.FromArgb(54, 57, 63);      // #36393F 主内容
@@ -741,6 +742,12 @@ namespace DDBOTManager
             cmdPanel.Visible = false;
             cmdPanel.BackColor = Back;
             content.Controls.Add(cmdPanel);
+            // 推送监控页（懒加载：首次进入「推送监控」才构建）
+            pushPanel = new Panel();
+            pushPanel.Dock = DockStyle.Fill;
+            pushPanel.Visible = false;
+            pushPanel.BackColor = Back;
+            content.Controls.Add(pushPanel);
             // 命令页懒加载：首次进入「命令定制」才构建（低配机启动开销）
                // Beta：隐藏 tabs 头 + 深色化
             // 🔴 主题修正：SetWindowTheme 需要句柄存在——强制先建关键控件句柄再应用，
@@ -877,8 +884,11 @@ namespace DDBOTManager
 
         /// R35：导航到「命令定制」页（真实走侧栏选中逻辑）
         internal void OpenCommandsPage() { NavSelect(5); }
+        internal void OpenPushMonitorPage() { NavSelect(7); }
         internal bool CommandsPageVisible { get { return navSel == 5 && cmdPanel != null; } }
+        internal bool PushMonitorVisible { get { return navSel == 7 && pushPanel != null && pushPage != null; } }
         internal CommandsPage CommandsPageInstance { get { return cmdPage; } }
+        internal static string[] NavItemTitles { get { return NavItems; } }
 
         private void NavSelect(int i)
         {
@@ -893,17 +903,28 @@ namespace DDBOTManager
             }
             bool home = i == 0;
             bool commands = i == 5;
+            bool pushMon = i == 7;
             if (commands && cmdPage == null && cmdPanel != null)
             {
                 cmdPage = new CommandsPage();
                 cmdPanel.Controls.Add(cmdPage);
             }
+            if (pushMon && pushPanel != null)
+            {
+                if (pushPage == null)
+                {
+                    pushPage = new PushMonitorPage(this);
+                    pushPanel.Controls.Add(pushPage);
+                }
+                pushPage.RefreshAsync();
+            }
             homePanel.Visible = home;
-            cfgPanel.Visible = !home && !commands;
+            cfgPanel.Visible = !home && !commands && !pushMon;
             if (cmdPanel != null) cmdPanel.Visible = commands;
+            if (pushPanel != null) pushPanel.Visible = pushMon;
             // R04：通知教程当前页，错页收起气泡并提示回正确页
             try { Onboarding.OnNavigate(NavItems[i]); } catch { }
-            if (!home && !commands)
+            if (!home && !commands && !pushMon)
             {
                 try { cfgForm.SelectTab(NavPages[i]); } catch { }
             }
@@ -2111,6 +2132,8 @@ namespace DDBOTManager
                         SetTrayText("DDBOT 管理器");
                     }
                 }
+                if (s.DdRunning) TickPushHealthWatchdog();
+                else oneBotDownSince = null;
                 // ---- DD_Screen 保活（自动拉起可配置，默认关） ----
                 string dsDir = G.CfgGet("DDScrDir");
                 if (!s.DdsRunning && !string.IsNullOrEmpty(dsDir) && Directory.Exists(dsDir))
@@ -3350,6 +3373,7 @@ namespace DDBOTManager
                         if (NapCatApi.OnlineAny())
                         {
                             G.Log("  扫码窗口已恢复在线，取消本轮自动重启");
+                            Net.StopOfflineWS();
                             return;
                         }
                         Thread.Sleep(1000);
@@ -3360,6 +3384,8 @@ namespace DDBOTManager
                     if (rep.Skipped > 0) G.Log("  扫码恢复：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                     Thread.Sleep(4000);   // 期间注入 WS 保持打开，DDBOT 可完整消费 bot_offline 帧
                     Net.StopOfflineWS();   // 启动 NapCat 前才让位，避免新 NapCat 连不上 DDBOT
+                    Util.StopOwnedNapCatBoot(dir);
+                    StopQQForNapCatRestart();
                     // 扫码恢复不带 QQ 号（quickLogin.bat 固化了自动登录 QQ 号，会跳过扫码）——直调官方 launcher 弹二维码
                     string bat = Util.ResolveNapCatBat(dir, false);
                     if (bat == null) { G.Log("  自动重启失败：目录下找不到启动脚本"); return; }
@@ -3368,6 +3394,77 @@ namespace DDBOTManager
                 }
                 catch (Exception ex) { G.Log("  自动重启异常: " + ex.Message); }
             });
+        }
+
+        private DateTime? oneBotDownSince = null;
+        private DateTime? lastOneBotAlertAt = null;
+        private DateTime lastCookieCheckAt = DateTime.MinValue;
+        private DateTime? lastBiliCookieAlertAt = null;
+        private DateTime? lastWeiboCookieAlertAt = null;
+        private volatile bool cookieCheckBusy = false;
+
+        /// <summary>
+        /// 新版 DDBOT 健康巡检（OneBot WS 假死检测 + B站/微博 Cookie 失效告警）。
+        /// 旧版或未启用 Admin API 时 DdbotAdminApi.Available 为 false，零额外开销。
+        /// </summary>
+        private void TickPushHealthWatchdog()
+        {
+            DdbotAdminApi.KickProbe(false);
+            if (!DdbotAdminApi.Available)
+            {
+                oneBotDownSince = null;
+                return;
+            }
+
+            bool? ob = DdbotAdminApi.OneBotOnline;
+            if (ob == false && NapCatApi.OnlineAny())
+            {
+                if (oneBotDownSince == null) oneBotDownSince = DateTime.Now;
+                else if ((DateTime.Now - oneBotDownSince.Value).TotalSeconds >= 90 &&
+                         (lastOneBotAlertAt == null || (DateTime.Now - lastOneBotAlertAt.Value).TotalMinutes >= 30))
+                {
+                    lastOneBotAlertAt = DateTime.Now;
+                    G.Log("检测到异常：NapCat 在线但 DDBOT OneBot WS 已断开超过 90 秒（疑似假死）");
+                    Net.SendNotifyAsync("【掉线·WS 假死告警】DDBOT 推送链路异常",
+                        "来源：DDBOT 管理器健康巡检\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                        "\n现象：NapCat QQ 在线，但 DDBOT OneBot WS 连接已断开超过 90 秒，直播推送可能无法发出。\n建议：打开管理器检查日志，必要时重启 DDBOT 或 NapCat。");
+                }
+            }
+            else if (ob == true)
+            {
+                oneBotDownSince = null;
+            }
+
+            if (!cookieCheckBusy && (DateTime.Now - lastCookieCheckAt).TotalMinutes >= 10)
+            {
+                lastCookieCheckAt = DateTime.Now;
+                cookieCheckBusy = true;
+                bool checkBili = BotConfig.BiliConfigured();
+                bool checkWeibo = BotConfig.WeiboConfigured();
+                Task.Run(delegate
+                {
+                    try
+                    {
+                        if (checkBili) CheckSiteCookie("bilibili", "B站", ref lastBiliCookieAlertAt);
+                        if (checkWeibo) CheckSiteCookie("weibo", "微博", ref lastWeiboCookieAlertAt);
+                    }
+                    finally { cookieCheckBusy = false; }
+                });
+            }
+        }
+
+        private static void CheckSiteCookie(string site, string label, ref DateTime? lastAlert)
+        {
+            bool loggedIn; string name, msg, err;
+            if (!DdbotAdminApi.GetPlatformAccount(site, out loggedIn, out name, out msg, out err)) return;
+            if (loggedIn) return;
+            DateTime now = DateTime.Now;
+            if (lastAlert != null && (now - lastAlert.Value).TotalHours < 6) return;
+            lastAlert = now;
+            G.Log(label + "账号 Cookie 检测失效或未登录（" + (string.IsNullOrEmpty(msg) ? "请重新扫码" : msg) + "）");
+            Net.SendNotifyAsync("【凭证失效】DDBOT " + label + "登录态已失效",
+                "来源：DDBOT 管理器巡检\n时间：" + now.ToString("yyyy-MM-dd HH:mm:ss") +
+                "\n现象：" + label + "账号当前未登录或 Cookie 已失效（" + (string.IsNullOrEmpty(msg) ? "未知原因" : msg) + "），相关订阅推送可能受影响。\n建议：在管理器「机器人订阅」或 DDBOT WebUI 重新扫码续期。");
         }
 
         // ================= 通知发送 =================

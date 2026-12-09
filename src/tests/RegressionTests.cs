@@ -97,6 +97,7 @@ namespace DDBOTManagerTests
                 RunAvatarTests();
                 RunTaskbarTests();
                 RunCtrl();
+                RunDdbotAdmin();
             }
             finally
             {
