@@ -829,7 +829,7 @@ namespace DDBOTManager
             // R66：管理器自更新。ManagerRepo=管理器自己的 release 仓库；LastManagerUpdateCheck=上次成功检查时间
             // （7 天门禁用）；ManagerLocalR=本地版本号覆盖（空=取程序集版本，诊断/测试用）；
             // ManagerAutoUpdateCheck=启动后自动检查（1 开 / 0 关，默认开）
-            new string[]{"ManagerRepo", "XinkyWest/ddbot-manager-beta"},
+            new string[]{"ManagerRepo", "XinkyWest/ddbot-manager"},
             new string[]{"LastManagerUpdateCheck", ""}, new string[]{"ManagerLocalR", ""},
             new string[]{"ManagerAutoUpdateCheck", "1"}
         };

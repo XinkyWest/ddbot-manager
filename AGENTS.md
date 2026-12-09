@@ -21,9 +21,9 @@
 - 行为不变：401 复验防误杀、自动清除落盘（ini + 输入框同步）、DevFlow 单实例去重。
 
 ### 基线纪律（2026-12-08 小星星定，全项目生效）
-- **远端 `XinkyWest/ddbot-manager-beta` 的 `main` 是唯一基线**，本地旧树（`.workbuddy/*-src/DDBOT管理器Beta/`）不再直推；后续改动一律 `git fetch origin` 后从 `origin/main` 派生 worktree。
+- **远端 `XinkyWest/ddbot-manager` 的 `main` 是唯一基线**，本地旧树（`.workbuddy/*-src/DDBOT管理器Beta/`）不再直推；后续改动一律 `git fetch origin` 后从 `origin/main` 派生 worktree。
 - 首次合流（2026-12-08）：远端 main = R62+R63+R64，本地 = R62+R66.x，**两条历史无共同祖先**（`git` 报 no merge base）。以 R62 内容（`dc48eb1:DDBOT管理器Beta/`）为共同祖先做三方合并（`git merge-file`）后落进远端 `src/` 布局，commit `4ca9a6e`；冲突仅 `Util.cs` 两处账号脱敏注释，取远端 `<QQ号>` 文本。
-- 仓库主树：`src/`（12 个 `.cs` 含 `SelfUpdate.cs`）+ `src/avatars/` + `src/app.ico` + `src/build.bat` + `src/build-manifest-beta.txt` + `src/tests/` + `docs/`；exe 不入库（`.gitignore` 的 `*.exe`），走 release 资产。
+- 仓库主树：`src/`（12 个 `.cs` 含 `SelfUpdate.cs`）+ `src/avatars/` + `src/app.ico` + `src/build.bat` + `src/build-manifest.txt` + `src/tests/` + `docs/`；exe 不入库（`.gitignore` 的 `*.exe`），走 release 资产。
 
 ### 行尾说明（供后来人免查）
 - `src/tests/QrBugfixRegressionTests.cs` 的 **行尾由 CRLF 归一为 LF，内容未改**：远端该文件与 R62 逐行一致（`git show dc48eb1:... | diff - <(git show 7fa82b6:src/tests/...)` = 0 行），本次 1208 行 diff = 行尾归一 + 新增 112 行本地用例；已核对无远端内容丢失。
@@ -65,3 +65,9 @@
 - 干净 `git clone` 全新目录回归：`TOTAL=242 PASS=242 FAIL=0` / `GATE PASS`（自证成立，不再需要外部数据）。
 - fast-forward 推送，未 force；worktree 与 clone 目录用完即删。
 - 线上仍是旧版，未替换。
+
+## 2026-12-10：仓库改名 ddbot-manager + 清理旧 Beta 目录
+- GitHub 远端仓库由 `XinkyWest/ddbot-manager-beta` 改名为 `XinkyWest/ddbot-manager`（GitHub 保留旧地址自动重定向），本地 `origin` URL 已同步更新。
+- 本地主仓 `D:\DSH-Workspace\projects\DDManager` 从旧分叉 `main`（`d69242d`，已留备份分支 `legacy-local-main-20261210`）切换对齐到 `origin/main`（`src/` 布局），并删除废弃的 `DDBOT管理器Beta/`、`D:\DSH-Workspace\projects\DDBOTManagerBeta` 与空目录 `D:\DDManager`。
+- `src/SelfUpdate.cs`（`DefaultRepo`）、`src/Util.cs`（`ManagerRepo` 默认值）、`README.md` 同步改为 `ddbot-manager` / `DDBOTManager.exe`；`src/build-manifest-beta.txt` 重命名为 `src/build-manifest.txt`。
+- R66.1 兼容标识（`DDBOTManagerBeta_SingleInstance` 互斥锁、`DDBOTManagerBeta_ShowWindow` 消息、`LegacyAssetName`、兜底日志名及测试用 `NapCatBeta` 用例）按既有约定保留。

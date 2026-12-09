@@ -6,7 +6,7 @@ R66 变更要点：
      （Main.cs:518 Location=(0, navPanel.Height-88)、:517 Size=(NavW,44)；
      「退出教程」-88→-132、「返回教程」-132→-176 顺序上移，互不重叠）。
   2) 新文件 SelfUpdate.cs（internal static class SelfUpdate + public class Result）：
-     检查 = GitHub releases 列表（Repo 可配 ManagerRepo，默认 XinkyWest/ddbot-manager-beta）→
+     检查 = GitHub releases 列表（Repo 可配 ManagerRepo，默认 XinkyWest/ddbot-manager，原名 ddbot-manager-beta）→
      过滤 draft/prerelease → R 号取最大（tag 形如 r65-deploy-20261207）→ 与本地 R 比较；
      本地 R = ini ManagerLocalR 覆盖，否则 AssemblyVersion.Major（[assembly: AssemblyVersion("65.0.0.0")]）。
   3) 自动检查：启动后延迟 45s 后台跑一次（Main.cs 构造器尾部 ThreadPool，ManagerAutoUpdateCheck=0 可关），
@@ -65,6 +65,7 @@ R66.2 回归：tests/run-tests.ps1 → TOTAL=242 PASS=242 FAIL=0，GATE PASS 无
   已内置对照并恒 PASS，基线仍留 FAIL → 门禁每轮都报 GATE NOTE。已把该条 status 改 PASS、
   total/passed/failed 重算为 225/225/0；文件 .workbuddy/p0-baseline/results-baseline.json
   （备份 results-baseline.json.bak-20261208-r662；该文件按 .gitignore 不入库，只在清单留痕）。仅动这一条。
+2026-12-10 改名收口：仓库改名 XinkyWest/ddbot-manager，默认 ManagerRepo 同步更新，清单文件由 build-manifest-beta.txt 更名为 build-manifest.txt。
 
 eeb1be8f1f0db8d1bfbaa31f4aba3cddfcc323f1eeacc35330c9bc4588a8d33c  Util.cs
 3019dc9b335c782d835eb332c40f9d10343b3d9c85b96e129c76872d728ba0da  Net.cs

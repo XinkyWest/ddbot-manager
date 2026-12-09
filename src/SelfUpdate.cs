@@ -29,7 +29,7 @@ namespace DDBOTManager
         public const string AssetName = "DDBOTManager.exe";
         // 旧名资产兜底：远端仓库历史上传的是 DDBOTManagerBeta.exe，改名过渡期两种都认
         public const string LegacyAssetName = "DDBOTManagerBeta.exe";
-        public const string DefaultRepo = "XinkyWest/ddbot-manager-beta";
+        public const string DefaultRepo = "XinkyWest/ddbot-manager";
         // 下载备用前缀（github.com release 资产本机恒不通，api.github.com 才通；镜像只代理 github.com）
         const string DefaultDlMirror = "https://gh-proxy.com/";
 
