@@ -1158,9 +1158,29 @@ namespace DDBOTManager
                     G.Log("安装 DDBOT " + tag + " 完成（application.yaml / template / 数据库均未触碰）");
                     // 记录被替换的版本：『回滚 DDBOT』据此明示回滚目标（用户要求可辨）
                     G.CfgSet("DDBotBackupVersion", prevVer);
-                    // 更新安装（用户定版）：DDBOT 保持关闭，保活也不拉起——直到手动点『重启 DDBOT』
-                    lock (G.ResLock) { G.HoldDDBot = true; }
-                    G.Log("  DDBOT 保持关闭：保活不会自动拉起，请手动点『重启 DDBOT』启动新版本");
+                    G.DDBotHold = false;
+                    string installedPath = Path.Combine(ddbotDir, newExe.Name);
+                    if (!G.SuppressProcessLaunch)
+                    {
+                        try
+                        {
+                            if (!Util.IsValidWin64Exe(installedPath))
+                                G.Log("  新程序 " + newExe.Name + " 不是有效的 64 位程序，跳过自动启动（请手动检查或回滚）");
+                            else
+                            {
+                                Util.StartProcess(installedPath, ddbotDir, Util.GetDDBotWindowTitle());
+                                Thread.Sleep(3000);
+                                var r = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(installedPath));
+                                if (r.Length > 0) G.Log("  新版本 DDBOT 已启动 (PID " + r[0].Id + ")，自动拉起已恢复");
+                                else G.Log("  新版本启动未确认，已恢复自动拉起（可手动点『重启 DDBOT』）");
+                            }
+                        }
+                        catch (Exception ex) { G.Log("  启动失败: " + Util.L10N(ex.Message) + "，已恢复自动拉起（可手动点『重启 DDBOT』）"); }
+                    }
+                    else
+                    {
+                        G.Log("  已解除自动拉起挂起（测试模式跳过拉起进程）");
+                    }
                 }
                 Dictionary<string, string> cu = new Dictionary<string, string>();
                 cu["DDBotVersion"] = tag;
@@ -1529,8 +1549,9 @@ public static void StartDDBotRollback()
                     }
                     if (bat != null)
                     {
+                        G.NapCatMuteUntil = DateTime.Now.AddSeconds(45);
                         Util.StartBat(bat, "", napcatDir, Util.GetNapCatWindowTitle());
-                        G.Log("安装 NapCat " + tag + " 完成，已重新拉起（如需扫码请在窗口扫码）");
+                        G.Log("安装 NapCat " + tag + " 完成，已重新拉起并恢复自动拉起（如需扫码请在窗口扫码）");
                     }
                     else G.Log("安装 NapCat " + tag + " 完成（未找到启动脚本，请手动启动）");
                     G.CfgSet("NapCatBackupVersion", prevNapVer);

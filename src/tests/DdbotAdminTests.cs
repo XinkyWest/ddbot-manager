@@ -20,6 +20,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-003", "旧版 DDBOT 无 Admin API / 404 时静默降级为兼容模式", AdminLegacyFallback);
             Run("AUTO-ADM-004", "安全日志清理严格白名单（只删超期 .log，不碰配置与数据库）", AdminSafeLogCleanup);
             Run("AUTO-ADM-005", "推送监控导航挂载且不改变原索引、不遮挡侧栏底部按钮", AdminPushNavLayout);
+            Run("AUTO-ADM-006", "管理器自更新脚本含替换前备份、3秒存活检查与失败自动回滚", AdminSelfUpdateRollbackScript);
+            Run("AUTO-ADM-007", "DDBOT与NapCat安装期暂关自动拉起、完成后恢复且不篡改用户开关", AdminInstallAutoPullLifecycle);
         }
 
         private static void ResetDdbotLogStatics()
@@ -265,6 +267,64 @@ namespace DDBOTManagerTests
                 Rectangle updRect = btnCheckUpdate.Bounds;
                 Assert(!lastNavRect.IntersectsWith(updRect), "新增导航项不得与底部检查更新按钮重叠");
                 form.Hide();
+            }
+        }
+
+        private static void AdminSelfUpdateRollbackScript()
+        {
+            string dir = Fixture("adm-selfupdate-rollback");
+            Reset(dir);
+            string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            string ps1 = Path.Combine(exeDir, "selfupdate_apply.ps1");
+            try
+            {
+                if (File.Exists(ps1)) File.Delete(ps1);
+                bool launched = SelfUpdate.LaunchUpdater(Path.Combine(dir, "DDBOTManager.new.exe"));
+                Assert(launched && File.Exists(ps1), "测试模式下应生成 selfupdate_apply.ps1");
+                string body = File.ReadAllText(ps1, Encoding.UTF8);
+                Assert(body.IndexOf("_prev-", StringComparison.Ordinal) >= 0 && body.IndexOf("Copy-Item -LiteralPath $dst -Destination $bak", StringComparison.Ordinal) >= 0,
+                    "替换前必须备份旧版管理器");
+                Assert(body.IndexOf("Start-Sleep -Seconds 3", StringComparison.Ordinal) >= 0 && body.IndexOf("$needRollback", StringComparison.Ordinal) >= 0,
+                    "替换后必须做存活检测并在失败或闪退时回滚");
+                Assert(body.IndexOf("Copy-Item -LiteralPath $bak -Destination $dst", StringComparison.Ordinal) >= 0,
+                    "回滚分支必须从备份还原旧版程序并重新拉起");
+            }
+            finally
+            {
+                try { if (File.Exists(ps1)) File.Delete(ps1); } catch { }
+            }
+        }
+
+        private static void AdminInstallAutoPullLifecycle()
+        {
+            string dir = Fixture("adm-install-autopull");
+            Reset(dir);
+            G.CfgSet("DDBotAutoPull", "1");
+            G.CfgSet("NapCatAutoRestart", "1");
+            G.InstallInProgress = false;
+            G.NapCatInstallInProgress = false;
+            G.HoldDDBot = false;
+            G.DDBotHold = false;
+            try
+            {
+                Assert(G.BeginInstallJob("DDBOT"), "应允许启动 DDBOT 安装作业");
+                Assert(G.BeginInstallJob("NapCat"), "应允许启动 NapCat 安装作业");
+                Assert(G.InstallInProgress && G.NapCatInstallInProgress, "安装期间必须暂关 DDBOT 与 NapCat 自动拉起");
+
+                G.FinishInstallJob("DDBOT");
+                G.FinishInstallJob("NapCat");
+                G.ApplyFinishedInstallJobs();
+
+                Assert(!G.InstallInProgress && !G.NapCatInstallInProgress, "安装完成后必须自动恢复自动拉起状态");
+                Assert(!G.DDBotHold, "未设置 HoldDDBot 时不得把 DDBOT 锁死在关闭状态");
+                Assert(G.CfgGet("DDBotAutoPull") == "1" && G.CfgGet("NapCatAutoRestart") == "1", "用户自身的自动拉起配置不得被篡改");
+            }
+            finally
+            {
+                G.InstallInProgress = false;
+                G.NapCatInstallInProgress = false;
+                G.HoldDDBot = false;
+                G.DDBotHold = false;
             }
         }
     }

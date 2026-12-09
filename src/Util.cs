@@ -384,6 +384,7 @@ namespace DDBOTManager
 
         // 运行状态
         public static bool InstallInProgress = false;
+        public static bool NapCatInstallInProgress = false;
         public static bool DDBotHold = false;
         public static bool MigrationInProgress = false;
         public static bool DevFlowBusy = false;
@@ -607,6 +608,7 @@ namespace DDBOTManager
                 if (InstallJobs.Count == 0) DlCancel = false;
                 InstallJobs.Add(component);
                 if (component == "DDBOT") InstallInProgress = true;
+                if (component == "NapCat") NapCatInstallInProgress = true;
                 InstallFailures.Remove(component);   // 新一轮安装开始：清上一轮失败标记
                 return true;
             }
@@ -667,7 +669,12 @@ namespace DDBOTManager
                             DDBotHold = true;
                             Log("DDBOT 已更新并保持关闭：自动拉起已挂起，点『重启 DDBOT』启动新版本");
                         }
-                        else Log("DDBOT 安装/回滚流程结束");
+                        else Log("DDBOT 安装/回滚流程结束，已恢复自动拉起状态");
+                    }
+                    else if (component == "NapCat")
+                    {
+                        NapCatInstallInProgress = false;
+                        Log("NapCat 安装/回滚流程结束，已恢复自动拉起状态");
                     }
                 }
                 CompletedInstallJobs.Clear();

@@ -95,3 +95,10 @@
   - `BotTimerTick` 接入 `TickPushHealthWatchdog()`：OneBot WS 假死（NapCat 在线但 DDBOT WS 断开 ≥90s）邮件告警（30m 冷却）；B站/微博 Cookie 失效每 10 分钟巡检并告警（单平台 6h 冷却）。
 - **构建与发布**：`src/build.bat`、`src/tests/run-tests.ps1` 同步纳入新源码；新增一键构建/发布脚本 `scripts/release.ps1`。
 - **验证**：`scripts/release.ps1` 编译通过（6,411,264 B / sha256 `5c76fe31c2a06a2a6cec1bea29de2b394d74f588a4de7d572380b92beec674b0`）；新增 `AUTO-ADM-001..005`（`src/tests/DdbotAdminTests.cs`）全部 PASS；沙箱全量回归 `247/249 PASS`（仅 `AUTO-LOGIN-004`、`AUTO-AVATAR-001` 受 `exebox` 隔离桌面不支持 `CopyFromScreen` 限制）。
+
+## 2026-12-10：管理器自更新失败自动回滚 + DDBOT/NapCat 更新自动拉起闭环
+- **管理器自更新失败自动回滚（`src/SelfUpdate.cs`）**：`LaunchUpdater` 生成的 `selfupdate_apply.ps1` 在替换前将原 `DDBOTManager.exe` 备份为 `DDBOTManager_prev-<ts>.exe`，替换后拉起新进程并等待 3 秒做存活检测；若替换失败、启动异常或 3 秒内非 0 退出，则自动从备份还原旧版并重新拉起。
+- **DDBOT / NapCat 更新全流程自动拉起闭环（`src/Util.cs` / `src/Versions.cs` / `src/Main.cs`）**：
+  - 安装期暂关自动拉起：DDBOT 使用既有 `G.InstallInProgress`，NapCat 新增 `G.NapCatInstallInProgress`（覆盖下载/备份/解压全过程，不受 180s 静默窗限制，阻止 `BotTimerTick`/`NapCatAutoRecover`/`NapCatQrRecover`/`TickQrOutageRecover` 误拉起）。
+  - 安装成功后直接启动并恢复：DDBOT 更新不再置 `G.HoldDDBot = true` 挂起停机，而是直接校验证后拉起新版本并恢复自动拉起；NapCat 更新拉起后刷新 45s 静默期并由 `ApplyFinishedInstallJobs` 复位 `NapCatInstallInProgress`，全程不篡改用户 `DDBotAutoPull` / `NapCatAutoRestart` 设置。
+- **验证**：`scripts/release.ps1` 编译通过（6,413,824 B / sha256 `c831f0fa278a20d175291554f5ba01f55157c4f6a4036245f6e520b72335ef56`）；新增 `AUTO-ADM-006`、`AUTO-ADM-007` 及 `AUTO-JOB-006` 全部 PASS，沙箱全量 `249/251 PASS`（仅 2 条 `CopyFromScreen` 受隔离桌面限制）。

@@ -464,6 +464,9 @@ namespace DDBOTManager
                 sb.AppendLine("$dst = '" + target.Replace("'", "''") + "'");
                 sb.AppendLine("$n = 0");
                 sb.AppendLine("while (Get-Process -Id " + pid + " -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500; $n++; if ($n -gt 240) { break } }");
+                sb.AppendLine("$bak = Join-Path (Split-Path -Parent $dst) ([IO.Path]::GetFileNameWithoutExtension($dst) + '_prev-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.exe')");
+                sb.AppendLine("$hasBak = $false");
+                sb.AppendLine("if (Test-Path -LiteralPath $dst) { try { Copy-Item -LiteralPath $dst -Destination $bak -Force -ErrorAction Stop; $hasBak = $true } catch { } }");
                 sb.AppendLine("$ok = $false");
                 sb.AppendLine("for ($i = 0; $i -lt 40; $i++) {");
                 sb.AppendLine("  try { Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; $ok = $true; break }");
@@ -471,7 +474,19 @@ namespace DDBOTManager
                 sb.AppendLine("}");
                 sb.AppendLine("$legacy = Join-Path (Split-Path -Parent $dst) 'DDBOTManagerBeta.exe'");
                 sb.AppendLine("if ($ok -and (Test-Path -LiteralPath $legacy)) { try { $prev = Join-Path (Split-Path -Parent $dst) ([IO.Path]::GetFileNameWithoutExtension($legacy) + '_prev-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.exe'); Move-Item -LiteralPath $legacy -Destination $prev -Force -ErrorAction Stop } catch { } }");
-                sb.AppendLine("if ($ok) { Start-Process -FilePath $dst }");
+                sb.AppendLine("$needRollback = $false");
+                sb.AppendLine("if ($ok) {");
+                sb.AppendLine("  try {");
+                sb.AppendLine("    $p = Start-Process -FilePath $dst -PassThru -ErrorAction Stop");
+                sb.AppendLine("    Start-Sleep -Seconds 3");
+                sb.AppendLine("    if ($p -and $p.HasExited -and $p.ExitCode -ne 0) { $needRollback = $true }");
+                sb.AppendLine("  } catch { $needRollback = $true }");
+                sb.AppendLine("} else {");
+                sb.AppendLine("  $needRollback = $true");
+                sb.AppendLine("}");
+                sb.AppendLine("if ($needRollback -and $hasBak -and (Test-Path -LiteralPath $bak)) {");
+                sb.AppendLine("  try { Copy-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction Stop; Start-Process -FilePath $dst } catch { }");
+                sb.AppendLine("}");
                 sb.AppendLine("Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue");
                 File.WriteAllText(ps1, sb.ToString(), new UTF8Encoding(true));   // PS 5.1 需要 BOM
 

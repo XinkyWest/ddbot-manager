@@ -2159,12 +2159,13 @@ namespace DDBOTManager
                 //  真正无码的快速登录也必须能回填；接口临时失败要有界重试。
                 TickNapCatSession();
 
-                // ---- NapCat 监控（进程消失=崩溃通知；人工重启期间静默） ----
+                // ---- NapCat 监控（进程消失=崩溃通知；人工重启/更新安装期间静默） ----
                 bool muted = G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value;
                 bool napRunning = s.NapRunning;
                 if (NapCatWasRunning && !napRunning)
                 {
-                    if (muted) G.Log("NapCat 进程已消失（人工重启中，静默）");
+                    if (G.NapCatInstallInProgress) G.Log("NapCat 进程已退出（更新安装中，已暂关自动拉起）");
+                    else if (muted) G.Log("NapCat 进程已消失（人工重启中，静默）");
                     else
                     {
                         G.Log("NapCat 进程已消失");
@@ -2750,6 +2751,7 @@ namespace DDBOTManager
         /// 冷却 120s；连续失败 3 次本轮停止自动尝试（避免与用户手动操作打架）。
         internal void TickQrOutageRecover(bool napAlive)
         {
+            if (G.NapCatInstallInProgress) return;
             if (G.CfgGet("QrAutoRecover") == "0") return;
             if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return;
             if (!napAlive) { G.QrProbeMissingSince = null; return; }
@@ -3307,6 +3309,7 @@ namespace DDBOTManager
         // ================= NapCat 自动恢复（退避 10/30/60/120s，上限可配） =================
         private void NapCatAutoRecover()
         {
+            if (G.NapCatInstallInProgress) return;
             string dir = G.CfgGet("NapCatDir");
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             // DDM-P01 §1.3：boot 还在（只是未登录/扫码中）时绝不自愈重启——
@@ -3349,6 +3352,7 @@ namespace DDBOTManager
         // ================= NapCat 扫码恢复（QR 触发：180s 冷却防扫码期反复重启） =================
         private void NapCatQrRecover()
         {
+            if (G.NapCatInstallInProgress) return;
             string dir = G.CfgGet("NapCatDir");
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             if (G.CfgGet("NapCatAutoRestart") != "1") return;
