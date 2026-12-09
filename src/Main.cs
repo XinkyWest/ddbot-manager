@@ -279,7 +279,16 @@ namespace DDBOTManager
             // NapCat 掉线监控基线：首拍不发误报
             // DDM-P01 §1.3：与 MonitorLoop 同口径（boot 在 + QQ/WS），否则首拍就会"假掉线"或"假存活"
             MainForm.NapCatWasRunning = Util.IsNapCatAlive(null);
-            try { if (G.CfgGet("QrPngPath") != null && File.Exists(G.CfgGet("QrPngPath"))) G.LastQrMtime = File.GetLastWriteTime(G.CfgGet("QrPngPath")); } catch { }
+            try
+            {
+                string initQr = Util.EffectiveQrPngPath();
+                if (!string.IsNullOrEmpty(initQr) && File.Exists(initQr))
+                {
+                    G.LastQrMtime = File.GetLastWriteTime(initQr);
+                    lastObservedQrHash = QrPopup.ComputeFileHash(initQr);
+                }
+            }
+            catch { }
 
             // 自动拉起 DDBOT（首启）
             bool init = false;
@@ -1416,7 +1425,9 @@ namespace DDBOTManager
         // 登录二维码弹窗单例（NapCat 登录码 / DDBOT 微博码；QrPopup 内部轮询文件：变化即刷新、
         // 被程序清理即判定扫码成功并自动关闭、X 可手动关）
         internal QrPopup napQrPop = null, ddbQrPop = null;   // internal：教程 N_Qr 成功时关闭登录码窗口
+        private QrPopup boundNapQrPop = null;
         private DateTime? LastWeiboQrMtime = null, NapQrPopMtime = null;   // NapQrPopMtime=已弹过窗的码（首次出现/变化/管理器中途启动三场景都弹一次）
+        private string NapQrPopHash = null, lastObservedQrHash = null;
         private DateTime? DDBotQrPopMtime = null;   // DDBOT qrcode.png（QQ/B站共用）已弹过窗的码
         // R6：平台码窗的"本轮基线"放在 QrPopup 实例上（PlatformOpenedEmptyAt）——
         // 开窗/重开时凭据为空才记录；成功关窗要求：基线存在 + 本轮凭据变有效 + 平台成功事件不早于基线。
@@ -1815,7 +1826,7 @@ namespace DDBOTManager
             catch { }
         }
 
-        internal void AllowQrRepopup() { NapQrPopMtime = null; DDBotQrPopMtime = null; }
+        internal void AllowQrRepopup() { NapQrPopMtime = null; NapQrPopHash = null; DDBotQrPopMtime = null; }
 
         /// 刷新会话代次（测试断言收尾是否作废在途刷新）
         internal int QrRefreshGen { get { return qrRefreshGen; } }
@@ -1843,8 +1854,8 @@ namespace DDBOTManager
             try
             {
                 foreach (QrPopup p in new QrPopup[] { napQrPop, ddbQrPop })
-                    if (p != null && !p.IsDisposed) p.TopMost = true;
-                SubsPage.DemoteAllLoginWindows(true);
+                    if (p != null && !p.IsDisposed) p.TopMost = false;
+                SubsPage.DemoteAllLoginWindows(false);
             }
             catch { }
         }
@@ -1871,16 +1882,32 @@ namespace DDBOTManager
         {
             try
             {
-                if (QrPopSuppressed) return;   // 教程弹窗显示期间不弹码窗，避免 TopMost 叠加吞点击
+                if (QrPopSuppressed) return;   // 教程弹窗显示期间不弹码窗，避免弹窗叠加吞点击
                 if (title.StartsWith("DDBOT -", StringComparison.Ordinal))
                     slot = SubsPage.CreatePlatformQr(Path.GetFileName(file).Equals("weibo_debug.png", StringComparison.OrdinalIgnoreCase) ? "weibo" : "bilibili", file, SubsPage.RefreshAll);
                 else if (slot == null || slot.IsDisposed) slot = new QrPopup(title, file, tip, true);
+                if (slot == null || slot.IsDisposed) return;
+                slot.UpdateQrPath(file);
+                slot.TopMost = false;   // 一般前置，允许其他窗口正常覆盖
                 // 🔴 换码起点统一先清空旧图（QQ/B站/微博一致）：新码未就绪前绝不让用户扫到上一张已失效的码
-                if (slot != null && !slot.IsDisposed) slot.ClearQrImage("旧二维码已失效，正在获取新码…");
-                if (!slot.Visible) slot.Show();
-                else slot.Activate();
+                slot.ClearQrImage("旧二维码已失效，正在获取新码…");
+                if (slot.WindowState == FormWindowState.Minimized) slot.WindowState = FormWindowState.Normal;
+                bool wasVisible = slot.Visible;
+                if (!wasVisible) slot.Show();
+                else if (File.Exists(file)) slot.RefreshNow();
+                slot.BringToFront();
+                slot.Activate();
             }
             catch { }
+        }
+
+        private void EnsureNapQrPopupHandlers(QrPopup pop)
+        {
+            if (pop == null || pop.IsDisposed || ReferenceEquals(boundNapQrPop, pop)) return;
+            boundNapQrPop = pop;
+            pop.ConfigureRefresh(delegate { return RefreshNapCatQrAsync(); });
+            // P1：用户点 X 关窗同样要作废在途刷新（否则关窗后仍可能触发重启）
+            pop.FormClosed += delegate { qrRefreshGen++; };
         }
 
         /// R6：生产环境的"是否自动修复缩进"询问。测试通过 ResetStatics 置 null（默认拒绝），
@@ -1952,23 +1979,22 @@ namespace DDBOTManager
         /// 生产调用点仍是 tick 用真实进程/文件/接口状态计算后传入。
         internal void TickQrPopupCore(string qr, DateTime mt, bool fresh)
         {
-                    if (fresh && CanPromptScan() && (NapQrPopMtime == null || mt > NapQrPopMtime.Value))
+                    string curHash = QrPopup.ComputeFileHash(qr);
+                    bool changedFromShown = NapQrPopMtime == null || mt > NapQrPopMtime.Value
+                        || (!string.IsNullOrEmpty(curHash) && !string.Equals(curHash, NapQrPopHash, StringComparison.Ordinal));
+                    if (fresh && CanPromptScan() && changedFromShown)
                     {
                         ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ",
                             qr, "用手机QQ扫描下方二维码，登录机器人QQ（建议勾选「默认登录」，之后的快速登录才免确认）。");
                         // R05/R08：码窗提供「刷新二维码」，走 NapCat 官方接口（不重启）；
                         // 只有接口失败才受控重启一次。刷新在后台线程，不冻 UI。
-                        if (napQrPop != null && !napQrPop.IsDisposed)
-                        {
-                            napQrPop.ConfigureRefresh(delegate { return RefreshNapCatQrAsync(); });
-                            // P1：用户点 X 关窗同样要作废在途刷新（否则关窗后仍可能触发重启）
-                            napQrPop.FormClosed += delegate { qrRefreshGen++; };
-                        }
+                        EnsureNapQrPopupHandlers(napQrPop);
                         // 必须"弹成功后再记 mtime"：被教程弹窗抑制时这里不会弹，
                         // 提前记会让抑制解除后再也不弹，只能等 NapCat 下次重出码（约 120s）
                         if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible)
                         {
                             NapQrPopMtime = mt;
+                            NapQrPopHash = curHash;
                             // R61：把「这张码已展示过」落到 ini（NapCat 日志文件名+出码时刻做签名），
                             // 管理器关掉再开也不会把同一张码重弹一次。
                             NapCatQrLog.MarkShown();
@@ -1984,6 +2010,7 @@ namespace DDBOTManager
                         // 记住"这张码已被消费"而不是清空：NapCat 登录后不一定立刻删码文件
                         // （真人实测扫码成功时 qrcode.png 仍在），清空会让下一 tick 把同一张旧码再弹出来。
                         NapQrPopMtime = mt;
+                        NapQrPopHash = curHash;
                         qrRefreshGen++;   // 取消在途刷新，避免关窗后仍触发重启
                     }
                     else if (napQrPop != null && !napQrPop.IsDisposed && napQrPop.Visible && NapCatApi.ScannedAny())
@@ -2129,7 +2156,7 @@ namespace DDBOTManager
                     G.NapCatRecoverFail = 0; G.NapCatRecoverAt = null;
                 }
                 // ---- 二维码变化 = 需扫码（独立冷却；人工重启期间刷新不算） ----
-                string qr = G.CfgGet("QrPngPath");
+                string qr = Util.EffectiveQrPngPath();
                 // R43：弹窗判据不再只看后台 monitor 的缓存标志（最多 5s 才刷新一次）——新码写入时
                 // 若缓存仍是"未运行"，会走下面的 else 重置基线不弹窗；等下拍标志转真，快速登录多半
                 // 已经成功（CanPromptScan 为假），扫码窗就永远不出现了（线上 2026-11-22 14:29:55
@@ -2154,13 +2181,27 @@ namespace DDBOTManager
                     bool fresh;
                     if (napStart != DateTime.MinValue) fresh = mt >= napStart.AddSeconds(-2);
                     else fresh = (DateTime.Now - mt).TotalSeconds <= 180;
+                    string curQrHash = QrPopup.ComputeFileHash(qr);
                     // R61：日志证据门（NapCat 侧）——「有没有出码 / 这个码是否已被消费 / 是不是同一张码」
                     // 只认 NapCat 日志，本地 qrcode.png 的 mtime 退为交叉校验（NapCatQrLog.ShouldShow）。
-                    // fresh 仍按 mtime 算，只用于下面「确实很旧才清 png」；真正弹不弹看 showQr。
+                    // 补充实时刷新兜底：运行期间文件 mtime 推进且内容指纹变化（如刷新出新码但日志未再写入/被旧错覆盖），允许放行弹窗。
                     string napWhy;
                     bool napLogOk = NapCatQrLog.ShouldShow(qr, out napWhy);
-                    if (!napLogOk && NapCatQrLog.ShouldLogSkip(napWhy)) G.Log("[QQ码] 不展示：" + napWhy);
-                    bool showQr = fresh && napLogOk;
+                    bool mtimeAdvanced = G.LastQrMtime != null && mt > G.LastQrMtime.Value;
+                    bool hashChanged = !string.IsNullOrEmpty(curQrHash) && !string.Equals(curQrHash, lastObservedQrHash, StringComparison.Ordinal);
+                    bool liveRefreshed = fresh && (DateTime.Now - mt).TotalSeconds <= 180
+                        && CanPromptScan()
+                        && (mtimeAdvanced || hashChanged)
+                        && (string.IsNullOrEmpty(lastObservedQrHash) || hashChanged);
+                    if (!napLogOk && liveRefreshed)
+                    {
+                        G.Log("[QQ码] 检测到二维码实时刷新（文件已更新），放行弹窗");
+                    }
+                    else if (!napLogOk && NapCatQrLog.ShouldLogSkip(napWhy))
+                    {
+                        G.Log("[QQ码] 不展示：" + napWhy);
+                    }
+                    bool showQr = fresh && (napLogOk || liveRefreshed);
                     if (!fresh && (DateTime.Now - mt).TotalSeconds > 180)
                     {
                         // 只有"确实很旧"（超过 3 分钟）才当上轮残留废码清掉；只删这一张 png，
@@ -2191,8 +2232,9 @@ namespace DDBOTManager
                         }
                     }
                     G.LastQrMtime = mt;
+                    lastObservedQrHash = curQrHash;
                 }
-                else if (!napAlive) NapQrPopMtime = null;   // NapCat 重启后新码必然 mtime 更新，重置防漏弹
+                else if (!napAlive) { NapQrPopMtime = null; NapQrPopHash = null; }   // NapCat 重启后新码必然 mtime 更新，重置防漏弹
                 // ---- R60 掉线主动取码（用户 2026-12-05）：
                 //  被踢下线/凭证失效时 NapCat 进程仍在，但不会重写 qrcode.png —— 上面只认 mtime 变化的
                 //  旧链路既不弹窗也不自动重启。这里按"进程在但未登录"主动取码并弹窗。
@@ -2716,6 +2758,7 @@ namespace DDBOTManager
                     G.Log("掉线取码：已获取新二维码，弹出扫码窗口引导登录");
                     ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ", png,
                         "机器人 QQ 已掉线（或登录凭证失效）。\n用手机 QQ 扫描下方二维码重新登录，登录成功后本窗口自动关闭。");
+                    EnsureNapQrPopupHandlers(napQrPop);
                     return;
                 }
                 err = ferr;
@@ -2927,11 +2970,11 @@ namespace DDBOTManager
             ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ（手动重新登录）", png,
                 "已清除本机免扫码登录凭据并重启 NapCat。\n用手机 QQ 扫描下方二维码登录机器人 QQ，登录成功后本窗口自动关闭。");
             if (napQrPop == null || napQrPop.IsDisposed) return;
-            napQrPop.ConfigureRefresh(delegate { return RefreshNapCatQrAsync(); });
-            napQrPop.FormClosed += delegate { qrRefreshGen++; };
+            EnsureNapQrPopupHandlers(napQrPop);
             if (napQrPop.Visible)
             {
                 NapQrPopMtime = mt;
+                NapQrPopHash = QrPopup.ComputeFileHash(png);
                 NapCatQrLog.MarkShown();
             }
         }

@@ -629,7 +629,7 @@ namespace DDBOTManager
             try
             {
                 foreach (var kv in loginWindows)
-                    if (kv.Value != null && !kv.Value.IsDisposed) kv.Value.TopMost = topMost;
+                    if (kv.Value != null && !kv.Value.IsDisposed) kv.Value.TopMost = false;
             }
             catch { }
         }

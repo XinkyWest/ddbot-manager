@@ -30,6 +30,8 @@ namespace DDBOTManagerTests
             Run("AUTO-QRN-008", "R65同一次掉线去重：模板已送达(18s前)时不补发【掉线·需扫码】且不写LastQrNotifyAt", QrDedupTemplateDelivered);
             Run("AUTO-QRN-009", "R65反向保留：模板无日志/未送达/仅测试行时【掉线·需扫码】必须照发", QrDedupNoTemplateMailStillSends);
             Run("AUTO-QRN-010", "R65窗口与分支：11分钟前送达行不抑制；afterRecovery=true照发；抑制不污染冷却", QrDedupWindowExpiredAndRecoveryBranch);
+            Run("AUTO-QRN-011", "QQ 二维码实时刷新必弹（即使日志门拒或 QrPngPath 为空）", QrLiveRefreshRepopup);
+            Run("AUTO-QRN-012", "所有二维码弹窗与恢复后均为一般前置（TopMost=false）", QrPopupsNotTopMost);
         }
 
         private static MethodInfo QrScanMethod()
@@ -655,6 +657,76 @@ namespace DDBOTManagerTests
                 }
             }
             finally { G.LastQrNotifyAt = null; G.NapCatQrRecoverAt = null; G.QrOutageSince = null; }
+        }
+
+        private static void QrLiveRefreshRepopup()
+        {
+            string dir = Fixture("qr-live-refresh");
+            string napDir = Path.Combine(dir, "NapCat");
+            string cacheDir = Path.Combine(napDir, "cache");
+            string qr = Path.Combine(cacheDir, "qrcode.png");
+            var oldOnline = NapCatApi.OnlineOverride;
+            var oldScanned = NapCatApi.ScannedOverride;
+            var oldShow = NapCatQrLog.ShowOverride;
+            var oldProc = MainForm.ProcessExistsProbe;
+            FieldInfo snapF = typeof(MainForm).GetField("snap", BindingFlags.NonPublic | BindingFlags.Static);
+            try
+            {
+                PrepareNapQrTick(dir, qr, DateTime.Now.AddSeconds(-30));
+                Directory.CreateDirectory(cacheDir);
+                MakePng(qr, 16, System.Drawing.Color.Blue);
+                File.SetLastWriteTime(qr, DateTime.Now.AddSeconds(-30));
+                G.CfgSet("NapCatDir", napDir);
+                G.CfgSet("QrPngPath", "");   // 未显式填 QrPngPath，走 EffectiveQrPngPath 回落
+                NapCatQrLog.ShowOverride = delegate(string p) { return "日志门模拟未写入新记录"; };
+                MainForm.ProcessExistsProbe = delegate(string name) { return name == "NapCatWinBootMain"; };
+
+                using (var form = new MainForm(true))
+                {
+                    // 模拟运行期间二维码真实刷新（新颜色图片 + 新 mtime）
+                    MakePng(qr, 16, System.Drawing.Color.Green);
+                    File.SetLastWriteTime(qr, DateTime.Now.AddSeconds(2));
+                    TickOnce(form);
+                    Assert(form.napQrPop != null && form.napQrPop.Visible, "实时刷新后即使日志门拒或 QrPngPath 为空也必须弹出扫码窗");
+                    Assert(!form.napQrPop.TopMost, "弹出的扫码窗不得强制置顶");
+
+                    // 关窗后不刷新文件再次 tick：不得重复弹出同一张码
+                    form.napQrPop.Close();
+                    Application.DoEvents();
+                    TickOnce(form);
+                    Assert(form.napQrPop == null || !form.napQrPop.Visible, "未再刷新的同一张码关窗后不得重复弹出");
+                }
+            }
+            finally
+            {
+                G.LastQrMtime = null; G.LastQrNotifyAt = null; G.QrOutageSince = null; G.NapCatQrRecoverAt = null;
+                NapCatApi.OnlineOverride = oldOnline; NapCatApi.ScannedOverride = oldScanned;
+                NapCatQrLog.ShowOverride = oldShow; MainForm.ProcessExistsProbe = oldProc;
+                snapF.SetValue(null, new MonitorSnap());
+            }
+        }
+
+        private static void QrPopupsNotTopMost()
+        {
+            string dir = Fixture("qr-non-topmost");
+            Reset(dir);
+            string qr = Path.Combine(dir, "qrcode.png");
+            MakePng(qr, 12, System.Drawing.Color.Black);
+            using (var pop = new QrPopup("扫码测试", qr, "提示", true))
+            {
+                Assert(!pop.TopMost, "QrPopup 初始必须为一般前置（TopMost=false）");
+            }
+            using (var form = new MainForm(true))
+            {
+                form.ShowLoginQrPopup(ref form.napQrPop, "扫码登录机器人QQ", qr, "提示");
+                Assert(form.napQrPop != null && form.napQrPop.Visible && !form.napQrPop.TopMost, "QQ 扫码窗应可见且非 TopMost");
+                form.ShowLoginQrPopup(ref form.ddbQrPop, "DDBOT - B 站扫码登录", qr, "提示");
+                Assert(form.ddbQrPop != null && form.ddbQrPop.Visible && !form.ddbQrPop.TopMost, "平台扫码窗应可见且非 TopMost");
+                form.DemoteQrPopups();
+                form.RestoreQrTopMost();
+                Assert(!form.napQrPop.TopMost && !form.ddbQrPop.TopMost, "RestoreQrTopMost 后码窗仍不得强制置顶");
+                form.HideQrPopups();
+            }
         }
     }
 }

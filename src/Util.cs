@@ -1292,11 +1292,11 @@ namespace DDBOTManager
             return true;
         }
 
-        /// 行首 "12-07 01:11:28" → 绝对时间（年份由调用方从文件名给）
+        /// 行首 "12-07 01:11:28"（兼容 ANSI 颜色前缀及 YYYY-MM-DD）→ 绝对时间（年份由调用方从文件名给）
         private static bool TryLineTime(string line, int year, out DateTime at)
         {
             at = DateTime.MinValue;
-            var m = System.Text.RegularExpressions.Regex.Match(line, @"^(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})");
+            var m = System.Text.RegularExpressions.Regex.Match(line, @"^(?:\x1b\[[0-9;]*m)*(?:\d{4}-)?(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})");
             if (!m.Success) return false;
             try
             {
@@ -1821,7 +1821,7 @@ namespace DDBOTManager
             return ids.ToArray();
         }
 
-        /// 生效的二维码文件路径：配置为空时按主目录模型回退 <NapCatDir>\cache\qrcode.png。
+        /// 生效的二维码文件路径：配置为空时按主目录模型回退 <NapCatDir>\cache\qrcode.png（兼容根目录 qrcode.png）。
         /// 与 DDM 既有口径一致（NapCat 默认把二维码落在 cache 下）；返回空串表示无法定位。
         public static string EffectiveQrPngPath()
         {
@@ -1831,7 +1831,11 @@ namespace DDBOTManager
                 if (!string.IsNullOrEmpty(p)) return p;
                 string nap = G.CfgGet("NapCatDir");
                 if (string.IsNullOrEmpty(nap)) return "";
-                return Path.Combine(nap, "cache", "qrcode.png");
+                string cachePng = Path.Combine(nap, "cache", "qrcode.png");
+                if (File.Exists(cachePng)) return cachePng;
+                string rootPng = Path.Combine(nap, "qrcode.png");
+                if (File.Exists(rootPng)) return rootPng;
+                return cachePng;
             }
             catch { return ""; }
         }

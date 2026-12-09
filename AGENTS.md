@@ -71,3 +71,13 @@
 - 本地主仓 `D:\DSH-Workspace\projects\DDManager` 从旧分叉 `main`（`d69242d`，已留备份分支 `legacy-local-main-20261210`）切换对齐到 `origin/main`（`src/` 布局），并删除废弃的 `DDBOT管理器Beta/`、`D:\DSH-Workspace\projects\DDBOTManagerBeta` 与空目录 `D:\DDManager`。
 - `src/SelfUpdate.cs`（`DefaultRepo`）、`src/Util.cs`（`ManagerRepo` 默认值）、`README.md` 同步改为 `ddbot-manager` / `DDBOTManager.exe`；`src/build-manifest-beta.txt` 重命名为 `src/build-manifest.txt`。
 - R66.1 兼容标识（`DDBOTManagerBeta_SingleInstance` 互斥锁、`DDBOTManagerBeta_ShowWindow` 消息、`LegacyAssetName`、兜底日志名及测试用 `NapCatBeta` 用例）按既有约定保留。
+
+## 2026-12-10：修复 QQ 二维码刷新不弹窗 + 全部弹窗改一般前置
+- **QQ 刷新不弹窗修复**：
+  - `src/Main.cs`：`BotTimerTick` 改为调用 `Util.EffectiveQrPngPath()`（未显式填 `QrPngPath` 时自动回落 `<NapCatDir>\cache\qrcode.png` 及根目录 `qrcode.png`）；新增 `lastObservedQrHash` 与 `NapQrPopHash` 指纹对比，运行期间二维码文件 mtime 或内容指纹变化即判定实时刷新并放行弹窗（保留启动旧码与同码防误弹）；统一 `EnsureNapQrPopupHandlers` 避免重复挂载并补齐掉线取码弹窗刷新按钮；`ShowLoginQrPopup` 复用窗口时更新路径、同步刷新并置前。
+  - `src/BotConfig.cs`：暴露 `QrPopup.ComputeFileHash`、`UpdateQrPath`、`RefreshNow`。
+  - `src/Util.cs`：`EffectiveQrPngPath` 增加 `<NapCatDir>\qrcode.png` 回落；`NapCatQrLog.TryLineTime` 兼容 ANSI 颜色前缀与 `YYYY-MM-DD` 时间格式。
+- **全部弹窗改为一般前置（去 TopMost）**：
+  - `src/BotConfig.cs`（`QrPopup`）、`src/Main.cs`（`ShowLoginQrPopup` / `RestoreQrTopMost`）、`src/Onboarding.cs`（`MaybeStart` / `ShowGuideCore` / `ShowOwnerDialog`）、`src/SubsPage.cs`（`DemoteAllLoginWindows`）统一设为 `TopMost = false` 并使用 `BringToFront()` / `Activate()`，允许其他窗口正常覆盖。
+  - 静态扫描 `src/`（排除 `src/tests/`）`TopMost = true` 为 0 处。
+- **验证**：`csc.exe` 编译 exit 0（6,386,688 B / sha256 `05012bcbe931f31152d187474a05b92d8db4179ee26fb3e751dc62bb6b108ae4`）；新增 `AUTO-QRN-011`、`AUTO-QRN-012`（`src/tests/QrBugfixRegressionTests.cs`）全部 PASS；隔离沙箱桌面（`WinSta0\exebox-...`）下全量回归 `242/244 PASS`（仅 `AUTO-LOGIN-004`、`AUTO-AVATAR-001` 因沙箱桌面不支持 `Graphics.CopyFromScreen` 报句柄无效）。

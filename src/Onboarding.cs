@@ -155,8 +155,9 @@ namespace DDBOTManager
                 f.ClientSize = new Size(360, 148);
                 f.FormBorderStyle = FormBorderStyle.FixedDialog;
                 f.StartPosition = FormStartPosition.CenterScreen;
-                f.TopMost = true;
+                f.TopMost = false;
                 f.MinimizeBox = false; f.MaximizeBox = false;
+                f.Shown += delegate { try { f.BringToFront(); f.Activate(); } catch { } };
                 f.Font = new Font("Microsoft Sans Serif", 10);
                 Label l = new Label();
                 l.Text = "你是否为第一次使用 DDBOT 管理器？";
@@ -1247,7 +1248,7 @@ namespace DDBOTManager
             f.Text = title;
             f.FormBorderStyle = FormBorderStyle.FixedDialog;
             f.StartPosition = FormStartPosition.CenterScreen;
-            f.TopMost = true;
+            f.TopMost = false;
             f.MinimizeBox = false; f.MaximizeBox = false;
             f.Font = new Font("Microsoft Sans Serif", 9.5f);
             // 🔴 高度按文本实测（用户截图：固定 136px 把最后一行裁掉）——不同步骤正文行数不同
@@ -1310,6 +1311,8 @@ namespace DDBOTManager
             };
             guideForm = f;
             f.Show();
+            f.BringToFront();
+            f.Activate();
         }
 
         // ================= 指引框「知道了」后的即时检测（用户需求） =================
@@ -1634,8 +1637,9 @@ namespace DDBOTManager
                 f.ClientSize = new Size(430, 230);
                 f.FormBorderStyle = FormBorderStyle.FixedDialog;
                 f.StartPosition = FormStartPosition.CenterScreen;
-                f.TopMost = true;
+                f.TopMost = false;
                 f.MinimizeBox = false; f.MaximizeBox = false;
+                f.Shown += delegate { try { f.BringToFront(); f.Activate(); } catch { } };
                 f.Font = new Font("Microsoft Sans Serif", 9.5f);
                 Label l = new Label();
                 l.Text = "B 站登录与连接配置都已完成（DDBOT 已按本次登录重启过）。\r\n使用 QQ 大号私聊机器人发送：\r\n\r\n    /whosyourdaddy\r\n\r\n" +

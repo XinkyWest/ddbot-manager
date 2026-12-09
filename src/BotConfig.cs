@@ -121,7 +121,7 @@ namespace DDBOTManager
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            TopMost = true;
+            TopMost = false;
             Font = new Font("Microsoft Sans Serif", 9);
 
             tip = new Label();
@@ -216,16 +216,42 @@ namespace DDBOTManager
             catch { statusLbl.Text = "读取二维码失败：" ; }
         }
 
+        public void UpdateQrPath(string newPath)
+        {
+            if (string.IsNullOrEmpty(newPath) || string.Equals(qrPath, newPath, StringComparison.OrdinalIgnoreCase)) return;
+            qrPath = newPath;
+            lastHash = null;
+            stableCount = 0;
+            waitingForFreshQr = false;
+        }
+
+        public void RefreshNow()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke((MethodInvoker)delegate { RefreshNow(); }); } catch { }
+                return;
+            }
+            PollQr();
+        }
+
         // FNV-1a 64 位内容指纹（零依赖；PNG 几 KB，1s 轮询可接受；读失败返回 null 下轮重试）
-        private static string FnvHash(string path)
+        internal static string ComputeFileHash(string path)
         {
             try
             {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
                 ulong h = 14695981039346656037UL;
                 foreach (byte b in File.ReadAllBytes(path)) { h ^= b; h *= 1099511628211UL; }
                 return h.ToString("X16");
             }
             catch { return null; }
+        }
+
+        private static string FnvHash(string path)
+        {
+            return ComputeFileHash(path);
         }
 
         private void LoadImage()
