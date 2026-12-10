@@ -35,6 +35,9 @@ namespace DDBOTManager
         private List<PushItem> cachedPushes = new List<PushItem>();
         private List<SubItem> cachedSubs = new List<SubItem>();
         private volatile bool refreshing = false;
+        private readonly CheckBox autoRenewChk;
+        private readonly Button btnRenewNow;
+        private bool suppressAutoRenewEvent = false;
 
         private static readonly string[] AllPlatforms = new[]
         {
@@ -82,7 +85,7 @@ namespace DDBOTManager
             topBar.Controls.Add(btnClean);
 
             // ---- 健康与磁盘摘要卡片 ----
-            Panel sumCard = new Panel { Dock = DockStyle.Top, Height = 104, BackColor = MainForm.Card };
+            Panel sumCard = new Panel { Dock = DockStyle.Top, Height = 138, BackColor = MainForm.Card };
             Controls.Add(sumCard);
             Controls.SetChildIndex(sumCard, 0);
 
@@ -104,8 +107,8 @@ namespace DDBOTManager
 
             diskSummary = new Label
             {
-                Location = new Point(14, 70),
-                Size = new Size(720, 24),
+                Location = new Point(14, 68),
+                Size = new Size(720, 22),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Font = new Font("Microsoft YaHei UI", 9f),
                 ForeColor = MainForm.FgDim,
@@ -113,6 +116,34 @@ namespace DDBOTManager
                 Text = "磁盘与日志：统计中..."
             };
             sumCard.Controls.Add(diskSummary);
+
+            autoRenewChk = new CheckBox
+            {
+                Location = new Point(14, 99),
+                AutoSize = true,
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = MainForm.Fg,
+                BackColor = MainForm.Card,
+                Text = "Cookie 过期自动续期（B站/微博）",
+                Checked = (G.CfgGet("AutoRenewCookie") == "1")
+            };
+            autoRenewChk.CheckedChanged += delegate
+            {
+                if (suppressAutoRenewEvent) return;
+                string v = autoRenewChk.Checked ? "1" : "0";
+                G.CfgSet("AutoRenewCookie", v);
+                Util.SaveCfg();
+                G.Log("已" + (autoRenewChk.Checked ? "开启" : "关闭") + " Cookie 过期自动续期（B站/微博）");
+            };
+            sumCard.Controls.Add(autoRenewChk);
+
+            Button btnLoginBrowser = MakeBtn("登录续期浏览器", 268, 95, 126);
+            btnLoginBrowser.Click += delegate { OnOpenRenewBrowser(); };
+            sumCard.Controls.Add(btnLoginBrowser);
+
+            btnRenewNow = MakeBtn("立即尝试续期", 402, 95, 114);
+            btnRenewNow.Click += delegate { OnManualRenewCookies(); };
+            sumCard.Controls.Add(btnRenewNow);
 
             Panel sep2 = new Panel { Dock = DockStyle.Top, Height = 8, BackColor = MainForm.Back };
             Controls.Add(sep2);
@@ -330,6 +361,9 @@ namespace DDBOTManager
         {
             if (refreshing || IsDisposed) return;
             refreshing = true;
+            suppressAutoRenewEvent = true;
+            try { autoRenewChk.Checked = (G.CfgGet("AutoRenewCookie") == "1"); }
+            finally { suppressAutoRenewEvent = false; }
             apiBadge.Text = "Admin API：刷新中...";
             Task.Run(delegate
             {
@@ -586,6 +620,55 @@ namespace DDBOTManager
                     {
                         MessageBox.Show(owner, "删除订阅失败：" + err, "错误", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
+                });
+            });
+        }
+
+        private void OnOpenRenewBrowser()
+        {
+            string err;
+            if (!CookieRenew.OpenLoginBrowser(out err))
+            {
+                MessageBox.Show(owner, err, "无法打开续期浏览器", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            MessageBox.Show(owner,
+                "已启动自动续期专属浏览器，请在打开的窗口中登录微博与 B站。\n登录成功后直接关闭该浏览器窗口即可保存长效登录态。",
+                "登录续期浏览器", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void OnManualRenewCookies()
+        {
+            btnRenewNow.Enabled = false;
+            bool tryBili = BotConfig.BiliConfigured();
+            bool tryWeibo = BotConfig.WeiboConfigured();
+            if (!tryBili && !tryWeibo)
+            {
+                btnRenewNow.Enabled = true;
+                MessageBox.Show(owner, "当前 application.yaml 中未检测到 B站或微博配置。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Task.Run(delegate
+            {
+                var msgs = new List<string>();
+                if (tryBili)
+                {
+                    string d;
+                    bool ok = CookieRenew.TryRenewPlatform("bilibili", true, out d);
+                    msgs.Add("B站：" + (ok ? "成功（" + d + "）" : "未成功（" + d + "）"));
+                }
+                if (tryWeibo)
+                {
+                    string d;
+                    bool ok = CookieRenew.TryRenewPlatform("weibo", true, out d);
+                    msgs.Add("微博：" + (ok ? "成功（" + d + "）" : "未成功（" + d + "）"));
+                }
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    btnRenewNow.Enabled = true;
+                    RefreshAsync();
+                    MessageBox.Show(owner, string.Join("\n", msgs.ToArray()), "立即尝试续期结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 });
             });
         }

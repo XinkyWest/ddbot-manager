@@ -817,6 +817,7 @@ namespace DDBOTManager
             new string[]{"RelayPort", "8787"}, new string[]{"BotCheckSec", "5"},
             new string[]{"QrNotifyCoolMin", "30"}, new string[]{"OfflineCoolMin", "15m"},
             new string[]{"AttachQrInMail", "1"}, new string[]{"NativeOnlineNotify", "1"},
+            new string[]{"AutoRenewCookie", "0"},
             new string[]{"ColaUid", ""}, new string[]{"ColaAppKey", ""},
             new string[]{"LogLines", "200"}, new string[]{"AutoStart", "0"}, new string[]{"Migrated", ""},
             new string[]{"DDBotRepo", "cnxysoft/DDBOT-WSa"}, new string[]{"NapCatRepo", "NapNeko/NapCatQQ"},

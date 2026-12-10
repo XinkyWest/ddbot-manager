@@ -17,7 +17,7 @@ if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsof
 if (-not (Test-Path -LiteralPath $csc)) { throw 'csc.exe not found' }
 
 $exe = Join-Path $OutDir 'DDBOTManager.exe'
-$names = @('Util.cs','Net.cs','Versions.cs','Main.cs','ConfigForm.cs','BotConfig.cs','SubsPage.cs','Templates.cs','Onboarding.cs','CommandsPage.cs','CommandsPageUI.cs','SelfUpdate.cs','DdbotAdminApi.cs','PushMonitorPage.cs')
+$names = @('Util.cs','Net.cs','Versions.cs','Main.cs','ConfigForm.cs','BotConfig.cs','SubsPage.cs','Templates.cs','Onboarding.cs','CommandsPage.cs','CommandsPageUI.cs','SelfUpdate.cs','DdbotAdminApi.cs','CookieRenew.cs','PushMonitorPage.cs')
 $files = @($names | ForEach-Object { Join-Path $src $_ })
 $args = @(
     '/nologo', '/target:winexe', ("/win32icon:" + (Join-Path $src 'app.ico')),

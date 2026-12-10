@@ -117,3 +117,9 @@
 - **YAML 行尾注释与引号清理（`src/DdbotAdminApi.cs`）**：新增 `CleanYamlScalar` 对 `admin.enable` / `admin.addr` / `admin.token` 剥离引号外 `#` 行尾注释与首尾引号（保留引号内部 `#`），修复 `application.yaml` 含 `"127.0.0.1:15631"   # 监听地址...` 时误退回旧版兼容模式的问题。
 - **微博 Cookie 过期判据增强（`src/DdbotAdminApi.cs`）**：针对 DDBOT `account.go` 在 `SUB` 过期返回 HTML 跳转页时仍输出 `loggedIn: true` 的行为，在 `uid` 为空且 `message` 含 `取账号信息失败` / `invalid character '<'` / `失效` / `过期` / `未登录` 时修正 `loggedIn = false`，正常触发二次确认与带码告警。
 - **验证与发布**：版本号升至 `68.0.0.0`，新增 `AUTO-ADM-011`、`AUTO-ADM-012` 通过。
+
+## 2026-12-10 R69：持久化浏览器 Cookie 过期自动续期（B站/微博）
+- **CDP 自动续期引擎（`src/CookieRenew.cs`）**：新增本地持久化浏览器（`cookie-profile` 目录）引导与无头 Chrome/Edge CDP（`Storage.getCookies`）读取机制，提取 `weibo.sub` / `bilibili.SESSDATA`+`bili_jct` 后写入 `application.yaml` 并调用 Admin API 热重载；含 30 分钟冷却与日志全脱敏。
+- **配置开关与推送监控操作区（`src/Util.cs` / `src/ConfigForm.cs` / `src/PushMonitorPage.cs`）**：新增 `AutoRenewCookie` 配置项（默认 `0`）、「推送监控」面板「Cookie 过期自动续期（B站/微博）」勾选框、「登录续期浏览器」按钮及「立即尝试续期」按钮。
+- **巡检闭环（`src/Main.cs`）**：`CheckSiteCookie` 在确认 Cookie 失效且开启 `AutoRenewCookie=1` 时先尝试自动续期并复验；成功则发【自动续期成功】纯文本通知，失败则无缝回落发送带二维码的【凭证失效】邮件。
+- **构建与验证**：`CookieRenew.cs` 已纳入 `src/build.bat`、`scripts/release.ps1`、`src/tests/run-tests.ps1`，版本号升至 `69.0.0.0`，新增 `AUTO-ADM-013`、`AUTO-ADM-014` 全部通过。

@@ -27,6 +27,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-010", "平台 Cookie 失效二次确认附带二维码、冷却防抖与恢复上线闭环", AdminPlatformQrNotifyAndRecover);
             Run("AUTO-ADM-011", "ReadAdminConfig 正确剥离行尾注释与引号且保留引号内 #", AdminYamlCommentAndQuoteClean);
             Run("AUTO-ADM-012", "微博 SUB 过期导致 uid 为空且报错时修正为未登录", AdminWeiboExpiredDetection);
+            Run("AUTO-ADM-013", "CookieRenew 自动写入 YAML 并触发热重载且日志零明文", AdminCookieRenewAndReload);
+            Run("AUTO-ADM-014", "CheckSiteCookie 开启自动续期后成功通知与失败回落二维码闭环", AdminCheckSiteCookieAutoRenewLoop);
         }
 
         private static void ResetDdbotLogStatics()
@@ -584,6 +586,173 @@ namespace DDBOTManagerTests
             }
             finally
             {
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminCookieRenewAndReload()
+        {
+            string dir = Fixture("adm-cookie-renew");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"),
+                "weibo:\n" +
+                "  sub: \"old_sub\"\n" +
+                "bilibili:\n" +
+                "  SESSDATA: \"old_sess\"\n" +
+                "  bili_jct: \"old_jct\"\n",
+                Encoding.UTF8);
+
+            int port = FreePort();
+            int reloadCount = 0;
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    if (ctx.Request.Url.AbsolutePath == "/api/v1/config/reload") reloadCount++;
+                    byte[] bytes = Encoding.UTF8.GetBytes("{\"reload\":{\"ok\":true}}");
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "tok";
+                CookieRenew.FetchOverrideForTest = delegate(string site)
+                {
+                    var d = new Dictionary<string, string>();
+                    if (site == "weibo") d["sub"] = "SECRET_WEIBO_SUB_TOKEN_1234567890";
+                    else if (site == "bilibili") { d["SESSDATA"] = "SECRET_BILI_SESS_99"; d["bili_jct"] = "SECRET_JCT_88"; }
+                    return d;
+                };
+
+                G.DrainLog();
+                string d1, d2;
+                Assert(CookieRenew.TryRenewPlatform("weibo", true, out d1), "微博续期应成功：" + d1);
+                Assert(CookieRenew.TryRenewPlatform("bilibili", true, out d2), "B站续期应成功：" + d2);
+                Assert(reloadCount == 2, "两次续期应均触发 Admin API 热重载，实际=" + reloadCount);
+
+                var wSec = BotConfig.GetSection("weibo");
+                var bSec = BotConfig.GetSection("bilibili");
+                Assert(wSec["sub"].Contains("SECRET_WEIBO_SUB_TOKEN_1234567890"), "微博 sub 应写入 application.yaml");
+                Assert(bSec["SESSDATA"].Contains("SECRET_BILI_SESS_99") && bSec["bili_jct"].Contains("SECRET_JCT_88"), "B站凭据应写入 application.yaml");
+
+                string allLogs = string.Join("\n", G.DrainLog());
+                Assert(!allLogs.Contains("SECRET_WEIBO_SUB_TOKEN_1234567890")
+                    && !allLogs.Contains("SECRET_BILI_SESS_99")
+                    && !allLogs.Contains("SECRET_JCT_88"), "日志严禁出现任何明文 Cookie");
+            }
+            finally
+            {
+                CookieRenew.ResetForTest();
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminCheckSiteCookieAutoRenewLoop()
+        {
+            string dir = Fixture("adm-autorenew-loop");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"), "weibo:\n  sub: \"old\"\n", Encoding.UTF8);
+
+            G.CfgSet("AutoRenewCookie", "1");
+            G.CfgSet("AttachQrInMail", "1");
+            G.CfgSet("NativeOnlineNotify", "1");
+
+            int port = FreePort();
+            bool weiboOk = false;
+            byte[] weiboPng = MakeTestPng(0xC3);
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string resp = "{}";
+                    if (path == "/api/v1/platform/account")
+                    {
+                        resp = weiboOk
+                            ? "{\"site\":\"weibo\",\"loggedIn\":true,\"uid\":\"1001\",\"name\":\"微博主\"}"
+                            : "{\"site\":\"weibo\",\"loggedIn\":false,\"message\":\"expired\"}";
+                    }
+                    else if (path == "/api/v1/config/reload")
+                    {
+                        resp = "{\"reload\":{\"ok\":true}}";
+                    }
+                    else if (path == "/api/v1/login/qrcode")
+                    {
+                        resp = "{\"session\":\"s2\",\"image\":\"data:image/png;base64," + Convert.ToBase64String(weiboPng) + "\"}";
+                    }
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            var sent = new List<Tuple<string, string, byte[], string>>();
+            try
+            {
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "tok";
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c)
+                {
+                    sent.Add(Tuple.Create(t, b, p, c));
+                };
+
+                // 场景 1：自动续期成功 → 发【自动续期成功】，不发二维码失效邮件
+                CookieRenew.FetchOverrideForTest = delegate(string site)
+                {
+                    weiboOk = true;
+                    return new Dictionary<string, string> { { "sub", "NEW_SUB_AUTO_RENEW_OK_123456" } };
+                };
+                bool? state = null;
+                DateTime? alertAt = null;
+                MainForm.CheckSiteCookie("weibo", "微博", 5, ref state, ref alertAt, 0);
+                Assert(sent.Count == 1 && sent[0].Item1.IndexOf("自动续期成功", StringComparison.Ordinal) >= 0 && sent[0].Item3 == null,
+                    "自动续期成功后应发送纯文本【自动续期成功】通知，不应发二维码邮件");
+                Assert(state == true && alertAt == null, "自动续期成功后状态必须转为在线且清零冷却");
+
+                // 场景 2：自动续期失败 → 无缝回落带二维码【凭证失效】邮件
+                CookieRenew.ResetForTest();
+                weiboOk = false;
+                CookieRenew.FetchOverrideForTest = delegate(string site) { return null; };
+                MainForm.CheckSiteCookie("weibo", "微博", 5, ref state, ref alertAt, 0);
+                Assert(sent.Count == 2 && sent[1].Item1.IndexOf("凭证失效", StringComparison.Ordinal) >= 0 && sent[1].Item3 != null && sent[1].Item3[11] == 0xC3,
+                    "自动续期失败必须回落发送带二维码的【凭证失效】告警");
+                Assert(sent[1].Item2.IndexOf("自动续期", StringComparison.Ordinal) >= 0, "回落邮件正文应附注已尝试自动续期");
+            }
+            finally
+            {
+                CookieRenew.ResetForTest();
+                Net.NotifyCaptureForTest = null;
                 DdbotAdminApi.ResetForTest();
                 try { listener.Stop(); listener.Close(); } catch { }
             }

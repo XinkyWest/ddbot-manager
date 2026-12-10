@@ -17,7 +17,7 @@ if not exist "%CSC%" (
   /resource:avatars\04-night.png,DDBOTManager.Avatars.04-night.png ^
   /resource:avatars\06-normal.png,DDBOTManager.Avatars.06-normal.png ^
   /resource:avatars\06-night.png,DDBOTManager.Avatars.06-night.png ^
-  /out:DDBOTManager.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs SelfUpdate.cs DdbotAdminApi.cs PushMonitorPage.cs
+  /out:DDBOTManager.exe Util.cs Net.cs Versions.cs Main.cs ConfigForm.cs BotConfig.cs SubsPage.cs Templates.cs Onboarding.cs CommandsPage.cs CommandsPageUI.cs SelfUpdate.cs DdbotAdminApi.cs CookieRenew.cs PushMonitorPage.cs
 if errorlevel 1 (
     echo BUILD FAILED
     exit /b 1

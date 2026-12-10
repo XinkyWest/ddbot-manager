@@ -3531,12 +3531,44 @@ namespace DDBOTManager
             }
 
             lastLoggedIn = false;
+            string reason = string.IsNullOrEmpty(msg2) ? (string.IsNullOrEmpty(msg) ? "未知原因" : msg) : msg2;
+            G.Log(label + "账号 Cookie 检测失效或未登录（" + reason + "）");
+
+            string autoRenewNote = "";
+            if (G.CfgGet("AutoRenewCookie") == "1")
+            {
+                string renewDetail;
+                if (CookieRenew.TryRenewPlatform(site, false, out renewDetail))
+                {
+                    if (confirmDelayMs > 0) Thread.Sleep(2000);
+                    bool li3; string nm3, msg3, err3;
+                    if (DdbotAdminApi.GetPlatformAccount(site, out li3, out nm3, out msg3, out err3) && li3)
+                    {
+                        lastAlert = null;
+                        lastLoggedIn = true;
+                        G.Log(label + "账号 Cookie 已通过持久化浏览器自动续期成功");
+                        if (G.CfgGet("NativeOnlineNotify") != "0")
+                        {
+                            Net.SendNotifyAsync("【自动续期成功】DDBOT " + label + "登录态已续期",
+                                "来源：DDBOT 管理器自动续期\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                                (string.IsNullOrEmpty(nm3) ? "" : "\n账号：" + nm3) +
+                                "\n现象：检测到 " + label + "凭证失效后，已自动从续期浏览器拉取新 Cookie 并热重载生效。");
+                        }
+                        return;
+                    }
+                    autoRenewNote = "已写入续期 Cookie，但复验仍未通过" + (string.IsNullOrEmpty(msg3) ? "" : "（" + msg3 + "）");
+                    G.Log(label + autoRenewNote + "，回落发送二维码邮件");
+                }
+                else
+                {
+                    autoRenewNote = "自动续期未成功（" + (string.IsNullOrEmpty(renewDetail) ? "未知原因" : renewDetail) + "）";
+                    G.Log(label + autoRenewNote + "，回落发送二维码邮件");
+                }
+            }
+
             DateTime now = DateTime.Now;
             if (lastAlert != null && (now - lastAlert.Value).TotalHours < 6) return;
             lastAlert = now;
-
-            string reason = string.IsNullOrEmpty(msg2) ? (string.IsNullOrEmpty(msg) ? "未知原因" : msg) : msg2;
-            G.Log(label + "账号 Cookie 检测失效或未登录（" + reason + "）");
 
             byte[] qrBytes = null;
             string sessId = "", qrErr = "";
@@ -3561,6 +3593,8 @@ namespace DDBOTManager
             StringBuilder body = new StringBuilder();
             body.Append("来源：DDBOT 管理器巡检\n时间：").Append(now.ToString("yyyy-MM-dd HH:mm:ss"));
             body.Append("\n现象：").Append(label).Append("账号当前未登录或 Cookie 已失效（").Append(reason).Append("），相关订阅推送可能受影响。");
+            if (!string.IsNullOrEmpty(autoRenewNote))
+                body.Append("\n自动续期：").Append(autoRenewNote).Append("。");
             if (qrBytes != null)
             {
                 body.Append("\n二维码：已生成最新").Append(label).Append("登录二维码并附于本邮件内，请直接用手机客户端扫码续期（无需重启 DDBOT）。");
