@@ -131,3 +131,19 @@
   - `src/PushMonitorPage.cs`：双 `ListView` 开启 `OwnerDraw` 自绘暗色列头与状态着色，复选框与「添加订阅」按钮悬停色对齐深色主题。
   - `src/BotConfig.cs` / `src/SubsPage.cs` / `src/Main.cs` / `src/Onboarding.cs`：`QrPopup` 整体暗色化（保留二维码区白底）、`avatarMenu` 挂 `DarkMenuRenderer`、全部独立弹窗接入 `G.StyleDarkDialog`（保留平台状态圆点断言色 `97,211,156` / `IndianRed`）。
 - **验证与发布**：版本号升至 `70.0.0.0`，新增 `AUTO-ADM-015` 主题回归用例。
+
+## 2026-12-10 R71：全页实拍视觉检查与 Win32 原生组件深色精修
+- **全页截图审查闭环**：使用 `MainForm(true)` + `PrintWindow(PW_RENDERFULLCONTENT=2)` 零干扰截取全部 8 导航页及「推送监控」双子页（9 张图），视觉定位并修复所有与 ALAS 主题不统一之处。
+- **Win32 原生控件自绘与子类化引擎（`src/Util.cs`）**：
+  - 新增 `DarkBorderWindow`（`G.StyleDarkTextBox`）：拦截 `WM_NCPAINT`/`WM_PAINT`，将 `FixedSingle` 输入框白边覆写为 `MainForm.Line` / 聚焦 `MainForm.Accent`。
+  - 新增 `DarkComboWindow`（`G.StyleDarkCombo`）：结合 `OwnerDrawFixed` 与 `WM_PAINT` 覆写 `ComboBox` 外框与右侧下拉箭头块（彻底消除白色箭头块与白边）。
+  - 新增 `G.StyleDarkCheckBox` 与 `G.StyleDarkGroupBox`：分别将全站 `CheckBox` 统一为 `MainForm.Deep` 框+`MainForm.Accent` 紫色选框白勾，并将 `GroupBox` 亮灰边框重绘为 `MainForm.Line` + `MainForm.AccentSoft` 标题。
+  - 新增 `DarkUpDownBtnWindow`（`G.StyleDarkNumericUpDown`）：将「版本更新」页 3 个 `NumericUpDown` 的白框与白底上下微调按钮统一为 `MainForm.Deep` + `FgDim` `▲`/`▼`。
+  - 新增 `G.AttachDarkDisabledPaint`：拦截禁用态按钮绘制，消除 WinForms 脏灰字（如「命令定制」未填参数时的「复制」按钮切换为 `Deep` + `Line` + `FgDim`）。
+  - 新增 `DarkListHeaderWindow`（`G.StyleDarkListViewHeader`）：接管 `SysHeader32` 的 `WM_ERASEBKGND`/`WM_PAINT` 并自适应拉宽末列，彻底消灭「订阅管理」表头右侧纯白空白块。
+  - 新增 `DarkTextScrollOverlay`（`G.AttachDarkTextScrollBar`）：通过 `EM_GETLINECOUNT`/`EM_GETFIRSTVISIBLELINE`/`EM_LINESCROLL` 为「主页」`logBox` 与「版本更新」`verLabel` 提供深色可交互垂直滚动条覆层，消除 Win32 `EDIT` 纯白竖条。
+- **页面修复与截断/越界清理**：
+  - `src/ConfigForm.cs`：`AddFields` 标签列宽由 `145` 扩至 `168`，修复「邮件凭据」第 8 行 `掉线邮件附带二维码(1=开)` 被输入框截断为 `(1=` 的问题；切页/填充后清 `mirrorCombo` 初始选中文本高亮；接入上述全套深色控件。
+  - `src/CommandsPageUI.cs`：全页输入框、下拉框、复选框与禁用「复制」按钮接入深色绘制与状态切换。
+  - `src/PushMonitorPage.cs`：顶部 4 按钮改用 `topBar.SizeChanged` 显式右对齐（修复超宽裁切），双 `ComboBox`/`TextBox`/`CheckBox`/`ListView` 全量接入深色自绘。
+- **验证与发布**：版本号升至 `71.0.0.0`，扩展 `AUTO-ADM-015` 回归断言，经二次实拍视觉复验与远端 CI 构建发布。

@@ -706,12 +706,49 @@ namespace DDBOTManager
         // ——滚动条/复选框/上下箭头跟随系统暗色绘制（比自制遮盖层干净且保留交互）。
         [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")]
+        private static extern int SetPreferredAppMode(int appMode);
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#133")]
+        private static extern bool AllowDarkModeForWindow(IntPtr hWnd, bool allow);
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#104")]
+        private static extern void RefreshImmersiveColorPolicyState();
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr GetWindowDC(IntPtr hWnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
+
+        private static bool darkAppModeInit = false;
+        private static void EnsureDarkAppMode()
+        {
+            if (darkAppModeInit) return;
+            darkAppModeInit = true;
+            try
+            {
+                if (Environment.OSVersion.Version.Major >= 10)
+                {
+                    SetPreferredAppMode(2); // ForceDark
+                    RefreshImmersiveColorPolicyState();
+                }
+            }
+            catch { }
+        }
 
         /// 窗口进入暗色（DWMWA_USE_IMMERSIVE_DARK_MODE=20；旧版=19，都调一遍无害）
         public static void ApplyDarkWindow(IntPtr hwnd)
         {
+            EnsureDarkAppMode();
+            try { AllowDarkModeForWindow(hwnd, true); } catch { }
             try { int v = 1; DwmSetWindowAttribute(hwnd, 20, ref v, 4); DwmSetWindowAttribute(hwnd, 19, ref v, 4); } catch { }
         }
 
@@ -723,6 +760,7 @@ namespace DDBOTManager
         /// 下拉弹出列表（ComboLBox）的滚动条暗色化（NapCat 100 条必出滚动条）——DropDown 事件里调用
         public static void DarkenComboPopup(IntPtr comboHandle)
         {
+            EnsureDarkAppMode();
             try
             {
                 IntPtr h = IntPtr.Zero;
@@ -730,7 +768,12 @@ namespace DDBOTManager
                 {
                     h = FindWindowEx(IntPtr.Zero, h, "ComboLBox", null);
                     if (h == IntPtr.Zero) return;
-                    if (GetWindow(h, 4 /*GW_OWNER*/) == comboHandle) { SetWindowTheme(h, "DarkMode_Explorer", null); return; }
+                    if (GetWindow(h, 4 /*GW_OWNER*/) == comboHandle)
+                    {
+                        try { AllowDarkModeForWindow(h, true); } catch { }
+                        SetWindowTheme(h, "DarkMode_Explorer", null);
+                        return;
+                    }
                 }
             }
             catch { }
@@ -739,6 +782,7 @@ namespace DDBOTManager
         /// 递归把控件树切到暗色主题绘制（滚动条/复选框/数字框箭头等系统元素跟随）
         public static void ApplyDarkThemeRecursive(Control root)
         {
+            EnsureDarkAppMode();
             Action<Control> walk = null;
             walk = delegate(Control c)
             {
@@ -746,17 +790,613 @@ namespace DDBOTManager
                 {
                     if (c.Handle != IntPtr.Zero)
                     {
-                        // 🔴 主题修正（任务1/4）：DarkMode_Explorer 只覆盖按钮/组合框等系统绘制；
-                        // TextBox/NumericUpDown 的**滚动条与上下箭头**需要 "DarkScrollbar"
-                        // 主题串（Win10 1809+）——两者都应用，否则白滚动条/白箭头在深灰页上扎眼
+                        try { AllowDarkModeForWindow(c.Handle, true); } catch { }
                         SetWindowTheme(c.Handle, "DarkMode_Explorer", null);
                         if (c is TextBox || c is NumericUpDown) SetWindowTheme(c.Handle, "DarkScrollbar", null);
+                        try { SendMessage(c.Handle, 0x031A /*WM_THEMECHANGED*/, IntPtr.Zero, IntPtr.Zero); } catch { }
                     }
                 }
                 catch { }
                 foreach (Control ch in c.Controls) walk(ch);
             };
             try { walk(root); } catch { }
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledTextBoxes = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledCombos = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledChecks = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledGroups = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledNuds = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledButtons = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledLists = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+
+        private sealed class DarkBorderWindow : NativeWindow
+        {
+            private readonly Control target;
+            private readonly Color? fixedColor;
+            public DarkBorderWindow(Control target, Color? fixedColor)
+            {
+                this.target = target;
+                this.fixedColor = fixedColor;
+                target.HandleCreated += delegate { try { if (Handle == IntPtr.Zero) AssignHandle(target.Handle); } catch { } };
+                target.HandleDestroyed += delegate { try { ReleaseHandle(); } catch { } };
+                if (target.IsHandleCreated) { try { AssignHandle(target.Handle); } catch { } }
+            }
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                if (m.Msg == 0x0085 /*WM_NCPAINT*/ || m.Msg == 0x000F /*WM_PAINT*/)
+                {
+                    PaintBorder();
+                }
+            }
+            private void PaintBorder()
+            {
+                if (Handle == IntPtr.Zero || target.IsDisposed) return;
+                try
+                {
+                    RECT rc;
+                    if (!GetWindowRect(Handle, out rc)) return;
+                    int w = rc.Right - rc.Left;
+                    int h = rc.Bottom - rc.Top;
+                    if (w <= 2 || h <= 2) return;
+                    IntPtr hdc = GetWindowDC(Handle);
+                    if (hdc == IntPtr.Zero) return;
+                    try
+                    {
+                        using (Graphics g = Graphics.FromHdc(hdc))
+                        {
+                            Color col = fixedColor.HasValue ? fixedColor.Value : (target.Focused ? MainForm.Accent : MainForm.Line);
+                            using (Pen p = new Pen(col))
+                                g.DrawRectangle(p, 0, 0, w - 1, h - 1);
+                        }
+                    }
+                    finally { ReleaseDC(Handle, hdc); }
+                }
+                catch { }
+            }
+        }
+
+        private sealed class DarkComboWindow : NativeWindow
+        {
+            private readonly ComboBox combo;
+            public DarkComboWindow(ComboBox combo)
+            {
+                this.combo = combo;
+                combo.HandleCreated += delegate { try { if (Handle == IntPtr.Zero) AssignHandle(combo.Handle); } catch { } };
+                combo.HandleDestroyed += delegate { try { ReleaseHandle(); } catch { } };
+                if (combo.IsHandleCreated) { try { AssignHandle(combo.Handle); } catch { } }
+            }
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                if (m.Msg == 0x000F /*WM_PAINT*/) PaintOverlay();
+            }
+            private void PaintOverlay()
+            {
+                if (Handle == IntPtr.Zero || combo.IsDisposed || combo.Width < 12 || combo.Height < 8) return;
+                try
+                {
+                    using (Graphics g = Graphics.FromHwnd(Handle))
+                    {
+                        Color bg = combo.BackColor.IsEmpty ? MainForm.Deep : combo.BackColor;
+                        Color border = (combo.Focused || combo.DroppedDown) ? MainForm.Accent : MainForm.Line;
+                        using (Pen inner = new Pen(bg))
+                            g.DrawRectangle(inner, 1, 1, combo.Width - 3, combo.Height - 3);
+                        using (Pen outer = new Pen(border))
+                            g.DrawRectangle(outer, 0, 0, combo.Width - 1, combo.Height - 1);
+
+                        int btnW = 19;
+                        int bx = combo.Width - btnW - 1;
+                        Rectangle br = new Rectangle(bx, 1, btnW, Math.Max(2, combo.Height - 2));
+                        using (SolidBrush bBrush = new SolidBrush(combo.DroppedDown ? MainForm.NavHover : bg))
+                            g.FillRectangle(bBrush, br);
+                        using (Pen sep = new Pen(MainForm.Line))
+                            g.DrawLine(sep, bx, 2, bx, combo.Height - 3);
+
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        int cx = bx + btnW / 2;
+                        int cy = combo.Height / 2;
+                        Point[] tri = new Point[] {
+                            new Point(cx - 4, cy - 2),
+                            new Point(cx + 4, cy - 2),
+                            new Point(cx, cy + 3)
+                        };
+                        using (SolidBrush triBrush = new SolidBrush(combo.Enabled ? MainForm.Fg : MainForm.FgDim))
+                            g.FillPolygon(triBrush, tri);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private sealed class DarkUpDownBtnWindow : NativeWindow
+        {
+            private readonly Control btn;
+            public DarkUpDownBtnWindow(Control btn)
+            {
+                this.btn = btn;
+                btn.HandleCreated += delegate { try { if (Handle == IntPtr.Zero) AssignHandle(btn.Handle); } catch { } };
+                btn.HandleDestroyed += delegate { try { ReleaseHandle(); } catch { } };
+                if (btn.IsHandleCreated) { try { AssignHandle(btn.Handle); } catch { } }
+            }
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                if (m.Msg == 0x000F /*WM_PAINT*/ || m.Msg == 0x0014 /*WM_ERASEBKGND*/) PaintButtons();
+            }
+            private void PaintButtons()
+            {
+                if (Handle == IntPtr.Zero || btn.IsDisposed || btn.Width < 4 || btn.Height < 6) return;
+                try
+                {
+                    using (Graphics g = Graphics.FromHwnd(Handle))
+                    {
+                        using (SolidBrush bg = new SolidBrush(MainForm.Deep))
+                            g.FillRectangle(bg, 0, 0, btn.Width, btn.Height);
+                        int mid = btn.Height / 2;
+                        using (Pen sep = new Pen(MainForm.Line))
+                        {
+                            g.DrawLine(sep, 0, 0, 0, btn.Height - 1);
+                            g.DrawLine(sep, 0, mid, btn.Width - 1, mid);
+                        }
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        int cx = btn.Width / 2;
+                        int uy = Math.Max(3, mid / 2);
+                        int dy = Math.Min(btn.Height - 4, mid + (btn.Height - mid) / 2);
+                        using (SolidBrush fg = new SolidBrush(MainForm.FgDim))
+                        {
+                            g.FillPolygon(fg, new Point[] { new Point(cx, uy - 2), new Point(cx - 3, uy + 2), new Point(cx + 3, uy + 2) });
+                            g.FillPolygon(fg, new Point[] { new Point(cx - 3, dy - 2), new Point(cx + 3, dy - 2), new Point(cx, dy + 2) });
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private sealed class DarkListHeaderWindow : NativeWindow
+        {
+            private readonly ListView lv;
+            public DarkListHeaderWindow(ListView lv, IntPtr headerHandle)
+            {
+                this.lv = lv;
+                try { AssignHandle(headerHandle); } catch { }
+            }
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == 0x0014 /*WM_ERASEBKGND*/)
+                {
+                    try
+                    {
+                        RECT rc;
+                        if (GetWindowRect(Handle, out rc))
+                        {
+                            using (Graphics g = Graphics.FromHdc(m.WParam))
+                            using (SolidBrush bg = new SolidBrush(MainForm.Card))
+                                g.FillRectangle(bg, 0, 0, rc.Right - rc.Left, rc.Bottom - rc.Top);
+                        }
+                        m.Result = (IntPtr)1;
+                        return;
+                    }
+                    catch { }
+                }
+                base.WndProc(ref m);
+                if (m.Msg == 0x000F /*WM_PAINT*/) PaintTrailingHeader();
+            }
+            private void PaintTrailingHeader()
+            {
+                if (Handle == IntPtr.Zero || lv.IsDisposed) return;
+                try
+                {
+                    RECT rc;
+                    if (!GetWindowRect(Handle, out rc)) return;
+                    int hw = rc.Right - rc.Left;
+                    int hh = rc.Bottom - rc.Top;
+                    int sum = 0;
+                    foreach (ColumnHeader col in lv.Columns) sum += col.Width;
+                    if (sum < hw && hh > 1)
+                    {
+                        using (Graphics g = Graphics.FromHwnd(Handle))
+                        {
+                            using (SolidBrush bg = new SolidBrush(MainForm.Card))
+                                g.FillRectangle(bg, sum, 0, hw - sum, hh);
+                            using (Pen p = new Pen(MainForm.Line))
+                                g.DrawLine(p, sum, hh - 1, hw, hh - 1);
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>为 FixedSingle TextBox 覆写深色 1px 外框（失焦 Line、聚焦 Accent）。</summary>
+        public static void StyleDarkTextBox(TextBox tb)
+        {
+            if (tb == null || tb.IsDisposed) return;
+            object dummy;
+            if (styledTextBoxes.TryGetValue(tb, out dummy)) return;
+            styledTextBoxes.Add(tb, new DarkBorderWindow(tb, null));
+            tb.GotFocus += delegate { try { if (tb.IsHandleCreated) RedrawWindow(tb.Handle, IntPtr.Zero, IntPtr.Zero, 0x0401); } catch { } };
+            tb.LostFocus += delegate { try { if (tb.IsHandleCreated) RedrawWindow(tb.Handle, IntPtr.Zero, IntPtr.Zero, 0x0401); } catch { } };
+        }
+
+        /// <summary>将 ComboBox 统一切换为深色自绘外框、深色下拉箭头与深色下拉项（兼容原有 Flat/Deep 属性）。</summary>
+        public static void StyleDarkCombo(ComboBox cb)
+        {
+            if (cb == null || cb.IsDisposed) return;
+            object dummy;
+            if (styledCombos.TryGetValue(cb, out dummy)) return;
+            cb.BackColor = MainForm.Deep;
+            cb.ForeColor = MainForm.Fg;
+            cb.FlatStyle = FlatStyle.Flat;
+            if (cb.DrawMode == DrawMode.Normal)
+            {
+                cb.DrawMode = DrawMode.OwnerDrawFixed;
+                cb.ItemHeight = Math.Max(18, cb.Height - 6);
+                cb.DrawItem += delegate(object s, DrawItemEventArgs e)
+                {
+                    if (e.Index < 0 || e.Index >= cb.Items.Count) return;
+                    bool editArea = (e.State & DrawItemState.ComboBoxEdit) != 0;
+                    bool sel = !editArea && ((e.State & DrawItemState.Selected) != 0);
+                    Color bg = sel ? MainForm.Accent : MainForm.Deep;
+                    Color fg = sel ? Color.White : (cb.Enabled ? MainForm.Fg : MainForm.FgDim);
+                    using (SolidBrush br = new SolidBrush(bg))
+                        e.Graphics.FillRectangle(br, e.Bounds);
+                    string txt = cb.GetItemText(cb.Items[e.Index]);
+                    Rectangle tr = new Rectangle(e.Bounds.X + 4, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 6), e.Bounds.Height);
+                    TextRenderer.DrawText(e.Graphics, txt, e.Font ?? cb.Font, tr, fg,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                };
+            }
+            cb.DropDown += delegate { DarkenComboPopup(cb.Handle); };
+            styledCombos.Add(cb, new DarkComboWindow(cb));
+        }
+
+        /// <summary>为 CheckBox 自绘 ALAS 深色选框与紫色对勾，消除默认灰白小方块。</summary>
+        public static void StyleDarkCheckBox(CheckBox ck)
+        {
+            if (ck == null || ck.IsDisposed) return;
+            object dummy;
+            if (styledChecks.TryGetValue(ck, out dummy)) return;
+            ck.FlatStyle = FlatStyle.Flat;
+            bool hover = false;
+            styledChecks.Add(ck, new object());
+            ck.MouseEnter += delegate { hover = true; ck.Invalidate(); };
+            ck.MouseLeave += delegate { hover = false; ck.Invalidate(); };
+            ck.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Color bgCol = ck.BackColor.IsEmpty || ck.BackColor == Color.Transparent ? MainForm.Card : ck.BackColor;
+                using (SolidBrush bg = new SolidBrush(bgCol))
+                    e.Graphics.FillRectangle(bg, ck.ClientRectangle);
+
+                int box = 14;
+                int y = Math.Max(0, (ck.Height - box) / 2);
+                Rectangle boxRect = new Rectangle(1, y, box, box);
+                if (ck.Checked)
+                {
+                    using (SolidBrush fill = new SolidBrush(ck.Enabled ? MainForm.Accent : MainForm.Line))
+                        e.Graphics.FillRectangle(fill, boxRect);
+                    e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    using (Pen tick = new Pen(Color.White, 1.8f))
+                    {
+                        e.Graphics.DrawLines(tick, new Point[] {
+                            new Point(boxRect.X + 3, boxRect.Y + 7),
+                            new Point(boxRect.X + 6, boxRect.Y + 10),
+                            new Point(boxRect.X + 11, boxRect.Y + 4)
+                        });
+                    }
+                }
+                else
+                {
+                    using (SolidBrush fill = new SolidBrush(MainForm.Deep))
+                        e.Graphics.FillRectangle(fill, boxRect);
+                    Color bd = (hover || ck.Focused) ? MainForm.AccentSoft : MainForm.Line;
+                    using (Pen pen = new Pen(bd))
+                        e.Graphics.DrawRectangle(pen, boxRect.X, boxRect.Y, boxRect.Width - 1, boxRect.Height - 1);
+                }
+
+                Rectangle tr = new Rectangle(20, 0, Math.Max(1, ck.Width - 20), ck.Height);
+                Color tc = ck.Enabled ? (ck.ForeColor == SystemColors.ControlText ? MainForm.Fg : ck.ForeColor) : MainForm.FgDim;
+                TextRenderer.DrawText(e.Graphics, ck.Text ?? "", ck.Font, tr, tc,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            };
+        }
+
+        /// <summary>为 GroupBox 重绘深色细边线与标题（消除 Windows 默认浅灰/白框）。</summary>
+        public static void StyleDarkGroupBox(GroupBox gb)
+        {
+            if (gb == null || gb.IsDisposed) return;
+            object dummy;
+            if (styledGroups.TryGetValue(gb, out dummy)) return;
+            styledGroups.Add(gb, new object());
+            gb.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Color bgCol = gb.BackColor.IsEmpty || gb.BackColor == Color.Transparent ? MainForm.Card : gb.BackColor;
+                e.Graphics.Clear(bgCol);
+                string title = gb.Text ?? "";
+                Size tSz = TextRenderer.MeasureText(title, gb.Font, new Size(Math.Max(40, gb.Width - 24), int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                int top = Math.Max(6, tSz.Height / 2);
+                using (Pen border = new Pen(MainForm.Line))
+                    e.Graphics.DrawRectangle(border, 0, top, Math.Max(1, gb.Width - 1), Math.Max(1, gb.Height - 1 - top));
+                if (!string.IsNullOrEmpty(title))
+                {
+                    using (SolidBrush mask = new SolidBrush(bgCol))
+                        e.Graphics.FillRectangle(mask, 10, 0, tSz.Width + 8, tSz.Height + 2);
+                    TextRenderer.DrawText(e.Graphics, title, gb.Font, new Point(12, 0), MainForm.AccentSoft,
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                }
+            };
+        }
+
+        /// <summary>为 NumericUpDown 覆写深色外框及深色上下微调箭头按钮。</summary>
+        public static void StyleDarkNumericUpDown(NumericUpDown nud)
+        {
+            if (nud == null || nud.IsDisposed) return;
+            object dummy;
+            if (styledNuds.TryGetValue(nud, out dummy)) return;
+            nud.BackColor = MainForm.Deep;
+            nud.ForeColor = MainForm.Fg;
+            nud.BorderStyle = BorderStyle.FixedSingle;
+            var keep = new List<object>();
+            keep.Add(new DarkBorderWindow(nud, MainForm.Line));
+            foreach (Control ch in nud.Controls)
+            {
+                ch.BackColor = MainForm.Deep;
+                ch.ForeColor = MainForm.Fg;
+                if (!(ch is TextBox)) keep.Add(new DarkUpDownBtnWindow(ch));
+            }
+            styledNuds.Add(nud, keep);
+        }
+
+        /// <summary>为禁用态 Button 重绘干净的深色底与暗文字（取代 WinForms 脏灰默认效果）。</summary>
+        public static void AttachDarkDisabledPaint(Button b)
+        {
+            if (b == null || b.IsDisposed) return;
+            object dummy;
+            if (styledButtons.TryGetValue(b, out dummy)) return;
+            styledButtons.Add(b, new object());
+            b.Paint += delegate(object s, PaintEventArgs e)
+            {
+                if (b.Enabled) return;
+                using (SolidBrush bg = new SolidBrush(MainForm.Deep))
+                    e.Graphics.FillRectangle(bg, b.ClientRectangle);
+                using (Pen border = new Pen(MainForm.Line))
+                    e.Graphics.DrawRectangle(border, 0, 0, Math.Max(1, b.Width - 1), Math.Max(1, b.Height - 1));
+                TextRenderer.DrawText(e.Graphics, b.Text ?? "", b.Font, b.ClientRectangle, MainForm.FgDim,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            };
+        }
+
+        /// <summary>消除 Details ListView 表头最右侧 Windows 原生白色空白区并自适应撑满末列。</summary>
+        public static void StyleDarkListViewHeader(ListView lv)
+        {
+            if (lv == null || lv.IsDisposed) return;
+            object dummy;
+            if (styledLists.TryGetValue(lv, out dummy)) return;
+            var state = new object[1];
+            styledLists.Add(lv, state);
+            Action attach = delegate
+            {
+                try
+                {
+                    if (!lv.IsHandleCreated) return;
+                    IntPtr hdr = SendMessage(lv.Handle, 0x101F /*LVM_GETHEADER*/, IntPtr.Zero, IntPtr.Zero);
+                    if (hdr != IntPtr.Zero && state[0] == null)
+                        state[0] = new DarkListHeaderWindow(lv, hdr);
+                }
+                catch { }
+            };
+            Action stretchLast = delegate
+            {
+                try
+                {
+                    if (lv.Columns.Count == 0 || lv.ClientSize.Width <= 40) return;
+                    int otherW = 0;
+                    for (int i = 0; i < lv.Columns.Count - 1; i++) otherW += lv.Columns[i].Width;
+                    int want = lv.ClientSize.Width - otherW;
+                    if (want > 60 && lv.Columns[lv.Columns.Count - 1].Width < want)
+                        lv.Columns[lv.Columns.Count - 1].Width = want;
+                }
+                catch { }
+            };
+            lv.HandleCreated += delegate { attach(); stretchLast(); };
+            lv.SizeChanged += delegate { stretchLast(); };
+            if (lv.IsHandleCreated) { attach(); stretchLast(); }
+        }
+
+        private sealed class DarkTextScrollOverlay : Control
+        {
+            private sealed class ScrollWatchWindow : NativeWindow
+            {
+                private readonly DarkTextScrollOverlay owner;
+                public ScrollWatchWindow(TextBox tb, DarkTextScrollOverlay owner)
+                {
+                    this.owner = owner;
+                    tb.HandleCreated += delegate { try { if (Handle == IntPtr.Zero) AssignHandle(tb.Handle); } catch { } };
+                    tb.HandleDestroyed += delegate { try { ReleaseHandle(); } catch { } };
+                    if (tb.IsHandleCreated) { try { AssignHandle(tb.Handle); } catch { } }
+                }
+                protected override void WndProc(ref Message m)
+                {
+                    base.WndProc(ref m);
+                    if (m.Msg == 0x0115 /*WM_VSCROLL*/ || m.Msg == 0x020A /*WM_MOUSEWHEEL*/ || m.Msg == 0x00B6 /*EM_LINESCROLL*/ || m.Msg == 0x0101 /*WM_KEYUP*/ || m.Msg == 0x0005 /*WM_SIZE*/)
+                    {
+                        try { if (!owner.IsDisposed) owner.Invalidate(); } catch { }
+                    }
+                }
+            }
+
+            private readonly TextBox tb;
+            private readonly ScrollWatchWindow watcher;
+            private bool hover = false;
+            private bool dragging = false;
+            private int dragOffsetY = 0;
+
+            public DarkTextScrollOverlay(TextBox tb)
+            {
+                this.tb = tb;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+                BackColor = MainForm.Deep;
+                watcher = new ScrollWatchWindow(tb, this);
+                tb.TextChanged += delegate { Invalidate(); };
+                tb.LocationChanged += delegate { SyncBounds(); };
+                tb.SizeChanged += delegate { SyncBounds(); Invalidate(); };
+                tb.VisibleChanged += delegate { SyncBounds(); };
+                tb.ParentChanged += delegate { AttachToParent(); };
+                tb.Disposed += delegate { try { Dispose(); } catch { } };
+                AttachToParent();
+            }
+
+            private void AttachToParent()
+            {
+                if (tb.IsDisposed || IsDisposed) return;
+                if (tb.Parent != null && Parent != tb.Parent)
+                {
+                    tb.Parent.Controls.Add(this);
+                    BringToFront();
+                    SyncBounds();
+                }
+            }
+
+            public void SyncBounds()
+            {
+                if (tb.IsDisposed || IsDisposed || tb.Parent == null) return;
+                int sbW = Math.Max(14, SystemInformation.VerticalScrollBarWidth);
+                int inset = tb.BorderStyle == BorderStyle.FixedSingle ? 1 : 0;
+                int w = Math.Min(sbW, Math.Max(4, tb.Width - inset * 2));
+                int h = Math.Max(4, tb.Height - inset * 2);
+                SetBounds(tb.Right - inset - w, tb.Top + inset, w, h);
+                Visible = tb.Visible;
+                BringToFront();
+            }
+
+            private void ReadMetrics(out int total, out int first, out int vis, out int thumbTop, out int thumbH)
+            {
+                total = 1; first = 0; vis = 1; thumbTop = 2; thumbH = 0;
+                if (!tb.IsHandleCreated) return;
+                try
+                {
+                    total = Math.Max(1, (int)SendMessage(tb.Handle, 0x00BA /*EM_GETLINECOUNT*/, IntPtr.Zero, IntPtr.Zero).ToInt32());
+                    first = Math.Max(0, (int)SendMessage(tb.Handle, 0x00CE /*EM_GETFIRSTVISIBLELINE*/, IntPtr.Zero, IntPtr.Zero).ToInt32());
+                    int lineH = Math.Max(12, tb.Font.Height);
+                    vis = Math.Max(1, tb.ClientSize.Height / lineH);
+                    if (total > vis)
+                    {
+                        int trackH = Math.Max(16, Height - 4);
+                        thumbH = Math.Max(22, (int)Math.Round(trackH * (double)vis / total));
+                        if (thumbH > trackH) thumbH = trackH;
+                        int maxFirst = Math.Max(1, total - vis);
+                        int clampedFirst = Math.Min(first, maxFirst);
+                        thumbTop = 2 + (int)Math.Round((trackH - thumbH) * (double)clampedFirst / maxFirst);
+                    }
+                }
+                catch { }
+            }
+
+            private void ScrollToFirstLine(int targetFirst)
+            {
+                if (!tb.IsHandleCreated) return;
+                try
+                {
+                    int cur = (int)SendMessage(tb.Handle, 0x00CE /*EM_GETFIRSTVISIBLELINE*/, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                    int delta = targetFirst - cur;
+                    if (delta != 0)
+                    {
+                        SendMessage(tb.Handle, 0x00B6 /*EM_LINESCROLL*/, IntPtr.Zero, (IntPtr)delta);
+                        Invalidate();
+                    }
+                }
+                catch { }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Color trackCol = tb.BackColor.IsEmpty ? MainForm.Deep : tb.BackColor;
+                e.Graphics.Clear(trackCol);
+                int total, first, vis, thumbTop, thumbH;
+                ReadMetrics(out total, out first, out vis, out thumbTop, out thumbH);
+                if (thumbH > 0)
+                {
+                    Color thumbCol = dragging ? MainForm.Accent : (hover ? Color.FromArgb(104, 110, 122) : Color.FromArgb(78, 83, 92));
+                    int padX = Math.Max(3, Width / 4);
+                    Rectangle r = new Rectangle(padX, thumbTop, Math.Max(4, Width - padX * 2), thumbH);
+                    using (SolidBrush br = new SolidBrush(thumbCol))
+                        e.Graphics.FillRectangle(br, r);
+                }
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                int total, first, vis, thumbTop, thumbH;
+                ReadMetrics(out total, out first, out vis, out thumbTop, out thumbH);
+                if (thumbH <= 0) return;
+                if (e.Y >= thumbTop && e.Y <= thumbTop + thumbH)
+                {
+                    dragging = true;
+                    dragOffsetY = e.Y - thumbTop;
+                    Capture = true;
+                    Invalidate();
+                }
+                else
+                {
+                    int step = Math.Max(1, vis - 1);
+                    ScrollToFirstLine(e.Y < thumbTop ? Math.Max(0, first - step) : first + step);
+                }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (!dragging) return;
+                int total, first, vis, thumbTop, thumbH;
+                ReadMetrics(out total, out first, out vis, out thumbTop, out thumbH);
+                if (thumbH <= 0) return;
+                int trackH = Math.Max(1, Height - 4 - thumbH);
+                int pos = Math.Max(0, Math.Min(trackH, e.Y - dragOffsetY - 2));
+                int maxFirst = Math.Max(1, total - vis);
+                int target = (int)Math.Round(maxFirst * (double)pos / trackH);
+                ScrollToFirstLine(target);
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                if (dragging)
+                {
+                    dragging = false;
+                    Capture = false;
+                    Invalidate();
+                }
+                base.OnMouseUp(e);
+            }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                base.OnMouseWheel(e);
+                if (!tb.IsHandleCreated) return;
+                int deltaLines = -(e.Delta / 120) * 3;
+                if (deltaLines != 0)
+                {
+                    SendMessage(tb.Handle, 0x00B6 /*EM_LINESCROLL*/, IntPtr.Zero, (IntPtr)deltaLines);
+                    Invalidate();
+                }
+            }
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledTextScrolls = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+
+        /// <summary>为带垂直滚动条的多行 TextBox 挂载深色交互式自绘滚动条覆盖层（取代 Win32 纯白竖条）。</summary>
+        public static void AttachDarkTextScrollBar(TextBox tb)
+        {
+            if (tb == null || tb.IsDisposed) return;
+            object dummy;
+            if (styledTextScrolls.TryGetValue(tb, out dummy)) return;
+            styledTextScrolls.Add(tb, new DarkTextScrollOverlay(tb));
         }
 
         public class DarkMenuColorTable : ProfessionalColorTable
@@ -805,7 +1445,13 @@ namespace DDBOTManager
             Action<Control> walk = null;
             walk = delegate(Control c)
             {
-                if (c is Panel || c is GroupBox || c is TabPage)
+                if (c is GroupBox)
+                {
+                    c.BackColor = MainForm.Card;
+                    c.ForeColor = MainForm.Fg;
+                    StyleDarkGroupBox((GroupBox)c);
+                }
+                else if (c is Panel || c is TabPage)
                 {
                     c.BackColor = MainForm.Card;
                     c.ForeColor = MainForm.Fg;
@@ -816,6 +1462,7 @@ namespace DDBOTManager
                     tb.BackColor = MainForm.Deep;
                     tb.ForeColor = MainForm.Fg;
                     tb.BorderStyle = BorderStyle.FixedSingle;
+                    StyleDarkTextBox(tb);
                 }
                 else if (c is ListBox)
                 {
@@ -826,17 +1473,18 @@ namespace DDBOTManager
                 }
                 else if (c is ComboBox)
                 {
-                    ComboBox cb = (ComboBox)c;
-                    cb.BackColor = MainForm.Deep;
-                    cb.ForeColor = MainForm.Fg;
-                    cb.FlatStyle = FlatStyle.Flat;
+                    StyleDarkCombo((ComboBox)c);
                 }
                 else if (c is CheckBox)
                 {
                     CheckBox ck = (CheckBox)c;
                     ck.BackColor = MainForm.Card;
                     ck.ForeColor = MainForm.Fg;
-                    ck.FlatStyle = FlatStyle.Flat;
+                    StyleDarkCheckBox(ck);
+                }
+                else if (c is NumericUpDown)
+                {
+                    StyleDarkNumericUpDown((NumericUpDown)c);
                 }
                 else if (c is Button)
                 {
@@ -862,6 +1510,7 @@ namespace DDBOTManager
                         b.FlatAppearance.BorderColor = MainForm.Line;
                         b.FlatAppearance.MouseOverBackColor = MainForm.NavHover;
                     }
+                    AttachDarkDisabledPaint(b);
                 }
                 else if (c is Label)
                 {

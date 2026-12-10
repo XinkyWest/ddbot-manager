@@ -66,6 +66,7 @@ namespace DDBOTManager
                 Text = CommandBuilder.Prefix, TextAlign = HorizontalAlignment.Center,
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
+            G.StyleDarkTextBox(prefix);
             prefix.TextChanged += delegate
             {
                 string err;
@@ -78,6 +79,7 @@ namespace DDBOTManager
                 Location = new Point(300, 54), Size = new Size(240, 22),
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
+            G.StyleDarkTextBox(search);
             Cue(search, "搜索命令 / 用途");
             search.TextChanged += delegate { Relayout(); };
             head.Controls.Add(search);
@@ -150,6 +152,7 @@ namespace DDBOTManager
                 ForeColor = MainForm.Fg,
                 BorderStyle = BorderStyle.FixedSingle
             };
+            G.StyleDarkTextBox(t);
             if (!string.IsNullOrEmpty(cue)) Cue(t, cue);
             return t;
         }
@@ -166,12 +169,13 @@ namespace DDBOTManager
             };
             c.Items.AddRange(items);
             if (items.Length > 0) c.SelectedIndex = Math.Max(0, Math.Min(sel, items.Length - 1));
+            G.StyleDarkCombo(c);
             return c;
         }
 
         CheckBox Chk(int w, string text)
         {
-            return new CheckBox
+            var ck = new CheckBox
             {
                 Size = new Size(w, 22),
                 Text = text,
@@ -179,6 +183,8 @@ namespace DDBOTManager
                 BackColor = MainForm.Card,
                 FlatStyle = FlatStyle.Flat
             };
+            G.StyleDarkCheckBox(ck);
+            return ck;
         }
 
         void EnsureHead(string section)
@@ -211,6 +217,7 @@ namespace DDBOTManager
                 Location = new Point(162, 32),
                 Size = new Size(ContentWidth() - 162 - 96, 22)
             };
+            G.StyleDarkTextBox(prev);
             line.Controls.Add(prev);
             var copy = new Button
             {
@@ -223,6 +230,7 @@ namespace DDBOTManager
             };
             copy.FlatAppearance.BorderSize = 0;
             copy.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
+            G.AttachDarkDisabledPaint(copy);
             line.Controls.Add(copy);
 
             var row = new Row { Section = section, Title = title, Keywords = keywords, Build = build, Error = error, Inputs = inputs, Preview = prev, Copy = copy, Line = line };
@@ -272,13 +280,21 @@ namespace DDBOTManager
                     r.Preview.ForeColor = MainForm.Fg;
                     r.Preview.Text = cmd;
                     r.Copy.Enabled = true;
+                    r.Copy.BackColor = MainForm.Accent;
+                    r.Copy.ForeColor = Color.White;
+                    r.Copy.FlatAppearance.BorderSize = 0;
                 }
                 else
                 {
                     r.Preview.ForeColor = MainForm.FgDim;
                     r.Preview.Text = r.Error() ?? "";
                     r.Copy.Enabled = false;
+                    r.Copy.BackColor = MainForm.Deep;
+                    r.Copy.ForeColor = MainForm.FgDim;
+                    r.Copy.FlatAppearance.BorderSize = 1;
+                    r.Copy.FlatAppearance.BorderColor = MainForm.Line;
                 }
+                r.Copy.Invalidate();
             }
         }
 

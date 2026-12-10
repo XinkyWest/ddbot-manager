@@ -768,11 +768,13 @@ namespace DDBOTManagerTests
             {
                 var foundTb = new List<TextBox>();
                 var foundCb = new List<ComboBox>();
+                var disabledCopy = new List<Button>();
                 Action<Control> walk = null;
                 walk = delegate(Control c)
                 {
                     if (c is TextBox) foundTb.Add((TextBox)c);
                     else if (c is ComboBox) foundCb.Add((ComboBox)c);
+                    else if (c is Button && ((Button)c).Text == "复制" && !((Button)c).Enabled) disabledCopy.Add((Button)c);
                     foreach (Control ch in c.Controls) walk(ch);
                 };
                 walk(cmd);
@@ -780,7 +782,10 @@ namespace DDBOTManagerTests
                 foreach (TextBox tb in foundTb)
                     Assert(tb.BackColor == MainForm.Deep && (tb.ForeColor == MainForm.Fg || tb.ForeColor == MainForm.FgDim), "命令定制页输入框必须使用 Deep/Fg(或FgDim) 配色");
                 foreach (ComboBox cb in foundCb)
-                    Assert(cb.BackColor == MainForm.Deep && cb.ForeColor == MainForm.Fg && cb.FlatStyle == FlatStyle.Flat, "命令定制页下拉框必须使用 Flat+Deep/Fg 配色");
+                    Assert(cb.BackColor == MainForm.Deep && cb.ForeColor == MainForm.Fg && cb.FlatStyle == FlatStyle.Flat && cb.DrawMode == DrawMode.OwnerDrawFixed, "命令定制页下拉框必须使用 Flat+OwnerDrawFixed+Deep/Fg 配色");
+                Assert(disabledCopy.Count > 0, "CommandsPage 应包含未填参数时的禁用态复制按钮");
+                foreach (Button b in disabledCopy)
+                    Assert(b.BackColor == MainForm.Deep && b.ForeColor == MainForm.FgDim, "命令定制页禁用态复制按钮必须切至 Deep/FgDim 暗色样式");
             }
 
             string qr = Path.Combine(dir, "qr.png");
@@ -801,20 +806,34 @@ namespace DDBOTManagerTests
                 Assert(menu != null && menu.Renderer is G.DarkMenuRenderer && menu.BackColor == MainForm.Card, "头像菜单必须绑定 DarkMenuRenderer 与 Card 背景色");
 
                 form.OpenPushMonitorPage();
+                form.PerformLayout();
                 var pushPage = (PushMonitorPage)typeof(MainForm).GetField("pushPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
                 var lvs = new List<ListView>();
                 var cks = new List<CheckBox>();
+                var cbs = new List<ComboBox>();
+                var topBtns = new List<Button>();
                 Action<Control> walkPush = null;
                 walkPush = delegate(Control c)
                 {
                     if (c is ListView) lvs.Add((ListView)c);
                     else if (c is CheckBox) cks.Add((CheckBox)c);
+                    else if (c is ComboBox) cbs.Add((ComboBox)c);
+                    else if (c is Button)
+                    {
+                        string t = c.Text ?? "";
+                        if (t == "刷新" || t == "热重载配置" || t == "打开 WebUI" || t == "清理7天前日志") topBtns.Add((Button)c);
+                    }
                     foreach (Control ch in c.Controls) walkPush(ch);
                 };
                 walkPush(pushPage);
                 Assert(lvs.Count == 2 && lvs[0].OwnerDraw && lvs[1].OwnerDraw, "推送监控双 ListView 必须开启 OwnerDraw 以消除白表头");
                 foreach (CheckBox ck in cks)
                     Assert(ck.FlatStyle == FlatStyle.Flat && ck.BackColor == MainForm.Card, "推送监控复选框必须使用 Flat+Card 配色");
+                foreach (ComboBox cb in cbs)
+                    Assert(cb.BackColor == MainForm.Deep && cb.ForeColor == MainForm.Fg && cb.DrawMode == DrawMode.OwnerDrawFixed, "推送监控下拉框必须采用 OwnerDrawFixed+Deep/Fg 深色绘制");
+                Assert(topBtns.Count == 4, "推送监控顶部必须包含 4 个操作按钮");
+                foreach (Button b in topBtns)
+                    Assert(b.Left >= 0 && b.Right <= b.Parent.ClientSize.Width, "顶部操作按钮必须完整落在 topBar 宽度内（不越界也不左偏）");
             }
         }
     }

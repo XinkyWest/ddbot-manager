@@ -59,7 +59,8 @@ namespace DDBOTManager
             apiBadge = new Label
             {
                 Location = new Point(12, 12),
-                Size = new Size(340, 20),
+                Size = new Size(300, 20),
+                AutoEllipsis = true,
                 Font = new Font("Microsoft YaHei UI", 9.5f),
                 ForeColor = MainForm.AccentSoft,
                 BackColor = MainForm.Card,
@@ -67,22 +68,39 @@ namespace DDBOTManager
             };
             topBar.Controls.Add(apiBadge);
 
-            int bx = 360;
-            Button btnRefresh = MakeBtn("刷新", bx, 8, 72);
+            Button btnRefresh = MakeBtn("刷新", 0, 8, 68);
             btnRefresh.Click += delegate { RefreshAsync(); };
-            topBar.Controls.Add(btnRefresh); bx += 80;
+            topBar.Controls.Add(btnRefresh);
 
-            Button btnReload = MakeBtn("热重载配置", bx, 8, 100);
+            Button btnReload = MakeBtn("热重载配置", 0, 8, 98);
             btnReload.Click += delegate { OnReloadClick(); };
-            topBar.Controls.Add(btnReload); bx += 108;
+            topBar.Controls.Add(btnReload);
 
-            Button btnWebUi = MakeBtn("打开 WebUI", bx, 8, 102);
+            Button btnWebUi = MakeBtn("打开 WebUI", 0, 8, 100);
             btnWebUi.Click += delegate { OnOpenWebUi(); };
-            topBar.Controls.Add(btnWebUi); bx += 110;
+            topBar.Controls.Add(btnWebUi);
 
-            Button btnClean = MakeBtn("清理7天前日志", bx, 8, 118);
+            Button btnClean = MakeBtn("清理7天前日志", 0, 8, 116);
             btnClean.Click += delegate { OnCleanLogs(); };
             topBar.Controls.Add(btnClean);
+
+            Action layoutTopBar = delegate
+            {
+                int w = topBar.ClientSize.Width;
+                if (w < 300) return;
+                int right = w - 12;
+                btnClean.Location = new Point(right - btnClean.Width, 8);
+                right = btnClean.Left - 8;
+                btnWebUi.Location = new Point(right - btnWebUi.Width, 8);
+                right = btnWebUi.Left - 8;
+                btnReload.Location = new Point(right - btnReload.Width, 8);
+                right = btnReload.Left - 8;
+                btnRefresh.Location = new Point(right - btnRefresh.Width, 8);
+                apiBadge.Location = new Point(12, 12);
+                apiBadge.Width = Math.Max(80, btnRefresh.Left - 20);
+            };
+            topBar.SizeChanged += delegate { layoutTopBar(); };
+            layoutTopBar();
 
             // ---- 健康与磁盘摘要卡片 ----
             Panel sumCard = new Panel { Dock = DockStyle.Top, Height = 138, BackColor = MainForm.Card };
@@ -120,7 +138,7 @@ namespace DDBOTManager
             autoRenewChk = new CheckBox
             {
                 Location = new Point(14, 99),
-                AutoSize = true,
+                Size = new Size(246, 22),
                 Font = new Font("Microsoft YaHei UI", 9f),
                 ForeColor = MainForm.Fg,
                 BackColor = MainForm.Card,
@@ -128,6 +146,7 @@ namespace DDBOTManager
                 FlatStyle = FlatStyle.Flat,
                 Checked = (G.CfgGet("AutoRenewCookie") == "1")
             };
+            G.StyleDarkCheckBox(autoRenewChk);
             autoRenewChk.CheckedChanged += delegate
             {
                 if (suppressAutoRenewEvent) return;
@@ -185,14 +204,16 @@ namespace DDBOTManager
             foreach (string p in AllPlatforms) pushSiteBox.Items.Add(p);
             pushSiteBox.SelectedIndex = 0;
             pushSiteBox.SelectedIndexChanged += delegate { RenderPushes(); };
+            G.StyleDarkCombo(pushSiteBox);
             pushFilter.Controls.Add(pushSiteBox);
 
             pushFailOnly = new CheckBox
             {
-                Text = "仅看失败/跳过", Location = new Point(190, 9), AutoSize = true,
+                Text = "仅看失败/跳过", Location = new Point(190, 9), Size = new Size(130, 22),
                 FlatStyle = FlatStyle.Flat,
                 ForeColor = MainForm.Fg, BackColor = MainForm.Card, Font = new Font("Microsoft YaHei UI", 9f)
             };
+            G.StyleDarkCheckBox(pushFailOnly);
             pushFailOnly.CheckedChanged += delegate { RenderPushes(); };
             pushFilter.Controls.Add(pushFailOnly);
 
@@ -229,6 +250,7 @@ namespace DDBOTManager
             foreach (string p in AllPlatforms) subFilterSite.Items.Add(p);
             subFilterSite.SelectedIndex = 0;
             subFilterSite.SelectedIndexChanged += delegate { RenderSubs(); };
+            G.StyleDarkCombo(subFilterSite);
             subFilter.Controls.Add(subFilterSite);
 
             subSearchBox = new TextBox
@@ -236,6 +258,7 @@ namespace DDBOTManager
                 Location = new Point(174, 8), Width = 180,
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
+            G.StyleDarkTextBox(subSearchBox);
             subSearchBox.TextChanged += delegate { RenderSubs(); };
             subFilter.Controls.Add(subSearchBox);
 
@@ -250,10 +273,11 @@ namespace DDBOTManager
             addSiteBox = new ComboBox
             {
                 Location = new Point(10, 10), Width = 96, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = MainForm.Card, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
+                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
             };
             foreach (string p in AllPlatforms) addSiteBox.Items.Add(p);
             addSiteBox.SelectedIndex = 0;
+            G.StyleDarkCombo(addSiteBox);
             addBar.Controls.Add(addSiteBox);
 
             addBar.Controls.Add(new Label
@@ -266,6 +290,7 @@ namespace DDBOTManager
                 Location = new Point(146, 10), Width = 104,
                 BackColor = MainForm.Card, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
+            G.StyleDarkTextBox(addGroupBox);
             addBar.Controls.Add(addGroupBox);
 
             addBar.Controls.Add(new Label
@@ -278,15 +303,17 @@ namespace DDBOTManager
                 Location = new Point(278, 10), Width = 132,
                 BackColor = MainForm.Card, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
+            G.StyleDarkTextBox(addIdBox);
             addBar.Controls.Add(addIdBox);
 
             addTypeBox = new ComboBox
             {
                 Location = new Point(418, 10), Width = 78, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = MainForm.Card, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
+                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
             };
             addTypeBox.Items.AddRange(new object[] { "live", "news", "all" });
             addTypeBox.SelectedIndex = 0;
+            G.StyleDarkCombo(addTypeBox);
             addBar.Controls.Add(addTypeBox);
 
             Button btnAddSub = MakeBtn("添加订阅", 506, 8, 92);
@@ -340,6 +367,7 @@ namespace DDBOTManager
             b.FlatAppearance.BorderSize = 1;
             b.FlatAppearance.BorderColor = MainForm.Line;
             b.FlatAppearance.MouseOverBackColor = MainForm.NavHover;
+            G.AttachDarkDisabledPaint(b);
             return b;
         }
 
@@ -392,6 +420,7 @@ namespace DDBOTManager
             };
             lv.HandleCreated += delegate { G.ApplyDarkThemeRecursive(lv); };
             foreach (var c in cols) lv.Columns.Add(c.Item1, c.Item2);
+            G.StyleDarkListViewHeader(lv);
             return lv;
         }
 

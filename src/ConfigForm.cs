@@ -246,6 +246,7 @@ namespace DDBOTManager
             verLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             verLabel.Text = "（尚未检查更新）";
             tp4.Controls.Add(verLabel);
+            G.AttachDarkTextScrollBar(verLabel);
             // 🔴 滚动条方案升级：SetWindowTheme("DarkMode_Explorer") 使系统滚动条暗色绘制
             //（保留拖动交互）——此前"深色块遮盖"已撤销（盖住=用户无法拖动，用户实测反馈）
             y4 += 92;   // 🔴 步进 ≥ 控件实际高度 88（曾写 68 盖住 DDBOT 版本行——bug 34）
@@ -490,7 +491,8 @@ namespace DDBOTManager
             Action<Control> walk = null;
             walk = delegate (Control c)
             {
-                if (c is TabPage || c is Panel || c is GroupBox || c is Form) { c.BackColor = back; c.ForeColor = fg; }
+                if (c is GroupBox) { c.BackColor = back; c.ForeColor = fg; G.StyleDarkGroupBox((GroupBox)c); }
+                else if (c is TabPage || c is Panel || c is Form) { c.BackColor = back; c.ForeColor = fg; }
                 else if (c is TextBox)
                 {
                     TextBox tb = (TextBox)c;
@@ -509,6 +511,7 @@ namespace DDBOTManager
                     b.BackColor = back;
                     b.ForeColor = fg;
                     if (b.Name == "SaveConfigButton") { b.BackColor = MainForm.Accent; b.ForeColor = Color.White; }
+                    G.AttachDarkDisabledPaint(b);
                 }
                 else if (c is ComboBox)
                 {
@@ -518,14 +521,10 @@ namespace DDBOTManager
                     cb.BackColor = deep; cb.ForeColor = fg;
                     cb.FlatStyle = FlatStyle.Flat;
                 }
-                else if (c is CheckBox) { c.BackColor = back; c.ForeColor = fg; ((CheckBox)c).FlatStyle = FlatStyle.Flat; }   // 🔴 实测：DarkMode_Explorer 不影响复选框 glyph（仍白底黑勾），Flat 的浅灰方块更协调
+                else if (c is CheckBox) { c.BackColor = back; c.ForeColor = fg; G.StyleDarkCheckBox((CheckBox)c); }
                 else if (c is NumericUpDown)
                 {
-                    NumericUpDown nud = (NumericUpDown)c;
-                    nud.BackColor = deep; nud.ForeColor = fg;
-                    // 箭头交给系统暗色主题绘制（DarkMode_Explorer）——不再隐藏（保留点击加减功能）
-                    // 🔴 内部 UpDownEdit 不继承 nud.BackColor（实测白底）——显式逐个上色
-                    foreach (Control ch in nud.Controls) { ch.BackColor = deep; ch.ForeColor = fg; }
+                    G.StyleDarkNumericUpDown((NumericUpDown)c);
                 }
                 else if (c is Label)
                 {
@@ -549,6 +548,7 @@ namespace DDBOTManager
             // 🔴 主题修正：页签切换时新显示的控件句柄可能刚创建（EmbedMode 初次 Darkify/暗色应用
             // 只覆盖当时已建句柄）——滚动条/数字箭头会保持浅色；对当前页重应用一次
             try { G.ApplyDarkThemeRecursive(tabs.SelectedTab); } catch { }
+            try { if (mirrorCombo != null && !mirrorCombo.Focused) { mirrorCombo.SelectionStart = 0; mirrorCombo.SelectionLength = 0; } } catch { }
         }
 
         internal bool DdComboReady() { return ddVerCombo != null && ddVerCombo.Items.Count > 0; }
@@ -775,12 +775,12 @@ namespace DDBOTManager
             int y = 20;   // 🔴 顶部留白 20（原 10 贴顶）；行距 32/控件 24（原 27/22 太紧，用户反馈）
             foreach (string[] def in defs)
             {
-                Label l = PageLabel(page, 20, y, 145, 24, def[1]);
+                Label l = PageLabel(page, 20, y, 168, 24, def[1]);
                 TextBox tb = new TextBox();
-                tb.Location = new Point(170, y);
-                tb.Size = new Size(def[1].Length > 8 ? 300 : 300, 24);
+                tb.Location = new Point(192, y);
+                tb.Size = new Size(286, 24);
                 if (def[0] == "DDBotDir" || def[0] == "NapCatDir" || def[0] == "DDScrDir" || def[0] == "DDScrUrls" || def[0] == "QrPngPath")
-                    tb.Size = new Size(372, 24);
+                    tb.Size = new Size(350, 24);
                 tb.Font = new Font("Consolas", 9);
                 page.Controls.Add(tb);
                 fields[def[0]] = tb;
@@ -854,6 +854,7 @@ namespace DDBOTManager
             if (ddCountNud != null) fillNud(ddCountNud, "DDBotShowCount", 2);
             if (napCountNud != null) fillNud(napCountNud, "NapCatShowCount", 1);
             if (qqCountNud != null) fillNud(qqCountNud, "QQShowCount", 1);
+            try { if (mirrorCombo != null && !mirrorCombo.Focused) { mirrorCombo.SelectionStart = 0; mirrorCombo.SelectionLength = 0; } } catch { }
         }
 
         internal static bool ConfirmAndApplyFields(Dictionary<string, string> candidate, Func<string, bool> confirm)

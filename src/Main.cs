@@ -617,6 +617,7 @@ namespace DDBOTManager
             logBox.BackColor = Deep;
             logBox.ForeColor = Fg;
             c3.Controls.Add(logBox);
+            G.AttachDarkTextScrollBar(logBox);
 
             // 操作按钮两排（扁平深色描边）
             string[] row1 = { "重启 DDBOT", "重启 NapCat", "重启 DD_Screen", "一键重启全部" };
