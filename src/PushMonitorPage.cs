@@ -1,4 +1,4 @@
-// PushMonitorPage.cs - 推送监控面板（健康与 Cookie 看板 / 推送流水 / 可视化订阅 / 热重载 / 日志清理）
+// PushMonitorPage.cs - 推送监控面板（健康与 Cookie 看板 / 多维筛选推送流水 / 可视化订阅 / 热重载 / 日志清理）
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -21,12 +21,20 @@ namespace DDBOTManager
         private readonly Panel subManagePanel;
 
         private readonly ComboBox pushSiteBox;
-        private readonly CheckBox pushFailOnly;
+        private readonly ComboBox pushTypeBox;
+        private readonly ComboBox pushGroupBox;
+        private readonly ComboBox pushStatusBox;
+        private readonly TextBox pushSearchBox;
+        private readonly Label pushCountLabel;
         private readonly ListView pushList;
 
         private readonly ComboBox subFilterSite;
+        private readonly ComboBox subFilterGroup;
+        private readonly ComboBox subFilterType;
         private readonly TextBox subSearchBox;
+        private readonly Label subCountLabel;
         private readonly ListView subList;
+
         private readonly ComboBox addSiteBox;
         private readonly TextBox addGroupBox;
         private readonly TextBox addIdBox;
@@ -35,7 +43,13 @@ namespace DDBOTManager
         private List<PushItem> cachedPushes = new List<PushItem>();
         private List<SubItem> cachedSubs = new List<SubItem>();
         private volatile bool refreshing = false;
-        private readonly CheckBox autoRenewChk;
+        private bool suppressFilterEvents = false;
+        private int pushSortCol = -1;
+        private bool pushSortAsc = true;
+        private int subSortCol = -1;
+        private bool subSortAsc = true;
+
+        private readonly G.DarkToggleSwitch autoRenewSwitch;
         private readonly Button btnRenewNow;
         private bool suppressAutoRenewEvent = false;
 
@@ -53,34 +67,35 @@ namespace DDBOTManager
             Padding = new Padding(16, 12, 16, 14);
 
             // ---- 顶部操作栏 ----
-            Panel topBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = MainForm.Card };
+            Panel topBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = MainForm.Card };
+            G.StyleRoundedCard(topBar, 10, MainForm.Card, MainForm.Line);
             Controls.Add(topBar);
 
             apiBadge = new Label
             {
-                Location = new Point(12, 12),
+                Location = new Point(14, 13),
                 Size = new Size(300, 20),
                 AutoEllipsis = true,
-                Font = new Font("Microsoft YaHei UI", 9.5f),
+                Font = new Font("Microsoft YaHei UI", 9.2f),
                 ForeColor = MainForm.AccentSoft,
                 BackColor = MainForm.Card,
                 Text = "Admin API：未检测"
             };
             topBar.Controls.Add(apiBadge);
 
-            Button btnRefresh = MakeBtn("刷新", 0, 8, 68);
+            Button btnRefresh = MakeBtn("刷新", 0, 9, 66);
             btnRefresh.Click += delegate { RefreshAsync(); };
             topBar.Controls.Add(btnRefresh);
 
-            Button btnReload = MakeBtn("热重载配置", 0, 8, 98);
+            Button btnReload = MakeBtn("热重载配置", 0, 9, 96);
             btnReload.Click += delegate { OnReloadClick(); };
             topBar.Controls.Add(btnReload);
 
-            Button btnWebUi = MakeBtn("打开 WebUI", 0, 8, 100);
+            Button btnWebUi = MakeBtn("打开 WebUI", 0, 9, 98);
             btnWebUi.Click += delegate { OnOpenWebUi(); };
             topBar.Controls.Add(btnWebUi);
 
-            Button btnClean = MakeBtn("清理7天前日志", 0, 8, 116);
+            Button btnClean = MakeBtn("清理7天前日志", 0, 9, 114);
             btnClean.Click += delegate { OnCleanLogs(); };
             topBar.Controls.Add(btnClean);
 
@@ -89,21 +104,22 @@ namespace DDBOTManager
                 int w = topBar.ClientSize.Width;
                 if (w < 300) return;
                 int right = w - 12;
-                btnClean.Location = new Point(right - btnClean.Width, 8);
+                btnClean.Location = new Point(right - btnClean.Width, 9);
                 right = btnClean.Left - 8;
-                btnWebUi.Location = new Point(right - btnWebUi.Width, 8);
+                btnWebUi.Location = new Point(right - btnWebUi.Width, 9);
                 right = btnWebUi.Left - 8;
-                btnReload.Location = new Point(right - btnReload.Width, 8);
+                btnReload.Location = new Point(right - btnReload.Width, 9);
                 right = btnReload.Left - 8;
-                btnRefresh.Location = new Point(right - btnRefresh.Width, 8);
-                apiBadge.Location = new Point(12, 12);
+                btnRefresh.Location = new Point(right - btnRefresh.Width, 9);
+                apiBadge.Location = new Point(14, 13);
                 apiBadge.Width = Math.Max(80, btnRefresh.Left - 20);
             };
             topBar.SizeChanged += delegate { layoutTopBar(); };
             layoutTopBar();
 
             // ---- 健康与磁盘摘要卡片 ----
-            Panel sumCard = new Panel { Dock = DockStyle.Top, Height = 138, BackColor = MainForm.Card };
+            Panel sumCard = new Panel { Dock = DockStyle.Top, Height = 136, BackColor = MainForm.Card };
+            G.StyleRoundedCard(sumCard, 10, MainForm.Card, MainForm.Line);
             Controls.Add(sumCard);
             Controls.SetChildIndex(sumCard, 0);
 
@@ -114,9 +130,9 @@ namespace DDBOTManager
             healthSummary = new Label
             {
                 Location = new Point(14, 10),
-                Size = new Size(720, 56),
+                Size = new Size(720, 52),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                Font = new Font("Microsoft YaHei UI", 9.25f),
+                Font = new Font("Microsoft YaHei UI", 9f),
                 ForeColor = MainForm.Fg,
                 BackColor = MainForm.Card,
                 Text = "正在检测 DDBOT 健康状态与平台账号..."
@@ -125,43 +141,51 @@ namespace DDBOTManager
 
             diskSummary = new Label
             {
-                Location = new Point(14, 68),
+                Location = new Point(14, 64),
                 Size = new Size(720, 22),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
-                Font = new Font("Microsoft YaHei UI", 9f),
+                Font = new Font("Microsoft YaHei UI", 8.8f),
                 ForeColor = MainForm.FgDim,
                 BackColor = MainForm.Card,
                 Text = "磁盘与日志：统计中..."
             };
             sumCard.Controls.Add(diskSummary);
 
-            autoRenewChk = new CheckBox
+            Label autoRenewLbl = new Label
             {
-                Location = new Point(14, 99),
-                Size = new Size(246, 22),
+                Location = new Point(14, 96),
+                Size = new Size(204, 22),
                 Font = new Font("Microsoft YaHei UI", 9f),
                 ForeColor = MainForm.Fg,
                 BackColor = MainForm.Card,
-                Text = "Cookie 过期自动续期（B站/微博）",
-                FlatStyle = FlatStyle.Flat,
-                Checked = (G.CfgGet("AutoRenewCookie") == "1")
+                Text = "Cookie 过期自动续期（B站/微博）"
             };
-            G.StyleDarkCheckBox(autoRenewChk);
-            autoRenewChk.CheckedChanged += delegate
+            sumCard.Controls.Add(autoRenewLbl);
+
+            autoRenewSwitch = new G.DarkToggleSwitch
+            {
+                Name = "PushAutoRenewSwitch",
+                AccessibleName = "Cookie 过期自动续期（B站/微博）",
+                Location = new Point(222, 95),
+                Size = new Size(100, 24),
+                BackColor = MainForm.Card
+            };
+            autoRenewSwitch.SetCheckedSilent(G.CfgGet("AutoRenewCookie") == "1");
+            autoRenewSwitch.CheckedChanged += delegate
             {
                 if (suppressAutoRenewEvent) return;
-                string v = autoRenewChk.Checked ? "1" : "0";
+                string v = autoRenewSwitch.Checked ? "1" : "0";
                 G.CfgSet("AutoRenewCookie", v);
                 Util.SaveCfg();
-                G.Log("已" + (autoRenewChk.Checked ? "开启" : "关闭") + " Cookie 过期自动续期（B站/微博）");
+                G.Log("已" + (autoRenewSwitch.Checked ? "开启" : "关闭") + " Cookie 过期自动续期（B站/微博）");
             };
-            sumCard.Controls.Add(autoRenewChk);
+            sumCard.Controls.Add(autoRenewSwitch);
 
-            Button btnLoginBrowser = MakeBtn("登录续期浏览器", 268, 95, 126);
+            Button btnLoginBrowser = MakeBtn("登录续期浏览器", 336, 93, 126);
             btnLoginBrowser.Click += delegate { OnOpenRenewBrowser(); };
             sumCard.Controls.Add(btnLoginBrowser);
 
-            btnRenewNow = MakeBtn("立即尝试续期", 402, 95, 114);
+            btnRenewNow = MakeBtn("立即尝试续期", 470, 93, 114);
             btnRenewNow.Click += delegate { OnManualRenewCookies(); };
             sumCard.Controls.Add(btnRenewNow);
 
@@ -180,7 +204,8 @@ namespace DDBOTManager
             tabHeader.Controls.Add(tabSubBtn);
 
             // ---- 主体容器（两子页切换）----
-            Panel bodyHost = new Panel { Dock = DockStyle.Fill, BackColor = MainForm.Card };
+            Panel bodyHost = new Panel { Dock = DockStyle.Fill, BackColor = MainForm.Card, Padding = new Padding(1) };
+            G.StyleRoundedCard(bodyHost, 10, MainForm.Card, MainForm.Line);
             Controls.Add(bodyHost);
             Controls.SetChildIndex(bodyHost, 0);
 
@@ -188,45 +213,101 @@ namespace DDBOTManager
             pushSubPanel = new Panel { Dock = DockStyle.Fill, BackColor = MainForm.Card };
             bodyHost.Controls.Add(pushSubPanel);
 
-            Panel pushFilter = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = MainForm.Card };
+            Panel pushFilter = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = MainForm.Card };
             pushSubPanel.Controls.Add(pushFilter);
-            pushFilter.Controls.Add(new Label
-            {
-                Text = "平台：", Location = new Point(10, 10), AutoSize = true,
-                ForeColor = MainForm.FgDim, BackColor = MainForm.Card, Font = new Font("Microsoft YaHei UI", 9f)
-            });
-            pushSiteBox = new ComboBox
-            {
-                Location = new Point(52, 7), Width = 120, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
-            };
+
+            pushFilter.Controls.Add(MakeFilterLbl("平台", 10, 10));
+            pushSiteBox = MakeFilterCombo(46, 7, 110);
             pushSiteBox.Items.Add("全部平台");
             foreach (string p in AllPlatforms) pushSiteBox.Items.Add(p);
             pushSiteBox.SelectedIndex = 0;
-            pushSiteBox.SelectedIndexChanged += delegate { RenderPushes(); };
-            G.StyleDarkCombo(pushSiteBox);
+            pushSiteBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
             pushFilter.Controls.Add(pushSiteBox);
 
-            pushFailOnly = new CheckBox
+            pushFilter.Controls.Add(MakeFilterLbl("类型", 166, 10));
+            pushTypeBox = MakeFilterCombo(202, 7, 88);
+            pushTypeBox.Items.Add("全部类型");
+            pushTypeBox.Items.AddRange(new object[] { "live", "news" });
+            pushTypeBox.SelectedIndex = 0;
+            pushTypeBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
+            pushFilter.Controls.Add(pushTypeBox);
+
+            pushFilter.Controls.Add(MakeFilterLbl("群号", 300, 10));
+            pushGroupBox = MakeFilterCombo(336, 7, 126);
+            pushGroupBox.Items.Add("全部群号");
+            pushGroupBox.SelectedIndex = 0;
+            pushGroupBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
+            pushFilter.Controls.Add(pushGroupBox);
+
+            pushFilter.Controls.Add(MakeFilterLbl("状态", 472, 10));
+            pushStatusBox = MakeFilterCombo(508, 7, 118);
+            pushStatusBox.Items.AddRange(new object[] { "全部状态", "仅成功 (sent)", "仅失败 (failed)", "仅跳过 (skipped)" });
+            pushStatusBox.SelectedIndex = 0;
+            pushStatusBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
+            pushFilter.Controls.Add(pushStatusBox);
+
+            pushFilter.Controls.Add(MakeFilterLbl("搜索", 10, 41));
+            pushSearchBox = MakeFilterTextBox(46, 38, 286, "搜索主播 ID / 标题摘要 / 群号");
+            pushSearchBox.TextChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
+            pushFilter.Controls.Add(pushSearchBox);
+
+            Button btnPushReset = MakeBtn("重置筛选", 342, 37, 84);
+            btnPushReset.Height = 25;
+            btnPushReset.Font = new Font("Microsoft YaHei UI", 8.5f);
+            btnPushReset.Click += delegate
             {
-                Text = "仅看失败/跳过", Location = new Point(190, 9), Size = new Size(130, 22),
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = MainForm.Fg, BackColor = MainForm.Card, Font = new Font("Microsoft YaHei UI", 9f)
+                suppressFilterEvents = true;
+                try
+                {
+                    pushSiteBox.SelectedIndex = 0;
+                    pushTypeBox.SelectedIndex = 0;
+                    pushGroupBox.SelectedIndex = 0;
+                    pushStatusBox.SelectedIndex = 0;
+                    pushSearchBox.Text = "";
+                    pushSortCol = -1;
+                    pushSortAsc = true;
+                }
+                finally { suppressFilterEvents = false; }
+                RenderPushes();
             };
-            G.StyleDarkCheckBox(pushFailOnly);
-            pushFailOnly.CheckedChanged += delegate { RenderPushes(); };
-            pushFilter.Controls.Add(pushFailOnly);
+            pushFilter.Controls.Add(btnPushReset);
+
+            pushCountLabel = new Label
+            {
+                Location = new Point(438, 41),
+                Size = new Size(280, 20),
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = MainForm.FgDim,
+                BackColor = MainForm.Card,
+                Text = "共 0 条（点击列头排序）"
+            };
+            pushFilter.Controls.Add(pushCountLabel);
+            Action layoutPushFilter = delegate
+            {
+                int w = pushFilter.ClientSize.Width;
+                if (w < 460) return;
+                pushCountLabel.SetBounds(btnPushReset.Right + 8, 41, Math.Max(80, w - btnPushReset.Right - 20), 20);
+            };
+            pushFilter.SizeChanged += delegate { layoutPushFilter(); };
+            layoutPushFilter();
 
             pushList = MakeListView(new[]
             {
-                new Tuple<string, int>("时间", 130),
-                new Tuple<string, int>("平台", 72),
-                new Tuple<string, int>("类型", 64),
-                new Tuple<string, int>("群号", 96),
-                new Tuple<string, int>("目标", 110),
-                new Tuple<string, int>("状态", 64),
-                new Tuple<string, int>("摘要", 220)
+                new Tuple<string, int>("时间", 140),
+                new Tuple<string, int>("平台", 68),
+                new Tuple<string, int>("类型", 60),
+                new Tuple<string, int>("群号", 88),
+                new Tuple<string, int>("目标", 106),
+                new Tuple<string, int>("状态", 62),
+                new Tuple<string, int>("摘要", 200)
             });
+            pushList.ColumnClick += delegate(object s, ColumnClickEventArgs e)
+            {
+                if (pushSortCol == e.Column) pushSortAsc = !pushSortAsc;
+                else { pushSortCol = e.Column; pushSortAsc = true; }
+                RenderPushes();
+            };
             pushSubPanel.Controls.Add(pushList);
             pushSubPanel.Controls.SetChildIndex(pushList, 0);
 
@@ -234,38 +315,81 @@ namespace DDBOTManager
             subManagePanel = new Panel { Dock = DockStyle.Fill, BackColor = MainForm.Card, Visible = false };
             bodyHost.Controls.Add(subManagePanel);
 
-            Panel subFilter = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = MainForm.Card };
+            Panel subFilter = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = MainForm.Card };
             subManagePanel.Controls.Add(subFilter);
-            subFilter.Controls.Add(new Label
-            {
-                Text = "筛选：", Location = new Point(10, 10), AutoSize = true,
-                ForeColor = MainForm.FgDim, BackColor = MainForm.Card, Font = new Font("Microsoft YaHei UI", 9f)
-            });
-            subFilterSite = new ComboBox
-            {
-                Location = new Point(52, 7), Width = 112, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
-            };
+
+            subFilter.Controls.Add(MakeFilterLbl("平台", 10, 10));
+            subFilterSite = MakeFilterCombo(46, 7, 114);
             subFilterSite.Items.Add("全部平台");
             foreach (string p in AllPlatforms) subFilterSite.Items.Add(p);
             subFilterSite.SelectedIndex = 0;
-            subFilterSite.SelectedIndexChanged += delegate { RenderSubs(); };
-            G.StyleDarkCombo(subFilterSite);
+            subFilterSite.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
             subFilter.Controls.Add(subFilterSite);
 
-            subSearchBox = new TextBox
-            {
-                Location = new Point(174, 8), Width = 180,
-                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
-            };
-            G.StyleDarkTextBox(subSearchBox);
-            subSearchBox.TextChanged += delegate { RenderSubs(); };
-            subFilter.Controls.Add(subSearchBox);
+            subFilter.Controls.Add(MakeFilterLbl("群号", 170, 10));
+            subFilterGroup = MakeFilterCombo(206, 7, 128);
+            subFilterGroup.Items.Add("全部群号");
+            subFilterGroup.SelectedIndex = 0;
+            subFilterGroup.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
+            subFilter.Controls.Add(subFilterGroup);
 
-            Button btnDelSub = MakeBtn("删除选中", 368, 6, 88);
+            subFilter.Controls.Add(MakeFilterLbl("类型", 344, 10));
+            subFilterType = MakeFilterCombo(380, 7, 96);
+            subFilterType.Items.AddRange(new object[] { "全部类型", "live", "news", "all" });
+            subFilterType.SelectedIndex = 0;
+            subFilterType.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
+            subFilter.Controls.Add(subFilterType);
+
+            Button btnDelSub = MakeBtn("删除选中", 0, 6, 88);
             btnDelSub.ForeColor = MainForm.Danger;
             btnDelSub.Click += delegate { OnRemoveSelectedSub(); };
             subFilter.Controls.Add(btnDelSub);
+
+            subFilter.Controls.Add(MakeFilterLbl("搜索", 10, 41));
+            subSearchBox = MakeFilterTextBox(46, 38, 288, "输入主播名称 / UID / 群号，筛选同主播或同群全部订阅");
+            subSearchBox.TextChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
+            subFilter.Controls.Add(subSearchBox);
+
+            Button btnSubReset = MakeBtn("重置筛选", 344, 37, 84);
+            btnSubReset.Height = 25;
+            btnSubReset.Font = new Font("Microsoft YaHei UI", 8.5f);
+            btnSubReset.Click += delegate
+            {
+                suppressFilterEvents = true;
+                try
+                {
+                    subFilterSite.SelectedIndex = 0;
+                    subFilterGroup.SelectedIndex = 0;
+                    subFilterType.SelectedIndex = 0;
+                    subSearchBox.Text = "";
+                    subSortCol = -1;
+                    subSortAsc = true;
+                }
+                finally { suppressFilterEvents = false; }
+                RenderSubs();
+            };
+            subFilter.Controls.Add(btnSubReset);
+
+            subCountLabel = new Label
+            {
+                Location = new Point(438, 41),
+                Size = new Size(280, 20),
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = MainForm.FgDim,
+                BackColor = MainForm.Card,
+                Text = "共 0 条（点击列头排序）"
+            };
+            subFilter.Controls.Add(subCountLabel);
+            Action layoutSubFilter = delegate
+            {
+                int w = subFilter.ClientSize.Width;
+                if (w < 460) return;
+                btnDelSub.Location = new Point(w - btnDelSub.Width - 12, 6);
+                subCountLabel.SetBounds(btnSubReset.Right + 8, 41, Math.Max(80, w - btnSubReset.Right - 20), 20);
+            };
+            subFilter.SizeChanged += delegate { layoutSubFilter(); };
+            layoutSubFilter();
 
             Panel addBar = new Panel { Dock = DockStyle.Bottom, Height = 44, BackColor = MainForm.Deep };
             subManagePanel.Controls.Add(addBar);
@@ -319,19 +443,24 @@ namespace DDBOTManager
             Button btnAddSub = MakeBtn("添加订阅", 506, 8, 92);
             btnAddSub.BackColor = MainForm.Accent;
             btnAddSub.ForeColor = Color.White;
-            btnAddSub.FlatAppearance.BorderSize = 0;
-            btnAddSub.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
+            G.StyleRoundedButton(btnAddSub, 6);
             btnAddSub.Click += delegate { OnAddSub(); };
             addBar.Controls.Add(btnAddSub);
 
             subList = MakeListView(new[]
             {
                 new Tuple<string, int>("平台", 84),
-                new Tuple<string, int>("群号", 110),
-                new Tuple<string, int>("主播/账号ID", 150),
-                new Tuple<string, int>("名称", 180),
-                new Tuple<string, int>("类型", 84)
+                new Tuple<string, int>("群号", 108),
+                new Tuple<string, int>("主播/账号ID", 148),
+                new Tuple<string, int>("名称", 290),
+                new Tuple<string, int>("类型", 96)
             });
+            subList.ColumnClick += delegate(object s, ColumnClickEventArgs e)
+            {
+                if (subSortCol == e.Column) subSortAsc = !subSortAsc;
+                else { subSortCol = e.Column; subSortAsc = true; }
+                RenderSubs();
+            };
             subManagePanel.Controls.Add(subList);
             subManagePanel.Controls.SetChildIndex(subList, 0);
 
@@ -339,6 +468,69 @@ namespace DDBOTManager
             tabSubBtn.Click += delegate { SwitchSubTab(false); };
             SwitchSubTab(true);
             G.ApplyDarkThemeRecursive(this);
+        }
+
+        private static Label MakeFilterLbl(string text, int x, int y)
+        {
+            return new Label
+            {
+                Text = text,
+                Location = new Point(x, y),
+                AutoSize = true,
+                ForeColor = MainForm.FgDim,
+                BackColor = MainForm.Card,
+                Font = new Font("Microsoft YaHei UI", 8.8f)
+            };
+        }
+
+        private static ComboBox MakeFilterCombo(int x, int y, int w)
+        {
+            var cb = new ComboBox
+            {
+                Location = new Point(x, y),
+                Width = w,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = MainForm.Deep,
+                ForeColor = MainForm.Fg,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Microsoft YaHei UI", 8.8f)
+            };
+            G.StyleDarkCombo(cb);
+            return cb;
+        }
+
+        private static TextBox MakeFilterTextBox(int x, int y, int w, string tip)
+        {
+            var tb = new TextBox
+            {
+                Location = new Point(x, y),
+                Width = w,
+                BackColor = MainForm.Deep,
+                ForeColor = MainForm.Fg,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Microsoft YaHei UI", 8.8f)
+            };
+            G.StyleDarkTextBox(tb);
+            if (!string.IsNullOrEmpty(tip))
+            {
+                var cue = new Label
+                {
+                    Text = tip,
+                    ForeColor = MainForm.FgDim,
+                    BackColor = MainForm.Deep,
+                    AutoSize = false,
+                    Location = new Point(3, 2),
+                    Size = new Size(Math.Max(20, w - 6), 18),
+                    Font = new Font("Microsoft YaHei UI", 8f)
+                };
+                tb.Controls.Add(cue);
+                Action sync = delegate { cue.Visible = tb.Text.Length == 0 && !tb.Focused; };
+                tb.TextChanged += delegate { sync(); };
+                tb.GotFocus += delegate { sync(); };
+                tb.LostFocus += delegate { sync(); };
+                sync();
+            }
+            return tb;
         }
 
         private void SwitchSubTab(bool showPush)
@@ -349,6 +541,8 @@ namespace DDBOTManager
             tabPushBtn.ForeColor = showPush ? Color.White : MainForm.FgDim;
             tabSubBtn.BackColor = !showPush ? MainForm.Accent : MainForm.Card;
             tabSubBtn.ForeColor = !showPush ? Color.White : MainForm.FgDim;
+            tabPushBtn.Invalidate();
+            tabSubBtn.Invalidate();
         }
 
         private static Button MakeBtn(string text, int x, int y, int w)
@@ -364,10 +558,7 @@ namespace DDBOTManager
                 Font = new Font("Microsoft YaHei UI", 9f),
                 TabStop = true
             };
-            b.FlatAppearance.BorderSize = 1;
-            b.FlatAppearance.BorderColor = MainForm.Line;
-            b.FlatAppearance.MouseOverBackColor = MainForm.NavHover;
-            G.AttachDarkDisabledPaint(b);
+            G.StyleRoundedButton(b, 6);
             return b;
         }
 
@@ -413,6 +604,8 @@ namespace DDBOTManager
                         tc = MainForm.Danger;
                     else if (txt.IndexOf("sent", StringComparison.OrdinalIgnoreCase) >= 0 || txt.Contains("成功") || txt.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0)
                         tc = Color.FromArgb(97, 211, 156);
+                    else if (txt.IndexOf("skip", StringComparison.OrdinalIgnoreCase) >= 0)
+                        tc = MainForm.FgDim;
                 }
                 Rectangle tr = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 8), e.Bounds.Height);
                 TextRenderer.DrawText(e.Graphics, txt, lv.Font, tr, tc,
@@ -424,12 +617,41 @@ namespace DDBOTManager
             return lv;
         }
 
+        internal static string FormatSubsSummary(int total, Dictionary<string, int> bySite)
+        {
+            if (bySite == null) return "订阅总数：" + total;
+            var active = bySite.Where(kv => kv.Value > 0).OrderByDescending(kv => kv.Value).Select(kv => kv.Key + ":" + kv.Value).ToArray();
+            string parts = active.Length == 0 ? "无" : string.Join(" / ", active);
+            return "订阅总数：" + total + "（" + parts + "）";
+        }
+
+        private static void SyncDynamicCombo(ComboBox box, string allLabel, IEnumerable<string> values)
+        {
+            if (box == null || box.IsDisposed) return;
+            string prev = box.SelectedIndex > 0 && box.SelectedItem != null ? box.SelectedItem.ToString() : null;
+            var distinct = values.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+            box.BeginUpdate();
+            try
+            {
+                box.Items.Clear();
+                box.Items.Add(allLabel);
+                foreach (string v in distinct) box.Items.Add(v);
+                if (prev != null)
+                {
+                    int idx = box.Items.IndexOf(prev);
+                    box.SelectedIndex = idx >= 0 ? idx : 0;
+                }
+                else box.SelectedIndex = 0;
+            }
+            finally { box.EndUpdate(); }
+        }
+
         public void RefreshAsync()
         {
             if (refreshing || IsDisposed) return;
             refreshing = true;
             suppressAutoRenewEvent = true;
-            try { autoRenewChk.Checked = (G.CfgGet("AutoRenewCookie") == "1"); }
+            try { autoRenewSwitch.SetCheckedSilent(G.CfgGet("AutoRenewCookie") == "1"); }
             finally { suppressAutoRenewEvent = false; }
             apiBadge.Text = "Admin API：刷新中...";
             Task.Run(delegate
@@ -457,10 +679,7 @@ namespace DDBOTManager
 
                         int total; Dictionary<string, int> bySite;
                         if (DdbotAdminApi.GetSubsSummary(out total, out bySite, out err))
-                        {
-                            string parts = bySite.Count == 0 ? "无" : string.Join(" / ", bySite.Select(kv => kv.Key + ":" + kv.Value));
-                            subsText = "订阅总数：" + total + "（" + parts + "）";
-                        }
+                            subsText = FormatSubsSummary(total, bySite);
                         string pErr;
                         pushes = DdbotAdminApi.GetPushes(100, "", "", out pErr);
                         string sErr;
@@ -495,6 +714,17 @@ namespace DDBOTManager
                                 diskSummary.Text = diskLine;
                                 cachedPushes = pushes;
                                 cachedSubs = subs;
+
+                                suppressFilterEvents = true;
+                                try
+                                {
+                                    SyncDynamicCombo(pushTypeBox, "全部类型", new[] { "live", "news" }.Concat(pushes.Select(x => x.Type)));
+                                    SyncDynamicCombo(pushGroupBox, "全部群号", pushes.Where(x => x.GroupCode > 0).Select(x => x.GroupCode.ToString()));
+                                    SyncDynamicCombo(subFilterGroup, "全部群号", subs.Where(x => x.GroupCode > 0).Select(x => x.GroupCode.ToString()));
+                                    SyncDynamicCombo(subFilterType, "全部类型", new[] { "live", "news", "all" }.Concat(subs.Select(x => x.Type)));
+                                }
+                                finally { suppressFilterEvents = false; }
+
                                 RenderPushes();
                                 RenderSubs();
                             });
@@ -507,19 +737,104 @@ namespace DDBOTManager
             });
         }
 
+        internal static List<PushItem> FilterAndSortPushes(
+            IEnumerable<PushItem> source, string site, string type, string groupText, string statusFilter, string query, int sortCol, bool sortAsc)
+        {
+            if (source == null) return new List<PushItem>();
+            string q = (query ?? "").Trim();
+            var list = new List<PushItem>();
+            foreach (PushItem p in source)
+            {
+                if (!string.IsNullOrEmpty(site) && !string.Equals(p.Site, site, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(type) && !string.Equals(p.Type, type, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(groupText) && !string.Equals(p.GroupCode.ToString(), groupText, StringComparison.OrdinalIgnoreCase)) continue;
+                if (statusFilter == "sent" && !string.Equals(p.Status, "sent", StringComparison.OrdinalIgnoreCase)) continue;
+                if (statusFilter == "failed" && (p.Status ?? "").IndexOf("fail", StringComparison.OrdinalIgnoreCase) < 0 && !(p.Status ?? "").Contains("失败")) continue;
+                if (statusFilter == "skipped" && (p.Status ?? "").IndexOf("skip", StringComparison.OrdinalIgnoreCase) < 0 && !(p.Status ?? "").Contains("跳过")) continue;
+                if (!string.IsNullOrEmpty(q))
+                {
+                    bool hit = (p.Target ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (p.Summary ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (p.Site ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                        || p.GroupCode.ToString().Contains(q);
+                    if (!hit) continue;
+                }
+                list.Add(p);
+            }
+            if (sortCol >= 0)
+            {
+                list.Sort(delegate(PushItem a, PushItem b)
+                {
+                    int cmp = 0;
+                    if (sortCol == 0) cmp = string.Compare(a.Time ?? "", b.Time ?? "", StringComparison.Ordinal);
+                    else if (sortCol == 1) cmp = string.Compare(a.Site ?? "", b.Site ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 2) cmp = string.Compare(a.Type ?? "", b.Type ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 3) cmp = a.GroupCode.CompareTo(b.GroupCode);
+                    else if (sortCol == 4) cmp = string.Compare(a.Target ?? "", b.Target ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 5) cmp = string.Compare(a.Status ?? "", b.Status ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 6) cmp = string.Compare(a.Summary ?? "", b.Summary ?? "", StringComparison.OrdinalIgnoreCase);
+                    return sortAsc ? cmp : -cmp;
+                });
+            }
+            return list;
+        }
+
+        internal static List<SubItem> FilterAndSortSubs(
+            IEnumerable<SubItem> source, string site, string groupText, string type, string query, int sortCol, bool sortAsc)
+        {
+            if (source == null) return new List<SubItem>();
+            string q = (query ?? "").Trim();
+            var list = new List<SubItem>();
+            foreach (SubItem s in source)
+            {
+                if (!string.IsNullOrEmpty(site) && !string.Equals(s.Site, site, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(groupText) && !string.Equals(s.GroupCode.ToString(), groupText, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(type) && !string.Equals(s.Type, type, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(q))
+                {
+                    bool hit = (s.ID ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (s.Name ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (s.Site ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                        || s.GroupCode.ToString().Contains(q);
+                    if (!hit) continue;
+                }
+                list.Add(s);
+            }
+            if (sortCol >= 0)
+            {
+                list.Sort(delegate(SubItem a, SubItem b)
+                {
+                    int cmp = 0;
+                    if (sortCol == 0) cmp = string.Compare(a.Site ?? "", b.Site ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 1) cmp = a.GroupCode.CompareTo(b.GroupCode);
+                    else if (sortCol == 2) cmp = string.Compare(a.ID ?? "", b.ID ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 3) cmp = string.Compare(a.Name ?? "", b.Name ?? "", StringComparison.OrdinalIgnoreCase);
+                    else if (sortCol == 4) cmp = string.Compare(a.Type ?? "", b.Type ?? "", StringComparison.OrdinalIgnoreCase);
+                    return sortAsc ? cmp : -cmp;
+                });
+            }
+            return list;
+        }
+
         private void RenderPushes()
         {
             if (pushList == null || pushList.IsDisposed) return;
             string site = pushSiteBox.SelectedIndex > 0 ? pushSiteBox.SelectedItem.ToString() : "";
-            bool failOnly = pushFailOnly.Checked;
+            string type = pushTypeBox.SelectedIndex > 0 ? pushTypeBox.SelectedItem.ToString() : "";
+            string grp = pushGroupBox.SelectedIndex > 0 ? pushGroupBox.SelectedItem.ToString() : "";
+            string st = pushStatusBox.SelectedIndex == 1 ? "sent" : (pushStatusBox.SelectedIndex == 2 ? "failed" : (pushStatusBox.SelectedIndex == 3 ? "skipped" : ""));
+            string q = pushSearchBox == null ? "" : pushSearchBox.Text;
+
+            List<PushItem> rows = FilterAndSortPushes(cachedPushes, site, type, grp, st, q, pushSortCol, pushSortAsc);
+            if (pushCountLabel != null)
+                pushCountLabel.Text = string.Format("显示 {0} / 共 {1} 条（点击列头排序）", rows.Count, cachedPushes.Count);
+
             pushList.BeginUpdate();
             try
             {
                 pushList.Items.Clear();
-                foreach (PushItem p in cachedPushes)
+                foreach (PushItem p in rows)
                 {
-                    if (!string.IsNullOrEmpty(site) && !string.Equals(p.Site, site, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (failOnly && string.Equals(p.Status, "sent", StringComparison.OrdinalIgnoreCase)) continue;
                     string t = p.Time.Length > 19 ? p.Time.Substring(0, 19).Replace('T', ' ') : p.Time;
                     var item = new ListViewItem(new[]
                     {
@@ -537,21 +852,20 @@ namespace DDBOTManager
         {
             if (subList == null || subList.IsDisposed) return;
             string site = subFilterSite.SelectedIndex > 0 ? subFilterSite.SelectedItem.ToString() : "";
-            string q = (subSearchBox.Text ?? "").Trim();
+            string grp = subFilterGroup.SelectedIndex > 0 ? subFilterGroup.SelectedItem.ToString() : "";
+            string type = subFilterType.SelectedIndex > 0 ? subFilterType.SelectedItem.ToString() : "";
+            string q = subSearchBox == null ? "" : subSearchBox.Text;
+
+            List<SubItem> rows = FilterAndSortSubs(cachedSubs, site, grp, type, q, subSortCol, subSortAsc);
+            if (subCountLabel != null)
+                subCountLabel.Text = string.Format("显示 {0} / 共 {1} 条（点击列头排序）", rows.Count, cachedSubs.Count);
+
             subList.BeginUpdate();
             try
             {
                 subList.Items.Clear();
-                foreach (SubItem s in cachedSubs)
+                foreach (SubItem s in rows)
                 {
-                    if (!string.IsNullOrEmpty(site) && !string.Equals(s.Site, site, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!string.IsNullOrEmpty(q))
-                    {
-                        bool hit = (s.ID ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
-                            || (s.Name ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
-                            || s.GroupCode.ToString().Contains(q);
-                        if (!hit) continue;
-                    }
                     var item = new ListViewItem(new[]
                     {
                         s.Site, s.GroupCode.ToString(), s.ID, s.Name, s.Type

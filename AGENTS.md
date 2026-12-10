@@ -147,3 +147,22 @@
   - `src/CommandsPageUI.cs`：全页输入框、下拉框、复选框与禁用「复制」按钮接入深色绘制与状态切换。
   - `src/PushMonitorPage.cs`：顶部 4 按钮改用 `topBar.SizeChanged` 显式右对齐（修复超宽裁切），双 `ComboBox`/`TextBox`/`CheckBox`/`ListView` 全量接入深色自绘。
 - **验证与发布**：版本号升至 `71.0.0.0`，扩展 `AUTO-ADM-015` 回归断言，经二次实拍视觉复验与远端 CI 构建发布。
+
+## 2026-12-10 R72：全站小白友好化与现代圆角深色 UI 重构（Bug 走查 + 全页美化）
+- **通用圆角与椭圆控件体系 + 全局维护锁（`src/Util.cs`）**：
+  - 新增 `G.DarkToggleSwitch`（42×22 椭圆胶囊轨道 + 圆形滑块 + `已开启`/`已关闭` 状态文本）、`G.StyleRoundedCard`（圆角卡片）、`G.StyleRoundedButton`（6px 圆角扁平按钮）、`G.MakePillBadge`。
+  - 新增 `G.MaintenanceInProgress` 与 `G.IsAnyMaintenanceActive()`，统一覆盖自动拉起、崩溃告警与掉线恢复入口。
+- **主页与导航（`src/Main.cs`）**：
+  - 侧边栏由 8 项精简为 7 项（合并「备用通道」至「邮件与通知」）；修复标题栏 `stateText` 截断为 `进程运` 的问题（扩至 `232px`）。
+  - 组件状态文案小白化（去掉 NapCat「壳」等晦涩术语）；「开机启动」移至主页「组件状态」卡片标题行右侧，改为默认关闭的椭圆开关。
+- **组件路径与邮件通知（`src/ConfigForm.cs`）**：
+  - 全量替换 `1`/`0` 文本开关为 `G.DarkToggleSwitch`，`NapCatMaxRecover` 改为紧凑 `NumericUpDown`；移除设置页底部旧开机自启框。
+  - 迁移流程自动化：`StartMigration` 遇到运行中的 DDBOT/NapCat 弹出友好的自动闭环确认，暂停守护 → 安全停组件 → 迁移 → 自动重启新目录组件并恢复守护。
+  - 合并「邮件凭据」+「备用通道」为「邮件与通知」三张圆角卡片：主 SMTP（带快捷「发测试邮件」）、LuckyCola 备用通道（带「前往 LuckyCola 注册 / 获取 Key ↗」跳转按钮与 3 步获取指引）、旧版模板工具。
+- **机器人订阅真实时状态（`src/SubsPage.cs` / `src/BotConfig.cs`）**：
+  - 修复高 DPI 下「连接到 DDBOT」按钮裁切；平台区改为 2 列圆角卡片，提供显式椭圆启停开关。
+  - 增强 `TwitterConfigured`/`ProxyConfigured` 检测停用状态；`SubsPage.RefreshAll(true)` 在切页或点击「刷新真实状态」时重读磁盘并异步核验 B站/微博真实登录态（凭据失效不再误亮绿灯）。
+- **命令定制与推送监控（`src/CommandsPageUI.cs` / `src/PushMonitorPage.cs`）**：
+  - 修复「命令定制」卡片 `ContentWidth` 停留在初始 520px 导致左贴边右空大片的问题，统一左右 18px 留白、实时铺满与圆角卡片。
+  - 「推送监控」摘要隐藏 0 订阅平台；新增多维组合筛选（「推送流水」支持平台+类型+群号+状态+搜索；「订阅管理」支持平台+群号+类型+主播/ID 搜索）及任意列头点击升降序排序，调宽 `类型` 列解决 `li...` 截断。
+- **验证与发布**：版本号升至 `72.0.0.0`，更新 `AUTO-ADM-005`/`015`、`UiPolishRegressionTests` 并新增 `AUTO-ADM-016`/`017`，经全页实拍复验、远端 CI 构建发布并通过 Lighthouse 直接升级实例 `lhins-5q49tl4b`。

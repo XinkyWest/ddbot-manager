@@ -781,7 +781,16 @@ namespace DDBOTManager
             return t.TryGetValue("clientId", out cid) && t.TryGetValue("clientSecret", out cs)
                 && cid.Trim().Trim('"').Length > 0 && cs.Trim().Trim('"').Length > 0;
         }
-        public static bool TwitterConfigured() { return HasSection("twitter"); }
+        public static bool TwitterConfigured()
+        {
+            if (IsSectionDisabled("twitter") || !HasSection("twitter")) return false;
+            Dictionary<string, string> t = GetSection("twitter");
+            foreach (var kv in t)
+            {
+                if (HasCredentialValue(kv.Value)) return true;
+            }
+            return false;
+        }
         // ================= R10：YAML 启动前预检（只碰已知键，绝不全局重排） =================
         public enum YamlState { Valid, Repairable, Ambiguous }
 
@@ -1132,6 +1141,7 @@ namespace DDBOTManager
         }
         public static bool ProxyConfigured()
         {
+            if (IsSectionDisabled("proxy")) return false;
             Dictionary<string, string> p = GetSection("proxy");
             string type;
             if (!p.TryGetValue("type", out type)) return false;

@@ -223,10 +223,11 @@ namespace DDBOTManager
                 item.Click += delegate { if (!ApplyAvatar(choice, true)) MessageBox.Show("形象未更换：请检查配置是否可写，或重新获取完整的程序。", "更换形象失败"); };
                 avatarMenu.Items.Add(item);
             }
-            Button change = new Button { Name = "ChangeAvatar", Text = "更换形象 ▾", Location = new Point(400, 8), Size = new Size(110, 30),
+            Button change = new Button { Name = "ChangeAvatar", Text = "更换形象 ▾", Location = new Point(452, 8), Size = new Size(106, 30),
                 FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Fg, ContextMenuStrip = avatarMenu, AccessibleName = "更换形象" };
             change.FlatAppearance.BorderSize = 0;
             change.FlatAppearance.MouseOverBackColor = NavHover;
+            G.StyleRoundedButton(change, 6);
             change.Click += delegate { avatarMenu.Show(change, new Point(0, change.Height)); };
             titleAvatar.Click += delegate { avatarMenu.Show(titleAvatar, new Point(0, titleAvatar.Height)); };
             titleBar.Controls.Add(titleAvatar); titleBar.Controls.Add(change);
@@ -250,6 +251,7 @@ namespace DDBOTManager
         // Isolated UI fixtures use the real controls without relay, timers, or component launches.
         internal MainForm(bool uiOnly, bool withTray = false)
         {
+            uiOnlyMode = uiOnly;
             if (uiOnly) { BuildUi(); if (withTray) BuildTray(); return; }
             Util.Init();
             SelfUpdate.MigrateLegacyName();   // R66.1 改名迁移：同目录旧名 exe 改名保留（不删用户旧程序）
@@ -344,10 +346,12 @@ namespace DDBOTManager
         private CommandsPage cmdPage;
         private PushMonitorPage pushPage;
         private Label stateDot = null, stateText = null;
+        private G.DarkToggleSwitch homeAutoStartSwitch = null;
+        private readonly bool uiOnlyMode = false;
         private ConfigForm cfgForm = null;
         private readonly List<Button> navBtns = new List<Button>();
-        private static readonly string[] NavItems = { "主页", "组件路径", "邮件凭据", "备用通道", "机器人订阅", "命令定制", "版本更新", "推送监控" };
-        private static readonly string[] NavPages = { "", "组件路径", "邮件凭据", "备用通道与模板", "机器人订阅", "", "版本更新", "" };
+        private static readonly string[] NavItems = { "主页", "组件路径", "邮件与通知", "机器人订阅", "命令定制", "版本更新", "推送监控" };
+        private static readonly string[] NavPages = { "", "组件路径", "邮件与通知", "机器人订阅", "", "版本更新", "" };
 
         // ALAS 真值色板（dark-alas.css + 真机截图 2026-10-17 修正：中性灰 + 克制紫，否定旧蓝黑高对比）
         internal static readonly Color Back = Color.FromArgb(54, 57, 63);      // #36393F 主内容
@@ -395,7 +399,7 @@ namespace DDBOTManager
             titleBar.Controls.Add(tbLogo);
             stateDot = new Label();
             stateDot.Size = new Size(10, 10);
-            stateDot.Location = new Point(230, 20);
+            stateDot.Location = new Point(196, 20);
             stateDot.BackColor = Color.FromArgb(120, 130, 145);
             titleBar.Controls.Add(stateDot);
             stateText = new Label();
@@ -404,8 +408,8 @@ namespace DDBOTManager
             stateText.ForeColor = FgDim;
             stateText.BackColor = NavBack;
             stateText.AutoSize = false;
-            stateText.Size = new Size(148, 22);
-            stateText.Location = new Point(246, 16);
+            stateText.Size = new Size(232, 22);
+            stateText.Location = new Point(212, 16);
             titleBar.Controls.Add(stateText);
 
             // 窗口控制按钮（自绘 Label：─ □ ✕）
@@ -575,12 +579,51 @@ namespace DDBOTManager
             homePanel.BackColor = Back;
             content.Controls.Add(homePanel);
 
-            // 卡片 1：组件状态
+            // 卡片 1：组件状态（右侧置「开机启动」椭圆切换开关，默认关）
             Panel c1 = MakeCard(homePanel, 16, 14, 376, 200, "组件状态");
             c1.Name = "ComponentCard";
+            Label autoStartLbl = new Label
+            {
+                Text = "开机启动",
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = FgDim,
+                BackColor = Card,
+                AutoSize = false,
+                Size = new Size(56, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(c1.Width - 172, 15),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            c1.Controls.Add(autoStartLbl);
+            autoStartLbl.BringToFront();
+
+            homeAutoStartSwitch = new G.DarkToggleSwitch
+            {
+                Name = "HomeAutoStartSwitch",
+                AccessibleName = "开机启动",
+                BackColor = Card,
+                Size = new Size(98, 22),
+                Location = new Point(c1.Width - 112, 15),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            homeAutoStartSwitch.SetCheckedSilent(G.CfgGet("AutoStart") == "1");
+            homeAutoStartSwitch.CheckedChanged += delegate
+            {
+                bool on = homeAutoStartSwitch.Checked;
+                G.CfgSet("AutoStart", on ? "1" : "0");
+                if (!uiOnlyMode)
+                {
+                    Util.SaveCfg();
+                    Util.SetAutoStart(on, false);
+                    G.Log("开机自动启动已" + (on ? "开启" : "关闭"));
+                }
+            };
+            c1.Controls.Add(homeAutoStartSwitch);
+            homeAutoStartSwitch.BringToFront();
+
             statusLabel = new Label();
             statusLabel.Location = new Point(18, 60); statusLabel.Size = new Size(340, 128);
-            statusLabel.Font = new Font("Microsoft YaHei UI", 9.75f);
+            statusLabel.Font = new Font("Microsoft YaHei UI", 9.5f);
             statusLabel.ForeColor = Fg;
             statusLabel.BackColor = Card;
             statusLabel.AutoSize = false;   // 🔴 Label 默认 AutoSize=true 忽略 Size 自适应变宽，
@@ -676,6 +719,7 @@ namespace DDBOTManager
             hideBtn.FlatStyle = FlatStyle.Flat; hideBtn.FlatAppearance.BorderSize = 1; hideBtn.FlatAppearance.BorderColor = Line;
             hideBtn.BackColor = Card; hideBtn.ForeColor = Fg;
             hideBtn.Click += delegate { Onboarding.ResumeOrRestart(); };
+            G.StyleRoundedButton(hideBtn, 6);
             c3.Controls.Add(hideBtn);
             Button refreshBtn = new Button();
             refreshBtn.Text = "刷新状态";
@@ -686,6 +730,7 @@ namespace DDBOTManager
             refreshBtn.FlatStyle = FlatStyle.Flat; refreshBtn.FlatAppearance.BorderSize = 1; refreshBtn.FlatAppearance.BorderColor = Line;
             refreshBtn.BackColor = Card; refreshBtn.ForeColor = Fg;
             refreshBtn.Click += delegate { UpdateComponentStatus(); UpdateServerStatsNow(); };
+            G.StyleRoundedButton(refreshBtn, 6);
             c3.Controls.Add(refreshBtn);
             Button tailBtn = new Button();
             tailBtn.Text = "回到底部";
@@ -696,6 +741,7 @@ namespace DDBOTManager
             tailBtn.FlatStyle = FlatStyle.Flat; tailBtn.FlatAppearance.BorderSize = 1; tailBtn.FlatAppearance.BorderColor = Line;
             tailBtn.BackColor = Card; tailBtn.ForeColor = Fg;
             tailBtn.Click += delegate { logBox.SelectionStart = logBox.TextLength; logBox.ScrollToCaret(); };
+            G.StyleRoundedButton(tailBtn, 6);
             c3.Controls.Add(tailBtn);
             Button testInject = new Button();
             testInject.Text = "测试注入";
@@ -706,6 +752,7 @@ namespace DDBOTManager
             testInject.FlatStyle = FlatStyle.Flat; testInject.FlatAppearance.BorderSize = 1; testInject.FlatAppearance.BorderColor = Line;
             testInject.BackColor = Card; testInject.ForeColor = Fg;
             testInject.Click += delegate { TestInjectOffline(); };
+            G.StyleRoundedButton(testInject, 6);
             c3.Controls.Add(testInject);
             topBtn = hideBtn;   // 置顶功能并入「新手教程」旁省空间——Beta 保留功能：置顶=顶栏拖动+任务栏，Win10 无边框置顶仍可用
             // 🔴 topBtn 字段被 SetTrayText 等引用？无——仅本窗使用，保留引用防 null（UpdateComponentStatus 不触它）
@@ -788,14 +835,15 @@ namespace DDBOTManager
             Panel p = new Panel();
             p.Location = new Point(x, y); p.Size = new Size(w, h);
             p.BackColor = Card;
+            G.StyleRoundedCard(p, 10, Card, Color.FromArgb(62, 66, 74));
             parent.Controls.Add(p);
             Label t = new Label();
             t.Text = title;
             t.Font = new Font("Microsoft YaHei UI", 10.5f);   // ALAS 卡片标题 normal 字重
             t.ForeColor = Fg;
             t.BackColor = Card;
-            t.Location = new Point(16, 14); t.Size = new Size(w - 32, 26);
-            t.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            t.Location = new Point(16, 14); t.Size = new Size(title == "组件状态" ? 110 : (w - 32), 26);
+            if (title != "组件状态") t.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             p.Controls.Add(t);
             Panel line = new Panel();
             line.BackColor = Line;
@@ -819,6 +867,7 @@ namespace DDBOTManager
             b.BackColor = Card;
             b.ForeColor = Fg;
             b.TabStop = true;
+            G.StyleRoundedButton(b, 6);
             homePanel.Controls.Add(b);
             return b;
         }
@@ -882,16 +931,17 @@ namespace DDBOTManager
             // "主页"/空 = 主页（教程 N_Qr 引导去主页重启 NapCat）——旧代码从 i=1 找起，
             // 找不到就回落 NavSelect(1)=组件路径（用户实测"NapCat 装完莫名跳到组件路径"）
             if (pageTitle == "主页" || pageTitle.Length == 0) { NavSelect(0); return; }
+            if (pageTitle == "邮件凭据" || pageTitle == "备用通道" || pageTitle == "备用通道与模板") pageTitle = "邮件与通知";
             for (int i = 1; i < NavPages.Length; i++)
                 if (NavPages[i] == pageTitle) { NavSelect(i); return; }
             NavSelect(1);
         }
 
         /// R35：导航到「命令定制」页（真实走侧栏选中逻辑）
-        internal void OpenCommandsPage() { NavSelect(5); }
-        internal void OpenPushMonitorPage() { NavSelect(7); }
-        internal bool CommandsPageVisible { get { return navSel == 5 && cmdPanel != null; } }
-        internal bool PushMonitorVisible { get { return navSel == 7 && pushPanel != null && pushPage != null; } }
+        internal void OpenCommandsPage() { NavSelect(4); }
+        internal void OpenPushMonitorPage() { NavSelect(6); }
+        internal bool CommandsPageVisible { get { return navSel == 4 && cmdPanel != null; } }
+        internal bool PushMonitorVisible { get { return navSel == 6 && pushPanel != null && pushPage != null; } }
         internal CommandsPage CommandsPageInstance { get { return cmdPage; } }
         internal static string[] NavItemTitles { get { return NavItems; } }
 
@@ -907,8 +957,9 @@ namespace DDBOTManager
                 navBtns[j].AccessibleDescription = j == i ? "当前页面" : "切换到" + NavItems[j];
             }
             bool home = i == 0;
-            bool commands = i == 5;
-            bool pushMon = i == 7;
+            bool commands = i == 4;
+            bool pushMon = i == 6;
+            if (home && homeAutoStartSwitch != null) homeAutoStartSwitch.SetCheckedSilent(G.CfgGet("AutoStart") == "1");
             if (commands && cmdPage == null && cmdPanel != null)
             {
                 cmdPage = new CommandsPage();
@@ -932,6 +983,10 @@ namespace DDBOTManager
             if (!home && !commands && !pushMon)
             {
                 try { cfgForm.SelectTab(NavPages[i]); } catch { }
+                if (NavPages[i] == "机器人订阅")
+                {
+                    try { SubsPage.RefreshAll(!uiOnlyMode); } catch { }
+                }
             }
         }
 
@@ -1112,18 +1167,13 @@ namespace DDBOTManager
                             if (p1.Length > 0)
                             {
                                 s.DdRunning = true; s.DdPid = p1[0].Id;
-                                s.DdText = "[OK] DDBOT (PID " + p1[0].Id + ")";
+                                s.DdText = "● DDBOT 运行中 (PID " + p1[0].Id + ")";
                             }
-                            else { s.DdRunning = false; s.DdPid = 0; s.DdText = "[..] DDBOT 未运行"; }
+                            else { s.DdRunning = false; s.DdPid = 0; s.DdText = "○ DDBOT 未运行"; }
                         }
-                        catch { s.DdRunning = false; s.DdText = "[..] DDBOT 未运行"; }
-                        // 版本并到状态行（用户 2026-10-10 需求）：DDBOT=Go 构建时间·变体；NapCat=Core Version
+                        catch { s.DdRunning = false; s.DdText = "○ DDBOT 未运行"; }
                         string ddVer = G.DDBotVersionText;
-                        s.DdText = ddVer.Length > 0 ? s.DdText + " " + ddVer : s.DdText;
-                        // DDM-P01 §1.3 / 方案B：NapCat 存活改判"boot 在 +（QQ 在 或 15630 已连）"。
-                        // 旧判据（存在 quickLogin/launcher 的 cmd 壳即算活）会把"壳还在、boot 已死"
-                        // 误报成正常，也会把"boot 在、只是还没登录"误判死——两者都逮不到。
-                        // cmd 壳查询降级为**纯展示信号**：壳在而 boot 不在 = UI 与真实状态打架，必须显式告警。
+                        s.DdText = ddVer.Length > 0 ? s.DdText + "  " + ddVer : s.DdText;
                         try
                         {
                             var cmds = Util.GetNapCatLauncherCmds();
@@ -1132,25 +1182,26 @@ namespace DDBOTManager
                             if (alive)
                             {
                                 Process[] boots = Process.GetProcessesByName("NapCatWinBootMain");
-                                s.NapText = "[OK] NapCat (PID " + (boots.Length > 0 ? boots[0].Id : 0) + (cmds.Count > 0 ? "·壳 " + cmds[0].Id : "") + ")";
+                                int bootPid = boots.Length > 0 ? boots[0].Id : 0;
+                                string extra = cmds.Count > 0 ? (" · 引导 " + cmds[0].Id) : "";
+                                s.NapText = "● NapCat 运行中 (PID " + bootPid + extra + ")";
                             }
                             else if (cmds.Count > 0)
                             {
-                                // 壳还在但 boot 不在：NapCat 实际已死，残留启动窗需要清理
-                                s.NapText = "[!!] NapCat 异常：只剩启动窗 PID " + cmds[0].Id + "，boot 进程已退出";
+                                s.NapText = "▲ NapCat 异常：主进程已退 (残留引导 " + cmds[0].Id + ")";
                             }
-                            else { s.NapText = "[--] NapCat 未运行"; }
+                            else { s.NapText = "○ NapCat 未运行"; }
                         }
-                        catch { s.NapRunning = false; s.NapText = "[--] NapCat 未运行"; }
+                        catch { s.NapRunning = false; s.NapText = "○ NapCat 未运行"; }
                         string napVer = G.NapCatVersionText;
-                        s.NapText = napVer.Length > 0 ? s.NapText + " v" + napVer : s.NapText;
+                        s.NapText = napVer.Length > 0 ? s.NapText + "  v" + napVer : s.NapText;
                         try
                         {
                             Process[] p3 = Process.GetProcessesByName("DD_Screen");
-                            if (p3.Length > 0) { s.DdsRunning = true; s.DdsText = "[OK] DD_Screen (PID " + p3[0].Id + ")"; }
-                            else { s.DdsRunning = false; s.DdsText = "[..] DD_Screen 未运行"; }
+                            if (p3.Length > 0) { s.DdsRunning = true; s.DdsText = "● DD_Screen 运行中 (PID " + p3[0].Id + ")"; }
+                            else { s.DdsRunning = false; s.DdsText = "○ DD_Screen 未运行"; }
                         }
-                        catch { s.DdsRunning = false; s.DdsText = "[..] DD_Screen 未运行"; }
+                        catch { s.DdsRunning = false; s.DdsText = "○ DD_Screen 未运行"; }
                         StringBuilder sb = new StringBuilder();
                         try
                         {
@@ -2113,9 +2164,9 @@ namespace DDBOTManager
                 MonitorSnap s;
                 lock (snapLock) { s = snap; }
                 if (!s.Ready) return;   // 监控首拍未落地不动作（防虚假"进程消失"邮件）
-                // ---- DDBOT 保活（安装进行中整段跳过；Hold=更新后等待手动启动） ----
+                // ---- DDBOT 保活（维护/安装/迁移进行中整段跳过；Hold=更新后等待手动启动） ----
                 bool dirOk = !string.IsNullOrEmpty(G.CfgGet("DDBotDir")) && Directory.Exists(G.CfgGet("DDBotDir")) && !string.IsNullOrEmpty(G.DDBotExe);
-                if (!G.InstallInProgress)
+                if (!G.IsAnyMaintenanceActive())
                 {
                     if (G.DDBotHold && !s.DdRunning)
                     {
@@ -2157,9 +2208,9 @@ namespace DDBOTManager
                 }
                 if (s.DdRunning) TickPushHealthWatchdog();
                 else oneBotDownSince = null;
-                // ---- DD_Screen 保活（自动拉起可配置，默认关） ----
+                // ---- DD_Screen 保活（自动拉起可配置，默认关；维护期跳过） ----
                 string dsDir = G.CfgGet("DDScrDir");
-                if (!s.DdsRunning && !string.IsNullOrEmpty(dsDir) && Directory.Exists(dsDir))
+                if (!G.IsAnyMaintenanceActive() && !s.DdsRunning && !string.IsNullOrEmpty(dsDir) && Directory.Exists(dsDir))
                 {
                     if (G.CfgGet("DDScrAutoPull") == "1")
                     {
@@ -2187,7 +2238,7 @@ namespace DDBOTManager
                 bool napRunning = s.NapRunning;
                 if (NapCatWasRunning && !napRunning)
                 {
-                    if (G.NapCatInstallInProgress) G.Log("NapCat 进程已退出（更新安装中，已暂关自动拉起）");
+                    if (G.IsAnyMaintenanceActive()) G.Log("NapCat 进程已退出（系统维护/安装进行中，已暂关自动拉起）");
                     else if (muted) G.Log("NapCat 进程已消失（人工重启中，静默）");
                     else
                     {
@@ -2774,7 +2825,7 @@ namespace DDBOTManager
         /// 冷却 120s；连续失败 3 次本轮停止自动尝试（避免与用户手动操作打架）。
         internal void TickQrOutageRecover(bool napAlive)
         {
-            if (G.NapCatInstallInProgress) return;
+            if (G.IsAnyMaintenanceActive()) return;
             if (G.CfgGet("QrAutoRecover") == "0") return;
             if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return;
             if (!napAlive) { G.QrProbeMissingSince = null; return; }
@@ -3333,7 +3384,7 @@ namespace DDBOTManager
         // ================= NapCat 自动恢复（退避 10/30/60/120s，上限可配） =================
         private void NapCatAutoRecover()
         {
-            if (G.NapCatInstallInProgress) return;
+            if (G.IsAnyMaintenanceActive()) return;
             string dir = G.CfgGet("NapCatDir");
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             // DDM-P01 §1.3：boot 还在（只是未登录/扫码中）时绝不自愈重启——
@@ -3376,7 +3427,7 @@ namespace DDBOTManager
         // ================= NapCat 扫码恢复（QR 触发：180s 冷却防扫码期反复重启） =================
         private void NapCatQrRecover()
         {
-            if (G.NapCatInstallInProgress) return;
+            if (G.IsAnyMaintenanceActive()) return;
             string dir = G.CfgGet("NapCatDir");
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             if (G.CfgGet("NapCatAutoRestart") != "1") return;
@@ -3803,7 +3854,7 @@ namespace DDBOTManager
         }
 
         // ================= 测试邮件 / SMTP 诊断（后台线程） =================
-        private void TestMailAsync()
+        internal void TestMailAsync()
         {
             Task.Run(delegate
             {
@@ -4043,10 +4094,10 @@ namespace DDBOTManager
             t.AppendLine(s.NapText);
             t.AppendLine(s.DdsText);
             bool alive = TestRelayAlive();
-            t.AppendLine("[中继] " + (alive ? ("OK " + G.CfgGet("RelayPort") + " 已发" + G.Sent + "封") : "X 已关闭"));
+            t.AppendLine(alive ? ("● 邮件中继运行中 (" + G.CfgGet("RelayPort") + ") · 已发 " + G.Sent + " 封") : "○ 邮件中继已关闭");
             TimeSpan ts = DateTime.Now - G.LastRestartTime;
-            t.AppendLine(string.Format("拉起: {0}次  距上次: {1}天{2}时{3}分", G.StartCount, ts.Days, ts.Hours, ts.Minutes));
-            t.AppendLine("更新: " + DateTime.Now.ToString("HH:mm:ss"));
+            t.AppendLine(string.Format("自动守护已拉起 {0} 次 · 上次 {1}天{2}时{3}分前", G.StartCount, ts.Days, ts.Hours, ts.Minutes));
+            t.AppendLine("刷新时间：" + DateTime.Now.ToString("HH:mm:ss"));
             statusLabel.Text = t.ToString();
             // Beta：标题栏状态点/文字随组件状态更新（审计缺口 D1——原来永远显示"未运行"）
             if (stateDot != null && stateText != null)

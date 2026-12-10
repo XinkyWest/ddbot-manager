@@ -19,6 +19,9 @@ namespace DDBOTManager
 
         internal TabControl tabs;
         private Dictionary<string, TextBox> fields = new Dictionary<string, TextBox>();
+        private Dictionary<string, G.DarkToggleSwitch> toggles = new Dictionary<string, G.DarkToggleSwitch>();
+        private Dictionary<string, bool> toggleDefaultTrue = new Dictionary<string, bool>();
+        private NumericUpDown recoverMaxNud;
         internal Dictionary<string, Control> ctrls = new Dictionary<string, Control>();   // 教程遮罩挖洞用的目标控件（按钮/下拉）
         private BubbleTip overlayTip = null;
         private Control[] overlayHoles = null;
@@ -72,7 +75,7 @@ namespace DDBOTManager
             ClientSize = new Size(640, 600);
             MinimumSize = new Size(656, 640);
             StartPosition = FormStartPosition.CenterParent;
-            Font lf = new Font("Microsoft Sans Serif", 9);
+            Font = new Font("Microsoft YaHei UI", 9);
 
             tabs = new TabControl();
             tabs.Location = new Point(8, 8);
@@ -82,79 +85,268 @@ namespace DDBOTManager
             Controls.Add(tabs);
 
             TabPage tp1 = NewPage("组件路径");
-            TabPage tp2 = NewPage("邮件凭据");
-            TabPage tp3 = NewPage("备用通道与模板");
+            TabPage tp2 = NewPage("邮件与通知");
             TabPage tp5 = NewPage("机器人订阅");
             TabPage tp4 = NewPage("版本更新");
 
-            // ---- 页1：组件路径（13 行字段） ----
+            // ---- 页1：组件路径（路径输入 + 自动守护开关圆角卡片 + 一键迁移与快捷方式） ----
+            tp1.AutoScroll = true;
             int y1 = AddFields(tp1, new string[][] {
                 new string[]{"DDBotDir", "DDBOT 目录", "dir"},
                 new string[]{"NapCatDir", "NapCat 目录", "dir"},
                 new string[]{"DDScrDir", "DD_Screen 目录", "dir"},
                 new string[]{"QrPngPath", "二维码文件路径", "png"},
                 new string[]{"NapCatQQ", "NapCat QQ号", null},
-                new string[]{"NapCatAutoRestart", "NapCat自动拉起(1=开)", null},
-                new string[]{"NapCatMaxRecover", "自动重试上限", null},
-                new string[]{"DDBotAutoPull", "DDBOT自动拉起(1=开)", null},
-                new string[]{"DDScrAutoPull", "DD_Screen拉起(1=开)", null},   // Beta 145px 列宽内放不下原名（UIA 截断实证）
-                new string[]{"InjectOffline", "注入掉线事件(1=开)", null},
                 new string[]{"DDScrUrls", "DD_Screen URLS", null}
             });
-            Button bDetect = PageButton(tp1, 20, y1 + 6, 150, 30, "重新检测路径");
+
+            Color cardInner = Color.FromArgb(40, 43, 49);
+            Panel guardCard = new Panel
+            {
+                Location = new Point(20, y1 + 4),
+                Size = new Size(680, 128),
+                BackColor = cardInner,
+                Tag = "KeepCard"
+            };
+            G.StyleRoundedCard(guardCard, 10, cardInner, MainForm.Line);
+            tp1.Controls.Add(guardCard);
+
+            Label guardHead = new Label
+            {
+                Text = "自动守护与通知开关（点击椭圆按钮即时切换，无需再填 1 或 0）",
+                Location = new Point(14, 10),
+                Size = new Size(650, 20),
+                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
+                ForeColor = MainForm.AccentSoft,
+                BackColor = cardInner
+            };
+            guardCard.Controls.Add(guardHead);
+
+            AddToggleItem(guardCard, "NapCatAutoRestart", "NapCat 掉线自动拉起", false, 14, 38, cardInner);
+            AddToggleItem(guardCard, "DDBotAutoPull", "DDBOT 崩溃自动拉起", false, 348, 38, cardInner);
+            AddToggleItem(guardCard, "DDScrAutoPull", "DD_Screen 崩溃自动拉起", false, 14, 68, cardInner);
+            AddToggleItem(guardCard, "InjectOffline", "掉线时自动触发通知", false, 348, 68, cardInner);
+
+            Label maxRecLbl = new Label
+            {
+                Text = "连续自动重启上限",
+                Location = new Point(14, 99),
+                Size = new Size(134, 22),
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = MainForm.Fg,
+                BackColor = cardInner
+            };
+            guardCard.Controls.Add(maxRecLbl);
+            recoverMaxNud = new NumericUpDown
+            {
+                Location = new Point(156, 97),
+                Size = new Size(72, 22),
+                Minimum = 1,
+                Maximum = 50,
+                Value = 5,
+                TextAlign = HorizontalAlignment.Center,
+                Font = new Font("Consolas", 9)
+            };
+            guardCard.Controls.Add(recoverMaxNud);
+            Label maxRecTip = new Label
+            {
+                Text = "次（连续重启失败达上限后自动暂停，避免死循环）",
+                Location = new Point(236, 100),
+                Size = new Size(420, 20),
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = MainForm.FgDim,
+                BackColor = cardInner
+            };
+            guardCard.Controls.Add(maxRecTip);
+
+            int btnY1 = guardCard.Bottom + 12;
+            Button bDetect = PageButton(tp1, 20, btnY1, 150, 32, "重新检测路径");
             ctrls["DetectBtn"] = bDetect;
             bDetect.Click += delegate { Util.ResolveAllPaths(); FillFields(); Onboarding.NotifyDetect(); };
             // R31：迁移按钮与"重新检测路径"同排，避免最小窗口再增高
-            Button bMigrate = PageButton(tp1, 178, y1 + 6, 140, 30, "迁移到主目录…");
+            Button bMigrate = PageButton(tp1, 178, btnY1, 150, 32, "迁移到主目录…");
             ctrls["MigrateBtn"] = bMigrate;
             bMigrate.Click += delegate { StartMigration(bMigrate); };
-            Label tip1 = PageLabel(tp1, 326, y1 + 6, 274, 34, "检测顺序：进程 → 目录 → 手动填写\n找不到先启动程序再点重新检测");
+            Label tip1 = PageLabel(tp1, 338, btnY1 - 2, 360, 36, "检测顺序：进程 → 目录 → 手动填写\n支持一键全自动关闭组件 → 迁移 → 重新拉起");
+            tip1.Font = new Font("Microsoft YaHei UI", 8.5f);
+            tip1.ForeColor = MainForm.FgDim;
             string[] scNames = { "DDBOT", "NapCat", "DD_Screen" };
             for (int i = 0; i < 3; i++)
             {
                 string k = scNames[i];
-                Button sc = PageButton(tp1, 20 + i * 158, y1 + 42, 150, 30, k + " 桌面快捷方式");
-                sc.Font = new Font("Microsoft Sans Serif", 8);
+                Button sc = PageButton(tp1, 20 + i * 168, btnY1 + 40, 158, 30, k + " 桌面快捷方式");
+                sc.Font = new Font("Microsoft YaHei UI", 8.5f);
                 sc.Click += delegate {
-                    // 读取输入框实时值，不要求先保存（PS 版行为）
                     Util.NewDesktopShortcut(k, fields["DDBotDir"].Text.Trim(), fields["NapCatDir"].Text.Trim(), fields["DDScrDir"].Text.Trim());
                 };
             }
+            tp1.AutoScrollMinSize = new Size(0, btnY1 + 88);
 
-            // ---- 页2：邮件凭据 ----
-            int y2 = AddFields(tp2, new string[][] {
+            // ---- 页2：邮件与通知（合并 SMTP 主邮件 + LuckyCola 备用通道 + 旧版模板工具） ----
+            tp2.AutoScroll = true;
+            Panel mailCard = new Panel
+            {
+                Location = new Point(20, 14),
+                Size = new Size(680, 386),
+                BackColor = cardInner,
+                Tag = "KeepCard"
+            };
+            G.StyleRoundedCard(mailCard, 10, cardInner, MainForm.Line);
+            tp2.Controls.Add(mailCard);
+
+            mailCard.Controls.Add(new Label
+            {
+                Text = "主通知：SMTP 邮件通道",
+                Location = new Point(16, 12),
+                Size = new Size(340, 22),
+                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
+                ForeColor = MainForm.AccentSoft,
+                BackColor = cardInner
+            });
+
+            Button quickTestMail = new Button
+            {
+                Text = "发测试邮件",
+                Location = new Point(558, 10),
+                Size = new Size(104, 28),
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                BackColor = MainForm.Deep,
+                ForeColor = MainForm.Fg
+            };
+            quickTestMail.Click += delegate
+            {
+                MainForm mf = G.UiForm as MainForm;
+                if (mf != null) mf.TestMailAsync();
+            };
+            mailCard.Controls.Add(quickTestMail);
+
+            int my = AddFieldsToContainer(mailCard, 44, new string[][] {
                 new string[]{"MailFrom", "发件邮箱", null},
                 new string[]{"MailFromName", "发件人名称", null},
                 new string[]{"SmtpHost", "SMTP 服务器", null},
                 new string[]{"SmtpUser", "SMTP 账号", null},
                 new string[]{"SmtpPass", "SMTP 授权码", null},
                 new string[]{"SmtpPorts", "SMTP 端口容错", null},
-                new string[]{"NotifyTo", "通知收件人", null},
-                new string[]{"AttachQrInMail", "掉线邮件附带二维码(1=开)", null},
-                new string[]{"NativeOnlineNotify", "原生上下线通知(1=开)", null},
-                new string[]{"AutoRenewCookie", "Cookie自动续期(1=开)", null}
-            });
-            Label pwdChk = PageLabel(tp2, 20, y2 + 6, 560, 48,
-                "注意：授权码是明文保存在同目录 ddbot-manager.ini，请勿分享该文件。\n端口容错示例 465,587,25 —— 云服务器出站 25 常用被封，建议保留 465 在首位。\n开启「掉线邮件附带二维码」与「原生上下线通知」后，可不再安装 DDBOT 的 online/offline 模板。");
-            pwdChk.Font = new Font("Microsoft Sans Serif", 8);
+                new string[]{"NotifyTo", "通知收件人", null}
+            }, cardInner);
 
-            // ---- 页3：备用通道与模板 ----
-            int y3 = AddFields(tp3, new string[][] {
-                new string[]{"ColaUid", "luckycola uid", null},
-                new string[]{"ColaAppKey", "luckycola appKey", null},
-                new string[]{"OfflineCoolMin", "掉线通知冷却", null}
+            AddToggleItem(mailCard, "AttachQrInMail", "掉线邮件附带二维码", true, 16, my + 4, cardInner);
+            AddToggleItem(mailCard, "NativeOnlineNotify", "原生上下线通知", true, 350, my + 4, cardInner);
+            AddToggleItem(mailCard, "AutoRenewCookie", "Cookie 过期自动续期", false, 16, my + 34, cardInner);
+
+            Label pwdChk = new Label
+            {
+                Location = new Point(16, my + 66),
+                Size = new Size(646, 48),
+                Font = new Font("Microsoft YaHei UI", 8.3f),
+                ForeColor = MainForm.FgDim,
+                BackColor = cardInner,
+                Text = "提示：授权码以明文保存在同目录 ddbot-manager.ini，请勿分享；端口建议保留 465 在首位（示例 465,587,25）。\n开启「掉线邮件附带二维码」与「原生上下线通知」后，已无需再安装旧版 DDBOT 的 online/offline 模板。"
+            };
+            mailCard.Controls.Add(pwdChk);
+            mailCard.Height = my + 122;
+
+            Panel bakCard = new Panel
+            {
+                Location = new Point(20, mailCard.Bottom + 12),
+                Size = new Size(680, 224),
+                BackColor = cardInner,
+                Tag = "KeepCard"
+            };
+            G.StyleRoundedCard(bakCard, 10, cardInner, MainForm.Line);
+            tp2.Controls.Add(bakCard);
+
+            bakCard.Controls.Add(new Label
+            {
+                Text = "备用通道：LuckyCola（主邮件失败时自动兜底）",
+                Location = new Point(16, 12),
+                Size = new Size(424, 22),
+                Font = new Font("Microsoft YaHei UI", 9.8f, FontStyle.Bold),
+                ForeColor = MainForm.AccentSoft,
+                BackColor = cardInner
             });
-            Button bInstOff = PageButton(tp3, 20, y3 + 6, 178, 30, "安装 offline 模板");
+
+            Button openColaBtn = new Button
+            {
+                Text = "前往 LuckyCola 注册 / 获取 Key ↗",
+                Location = new Point(448, 9),
+                Size = new Size(216, 28),
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                BackColor = MainForm.Accent,
+                ForeColor = Color.White
+            };
+            openColaBtn.Click += delegate
+            {
+                try { Process.Start("https://luckycola.com.cn/"); }
+                catch (Exception ex) { MessageBox.Show("无法打开浏览器：" + ex.Message, "打开失败"); }
+            };
+            bakCard.Controls.Add(openColaBtn);
+
+            int by2 = AddFieldsToContainer(bakCard, 46, new string[][] {
+                new string[]{"ColaUid", "LuckyCola UID", null},
+                new string[]{"ColaAppKey", "LuckyCola AppKey", null},
+                new string[]{"OfflineCoolMin", "掉线通知冷却", null}
+            }, cardInner);
+
+            Label colaGuide = new Label
+            {
+                Location = new Point(16, by2 + 2),
+                Size = new Size(648, 66),
+                Font = new Font("Microsoft YaHei UI", 8.3f),
+                ForeColor = MainForm.FgDim,
+                BackColor = cardInner,
+                Text = "获取与配置步骤：\n① 点击右上角紫色按钮打开 luckycola.com.cn 注册并登录 → ② 在个人中心/开发者页面复制 uid 与 appKey 填入上方（两项都填才会启用备用通道）→ ③ 掉线冷却格式如 15m / 30m / 1h，保存并同步后立即写入 notify.conf。"
+            };
+            bakCard.Controls.Add(colaGuide);
+            bakCard.Height = by2 + 78;
+
+            Panel tmplCard = new Panel
+            {
+                Location = new Point(20, bakCard.Bottom + 12),
+                Size = new Size(680, 96),
+                BackColor = cardInner,
+                Tag = "KeepCard"
+            };
+            G.StyleRoundedCard(tmplCard, 10, cardInner, MainForm.Line);
+            tp2.Controls.Add(tmplCard);
+
+            tmplCard.Controls.Add(new Label
+            {
+                Text = "旧版 DDBOT 模板工具（仅使用旧版模板机制时需安装）",
+                Location = new Point(16, 10),
+                Size = new Size(646, 20),
+                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
+                ForeColor = MainForm.FgDim,
+                BackColor = cardInner
+            });
+
+            Button bInstOff = new Button { Text = "安装 offline 模板", Location = new Point(16, 40), Size = new Size(154, 32), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = MainForm.Deep, ForeColor = MainForm.Fg };
             bInstOff.Click += delegate { Util.InstallTemplate("notify.bot.offline.tmpl"); };
-            Button bInstOn = PageButton(tp3, 206, y3 + 6, 178, 30, "安装 online 模板");
+            tmplCard.Controls.Add(bInstOff);
+            Button bInstOn = new Button { Text = "安装 online 模板", Location = new Point(180, 40), Size = new Size(154, 32), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = MainForm.Deep, ForeColor = MainForm.Fg };
             bInstOn.Click += delegate { Util.InstallTemplate("notify.bot.online.tmpl"); };
-            Button bOpenOff = PageButton(tp3, 392, y3 + 6, 178, 30, "打开 offline 模板");
+            tmplCard.Controls.Add(bInstOn);
+            Button bOpenOff = new Button { Text = "打开 offline 模板", Location = new Point(344, 40), Size = new Size(154, 32), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = MainForm.Deep, ForeColor = MainForm.Fg };
             bOpenOff.Click += delegate { Util.OpenTemplateFile("notify.bot.offline.tmpl"); };
-            Button bOpenOn = PageButton(tp3, 20, y3 + 42, 178, 30, "打开 online 模板");
+            tmplCard.Controls.Add(bOpenOff);
+            Button bOpenOn = new Button { Text = "打开 online 模板", Location = new Point(508, 40), Size = new Size(154, 32), Font = new Font("Microsoft YaHei UI", 8.5f), BackColor = MainForm.Deep, ForeColor = MainForm.Fg };
             bOpenOn.Click += delegate { Util.OpenTemplateFile("notify.bot.online.tmpl"); };
-            Label tip3 = PageLabel(tp3, 206, y3 + 42, 364, 34,
-                "模板已内置于本程序，『安装』写入 DDBOT\\template（已存在会先确认是否覆盖）。\n掉线通知冷却：两次掉线邮件的最小间隔，格式如 15m / 30m / 1h，保存后写入 notify.conf。");
-            tip3.Font = new Font("Microsoft Sans Serif", 8);
+            tmplCard.Controls.Add(bOpenOn);
+
+            tp2.AutoScrollMinSize = new Size(0, tmplCard.Bottom + 20);
+            tp2.SizeChanged += delegate
+            {
+                try
+                {
+                    int cw = Math.Max(660, Math.Min(740, tp2.ClientSize.Width - 40));
+                    mailCard.Width = cw;
+                    bakCard.Width = cw;
+                    tmplCard.Width = cw;
+                    quickTestMail.Left = cw - quickTestMail.Width - 16;
+                    openColaBtn.Left = cw - openColaBtn.Width - 16;
+                }
+                catch { }
+            };
 
             // ---- 页5：机器人订阅（WS 连接 + 各平台订阅 + 部署教程）----
             SubsPage.Build(tp5, this);
@@ -347,25 +539,22 @@ namespace DDBOTManager
             tp4.ClientSizeChanged += delegate { LayoutDownloadPanel(); };
             dlPanel.BringToFront();
 
-            // ---- 底部：开机自启 + 保存 ----
-            autoStartChk = new CheckBox();
-            autoStartChk.Location = new Point(12, 528); autoStartChk.Size = new Size(300, 24);
-            autoStartChk.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            autoStartChk.Text = "开机自动启动管理器（计划任务）";
-            autoStartChk.Font = new Font("Microsoft Sans Serif", 9);
-            Controls.Add(autoStartChk);
+            // ---- 底部：保存并同步（开机启动已移至主页组件状态右上角） ----
             Button saveBtn = new Button();
-            saveBtn.Location = new Point(12, 558); saveBtn.Size = new Size(150, 32);
+            saveBtn.Location = new Point(16, 554); saveBtn.Size = new Size(156, 34);
             saveBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             saveBtn.Text = "保存并同步";
             saveBtn.Name = "SaveConfigButton";
+            saveBtn.Font = new Font("Microsoft YaHei UI", 9.5f);
             saveBtn.BackColor = MainForm.Accent;
+            saveBtn.ForeColor = Color.White;
             saveBtn.Click += delegate { Save(); };
+            G.StyleRoundedButton(saveBtn, 6);
             Controls.Add(saveBtn);
             Label hint = new Label();
-            hint.Location = new Point(172, 558); hint.Size = new Size(452, 34);
+            hint.Location = new Point(182, 554); hint.Size = new Size(442, 34);
             hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            hint.Font = new Font("Microsoft Sans Serif", 8);
+            hint.Font = new Font("Microsoft YaHei UI", 8.5f);
             hint.Text = "保存后立即生效：写入同目录 ddbot-manager.ini，\n并同步 DDBOT 的掉线通知配置";
             Controls.Add(hint);
 
@@ -492,26 +681,48 @@ namespace DDBOTManager
             walk = delegate (Control c)
             {
                 if (c is GroupBox) { c.BackColor = back; c.ForeColor = fg; G.StyleDarkGroupBox((GroupBox)c); }
-                else if (c is TabPage || c is Panel || c is Form) { c.BackColor = back; c.ForeColor = fg; }
+                else if (c is TabPage || c is Form) { c.BackColor = back; c.ForeColor = fg; }
+                else if (c is Panel)
+                {
+                    bool keep = ((c.Tag as string) == "KeepCard") || (c.Name ?? "").StartsWith("PlatformIndicator_", StringComparison.Ordinal);
+                    if (!keep) { c.BackColor = back; c.ForeColor = fg; }
+                }
                 else if (c is TextBox)
                 {
                     TextBox tb = (TextBox)c;
-                    // 🔴 FixedSingle 边框是系统浅色线（深色 UI 里像白框——用户实测）；
-                    // 改无边框，靠深色底色的色差区隔输入区
-                    tb.BorderStyle = BorderStyle.None;
+                    bool inCard = tb.Parent != null && ((tb.Parent.Tag as string) == "KeepCard");
                     tb.BackColor = deep;
                     tb.ForeColor = fg;
+                    if (inCard)
+                    {
+                        tb.BorderStyle = BorderStyle.FixedSingle;
+                        G.StyleDarkTextBox(tb);
+                    }
+                    else
+                    {
+                        tb.BorderStyle = BorderStyle.None;
+                    }
                 }
                 else if (c is Button)
                 {
                     Button b = (Button)c;
                     b.FlatStyle = FlatStyle.Flat;
-                    b.FlatAppearance.BorderColor = MainForm.Line;   // 亮一档描边（原 #21262D 深底不可见——按钮轮廓不清晰）
-                    b.FlatAppearance.MouseOverBackColor = MainForm.NavHover;   // hr #40444B
-                    b.BackColor = back;
-                    b.ForeColor = fg;
-                    if (b.Name == "SaveConfigButton") { b.BackColor = MainForm.Accent; b.ForeColor = Color.White; }
-                    G.AttachDarkDisabledPaint(b);
+                    if (b.Name == "SaveConfigButton" || b.BackColor == MainForm.Accent)
+                    {
+                        b.BackColor = MainForm.Accent; b.ForeColor = Color.White;
+                    }
+                    else if (b.BackColor == MainForm.Danger)
+                    {
+                        b.ForeColor = Color.White;
+                    }
+                    else
+                    {
+                        if (b.BackColor == SystemColors.Control || b.BackColor == Color.Empty || b.BackColor == Color.Transparent)
+                            b.BackColor = back;
+                        if (b.ForeColor == SystemColors.ControlText || b.ForeColor == Color.Black)
+                            b.ForeColor = fg;
+                    }
+                    G.StyleRoundedButton(b, 6);
                 }
                 else if (c is ComboBox)
                 {
@@ -528,8 +739,9 @@ namespace DDBOTManager
                 }
                 else if (c is Label)
                 {
-                    // Tip 类黄字/红字保持语义色，其余浅灰
-                    c.BackColor = back;
+                    // Tip 类黄字/红字保持语义色，自定义卡片内继承卡片底色
+                    Color parentBg = (c.Parent != null && !c.Parent.BackColor.IsEmpty && c.Parent.BackColor != SystemColors.Control) ? c.Parent.BackColor : back;
+                    c.BackColor = parentBg;
                     if (c.ForeColor == SystemColors.ControlText || c.ForeColor == Color.Black) c.ForeColor = fg;
                 }
                 foreach (Control ch in c.Controls) walk(ch);
@@ -543,8 +755,10 @@ namespace DDBOTManager
         // ================= 新手教程遮罩（半透明覆盖 + Region 挖洞露出目标控件） =================
         internal void SelectTab(string title)
         {
+            if (title == "邮件凭据" || title == "备用通道" || title == "备用通道与模板") title = "邮件与通知";
             foreach (TabPage c in tabs.TabPages)
                 if (c.Text == title) { tabs.SelectedTab = c; break; }
+            SyncToggleWidgetsFromCfg();
             // 🔴 主题修正：页签切换时新显示的控件句柄可能刚创建（EmbedMode 初次 Darkify/暗色应用
             // 只覆盖当时已建句柄）——滚动条/数字箭头会保持浅色；对当前页重应用一次
             try { G.ApplyDarkThemeRecursive(tabs.SelectedTab); } catch { }
@@ -594,31 +808,100 @@ namespace DDBOTManager
             if (!plan.Ok) { MessageBox.Show(plan.Error, "无法迁移", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
             if (plan.SkipDd && plan.SkipNap) { MessageBox.Show("DDBOT 与 NapCat 已经在主目录下，无需迁移。", "迁移", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
 
-            // 组件还在跑就不搬（不代杀、不碰个人 QQ）
-            if (Util.GetDDBotExe(plan.SrcDd) != null && Util.IsRunningFromDir(plan.SrcDd))
-            { MessageBox.Show("DDBOT 正在运行，请先正常退出它再迁移。", "迁移", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-            if (Util.IsNapCatRunningFrom(plan.SrcNap))
-            { MessageBox.Show("NapCat 正在运行，请先正常退出它再迁移。", "迁移", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            bool ddWasRunning = Util.GetDDBotExe(plan.SrcDd) != null && Util.IsRunningFromDir(plan.SrcDd);
+            bool napWasRunning = Util.IsNapCatRunningFrom(plan.SrcNap);
+            bool autoStop = false;
 
-            string preview =
-                "将复制以下组件到主目录（原目录保留，可回退）：" + Environment.NewLine + Environment.NewLine +
-                "DDBOT：" + plan.SrcDd + Environment.NewLine + "   → " + plan.DstDd + Environment.NewLine +
-                "NapCat：" + plan.SrcNap + Environment.NewLine + "   → " + plan.DstNap + Environment.NewLine + Environment.NewLine +
-                "只搬这两个组件；QQ号、登录凭据、配置与数据库都会一起带过去。" + Environment.NewLine +
-                "完成后组件保持关闭，需要你手动启动。是否继续？";
-            if (MessageBox.Show(preview, "迁移到主目录", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (ddWasRunning || napWasRunning)
+            {
+                if (G.SuppressProcessLaunch)
+                {
+                    G.Log("迁移：检测到组件在运行，隔离模式下不弹停止询问");
+                    return;
+                }
+                var runningNames = new List<string>();
+                if (ddWasRunning) runningNames.Add("DDBOT");
+                if (napWasRunning) runningNames.Add("NapCat");
+                string ask = "检测到以下组件正在运行：" + string.Join("、", runningNames.ToArray()) + Environment.NewLine + Environment.NewLine +
+                    "是否由管理器自动执行完整迁移流程？" + Environment.NewLine +
+                    "  ① 自动暂停崩溃/掉线守护（不会误报或误拉起）" + Environment.NewLine +
+                    "  ② 安全退出上述正在运行的组件" + Environment.NewLine +
+                    "  ③ 将组件、配置与数据复制到：" + home + "（原目录保留）" + Environment.NewLine +
+                    "  ④ 迁移后自动重新启动组件并恢复守护" + Environment.NewLine + Environment.NewLine +
+                    "点击「是」开始全自动迁移，点击「否」取消操作。";
+                if (MessageBox.Show(ask, "自动关闭组件并迁移", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    G.Log("迁移：用户取消自动关闭与迁移");
+                    return;
+                }
+                autoStop = true;
+            }
+            else
+            {
+                string preview =
+                    "将复制以下组件到主目录（原目录保留，可回退）：" + Environment.NewLine + Environment.NewLine +
+                    "DDBOT：" + plan.SrcDd + Environment.NewLine + "   → " + plan.DstDd + Environment.NewLine +
+                    "NapCat：" + plan.SrcNap + Environment.NewLine + "   → " + plan.DstNap + Environment.NewLine + Environment.NewLine +
+                    "只搬这两个组件；QQ号、登录凭据、配置与数据库都会一起带过去。" + Environment.NewLine +
+                    "迁移期间会自动暂停守护拉起，是否继续？";
+                if (MessageBox.Show(preview, "迁移到主目录", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            }
 
             self.Enabled = false;
-            G.Log("迁移：开始复制到主目录 " + home);
+            G.MaintenanceInProgress = true;
+            G.MigrationInProgress = true;
+            G.Log("迁移：已暂停自动拉起守护，开始迁移到主目录 " + home);
             Task.Run(delegate
             {
                 string detail;
                 bool ok = false;
-                try { ok = Migration.Execute(plan, delegate(string m) { G.Log("迁移：" + m); }, out detail); }
-                catch (Exception ex) { detail = "迁移异常：" + ex.Message; }
                 try
                 {
-                    if (IsDisposed) return;
+                    if (autoStop)
+                    {
+                        if (ddWasRunning)
+                        {
+                            G.Log("迁移：正在安全退出 DDBOT...");
+                            Util.StopOwnedDDBot(plan.SrcDd);
+                            for (int i = 0; i < 12; i++)
+                            {
+                                if (!Util.IsRunningFromDir(plan.SrcDd)) break;
+                                System.Threading.Thread.Sleep(500);
+                            }
+                            if (Util.IsRunningFromDir(plan.SrcDd))
+                            {
+                                detail = "无法自动关闭 DDBOT（进程仍在运行，请手动退出后重试）。";
+                                goto doneWork;
+                            }
+                        }
+                        if (napWasRunning)
+                        {
+                            G.Log("迁移：正在安全退出 NapCat...");
+                            Util.StopOwnedNapCat(plan.SrcNap);
+                            for (int i = 0; i < 12; i++)
+                            {
+                                if (!Util.IsNapCatRunningFrom(plan.SrcNap)) break;
+                                System.Threading.Thread.Sleep(500);
+                            }
+                            if (Util.IsNapCatRunningFrom(plan.SrcNap))
+                            {
+                                detail = "无法自动关闭 NapCat（进程仍在运行，请手动退出后重试）。";
+                                goto doneWork;
+                            }
+                        }
+                    }
+                    ok = Migration.Execute(plan, delegate(string m) { G.Log("迁移：" + m); }, out detail);
+                }
+                catch (Exception ex) { detail = "迁移异常：" + ex.Message; }
+            doneWork:
+                try
+                {
+                    if (IsDisposed)
+                    {
+                        G.MigrationInProgress = false;
+                        G.MaintenanceInProgress = false;
+                        return;
+                    }
                     BeginInvoke(new Action(delegate
                     {
                         self.Enabled = true;
@@ -628,17 +911,46 @@ namespace DDBOTManager
                             G.CfgSet("ManagerHome", home);
                             Util.SaveCfg();
                             G.Log("迁移：成功。" + detail);
+                            bool restartedAny = false;
+                            MainForm mf = G.UiForm as MainForm;
+                            if (mf != null && autoStop)
+                            {
+                                if (ddWasRunning) { mf.RestartDDBotSafe(); restartedAny = true; }
+                                if (napWasRunning) { mf.RestartNapCatSafe(); restartedAny = true; }
+                            }
+                            G.MigrationInProgress = false;
+                            if (restartedAny)
+                            {
+                                G.Log("迁移：正在在新目录自动拉起原运行组件，稍后恢复自动守护...");
+                                Task.Run(delegate
+                                {
+                                    try { System.Threading.Thread.Sleep(4000); } catch { }
+                                    G.MaintenanceInProgress = false;
+                                    G.Log("迁移：自动拉起守护已恢复");
+                                });
+                            }
+                            else
+                            {
+                                G.MaintenanceInProgress = false;
+                            }
                             MessageBox.Show(detail + Environment.NewLine + Environment.NewLine +
-                                "组件当前未启动，请按需手动启动。", "迁移完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                (restartedAny ? "管理器正在新目录为您重新启动原组件，自动守护将在启动就绪后自动恢复。" : "组件当前未运行，可随时在主页手动启动。"),
+                                "迁移完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         }
                         else
                         {
+                            G.MigrationInProgress = false;
+                            G.MaintenanceInProgress = false;
                             G.Log("迁移：失败。" + detail);
                             MessageBox.Show(detail, "迁移失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                     }));
                 }
-                catch { }
+                catch
+                {
+                    G.MigrationInProgress = false;
+                    G.MaintenanceInProgress = false;
+                }
             });
         }
 
@@ -757,7 +1069,7 @@ namespace DDBOTManager
         {
             Label l = new Label();
             l.Location = new Point(x, y); l.Size = new Size(w, h); l.Text = text;
-            l.Font = new Font("Microsoft Sans Serif", 9);
+            l.Font = new Font("Microsoft YaHei UI", 9);
             tp.Controls.Add(l);
             return l;
         }
@@ -766,31 +1078,72 @@ namespace DDBOTManager
         {
             Button b = new Button();
             b.Location = new Point(x, y); b.Size = new Size(w, h); b.Text = text;
+            b.Font = new Font("Microsoft YaHei UI", 9);
             tp.Controls.Add(b);
             return b;
         }
 
+        private void AddToggleItem(Control parent, string cfgKey, string label, bool defaultTrue, int x, int y, Color bgCol)
+        {
+            Label lbl = new Label
+            {
+                Text = label,
+                Location = new Point(x, y + 2),
+                Size = new Size(192, 22),
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = MainForm.Fg,
+                BackColor = bgCol
+            };
+            parent.Controls.Add(lbl);
+
+            G.DarkToggleSwitch sw = new G.DarkToggleSwitch
+            {
+                Name = "Toggle_" + cfgKey,
+                AccessibleName = label,
+                Location = new Point(x + 196, y),
+                Size = new Size(106, 24),
+                BackColor = bgCol
+            };
+            parent.Controls.Add(sw);
+            toggles[cfgKey] = sw;
+            toggleDefaultTrue[cfgKey] = defaultTrue;
+        }
+
         private int AddFields(TabPage page, string[][] defs)
         {
-            int y = 20;   // 🔴 顶部留白 20（原 10 贴顶）；行距 32/控件 24（原 27/22 太紧，用户反馈）
+            return AddFieldsToContainer(page, 20, defs, MainForm.Card);
+        }
+
+        private int AddFieldsToContainer(Control parent, int startY, string[][] defs, Color labelBg)
+        {
+            int y = startY;
             foreach (string[] def in defs)
             {
-                Label l = PageLabel(page, 20, y, 168, 24, def[1]);
+                Label l = new Label
+                {
+                    Location = new Point(16, y + 2),
+                    Size = new Size(156, 22),
+                    Text = def[1],
+                    Font = new Font("Microsoft YaHei UI", 9f),
+                    ForeColor = MainForm.Fg,
+                    BackColor = labelBg
+                };
+                parent.Controls.Add(l);
                 TextBox tb = new TextBox();
-                tb.Location = new Point(192, y);
-                tb.Size = new Size(286, 24);
+                tb.Location = new Point(178, y);
+                tb.Size = new Size(290, 24);
                 if (def[0] == "DDBotDir" || def[0] == "NapCatDir" || def[0] == "DDScrDir" || def[0] == "DDScrUrls" || def[0] == "QrPngPath")
-                    tb.Size = new Size(350, 24);
+                    tb.Size = new Size(364, 24);
                 tb.Font = new Font("Consolas", 9);
-                page.Controls.Add(tb);
+                parent.Controls.Add(tb);
                 fields[def[0]] = tb;
                 if (def[2] != null)
                 {
                     string kind = def[2];
                     TextBox tbRef = tb;
                     Button bb = new Button();
-                    bb.Location = new Point(tbRef.Right + 8, y + 1); bb.Size = new Size(62, 24);
-                    bb.Text = "浏览..."; bb.Font = new Font("Microsoft Sans Serif", 8);
+                    bb.Location = new Point(tbRef.Right + 8, y); bb.Size = new Size(64, 24);
+                    bb.Text = "浏览..."; bb.Font = new Font("Microsoft YaHei UI", 8.5f);
                     bb.Click += delegate {
                         if (kind == "dir")
                         {
@@ -798,7 +1151,6 @@ namespace DDBOTManager
                             {
                                 fbd.Description = "选择目录";
                                 if (tbRef.Text.Length > 0 && Directory.Exists(tbRef.Text)) fbd.SelectedPath = tbRef.Text;
-                                // 🔴 嵌入模式下 this=子窗，owner 须顶层（模态才生效）
                                 if (fbd.ShowDialog(FindForm() ?? (Control)this) == DialogResult.OK) tbRef.Text = fbd.SelectedPath;
                             }
                         }
@@ -808,16 +1160,32 @@ namespace DDBOTManager
                             {
                                 if (kind == "png") ofd.Filter = "PNG 图片|*.png|所有文件|*.*";
                                 else ofd.Filter = "所有文件|*.*";
-                                // 🔴 嵌入模式下 this=子窗，owner 须顶层（模态才生效）
                                 if (ofd.ShowDialog(FindForm() ?? (Control)this) == DialogResult.OK) tbRef.Text = ofd.FileName;
                             }
                         }
                     };
-                    page.Controls.Add(bb);
+                    parent.Controls.Add(bb);
                 }
                 y += 32;
             }
             return y;
+        }
+
+        private void SyncToggleWidgetsFromCfg()
+        {
+            foreach (var kv in toggles)
+            {
+                bool defOn = toggleDefaultTrue.ContainsKey(kv.Key) && toggleDefaultTrue[kv.Key];
+                string val = (G.CfgGet(kv.Key) ?? "").Trim();
+                bool on = defOn ? (val != "0") : (val == "1");
+                kv.Value.SetCheckedSilent(on);
+            }
+            if (recoverMaxNud != null)
+            {
+                int rm = 5;
+                if (!int.TryParse((G.CfgGet("NapCatMaxRecover") ?? "").Trim(), out rm) || rm < 1 || rm > 50) rm = 5;
+                recoverMaxNud.Value = rm;
+            }
         }
 
         // Session completion already runs on the UI thread. General text fields live
@@ -836,7 +1204,8 @@ namespace DDBOTManager
         {
             foreach (var kv in fields) kv.Value.Text = G.CfgGet(kv.Key);
             upHomeDir.Text = G.CfgGet("ManagerHome");
-            autoStartChk.Checked = G.CfgGet("AutoStart") == "1";
+            if (autoStartChk != null) autoStartChk.Checked = G.CfgGet("AutoStart") == "1";
+            SyncToggleWidgetsFromCfg();
             string m = G.CfgGet("GithubMirror");
             if (m == "auto") mirrorCombo.Text = "自动（测速延迟最低）";
             else if (m == "") mirrorCombo.Text = "直连（不使用镜像）";
@@ -877,11 +1246,13 @@ namespace DDBOTManager
         private void Save()
         {
             var candidate = fields.ToDictionary(kv => kv.Key, kv => kv.Value.Text.Trim());
+            foreach (var kv in toggles) candidate[kv.Key] = kv.Value.Checked ? "1" : "0";
+            if (recoverMaxNud != null) candidate["NapCatMaxRecover"] = ((int)recoverMaxNud.Value).ToString();
             if (!ConfirmAndApplyFields(candidate, delegate(string prompt)
             {
                 return MessageBox.Show(prompt, "配置不完整", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
             })) return;
-            G.CfgSet("AutoStart", autoStartChk.Checked ? "1" : "0");
+            if (autoStartChk != null) G.CfgSet("AutoStart", autoStartChk.Checked ? "1" : "0");
             // 镜像下拉保存：🔴 必须按文本匹配而非 SelectedItem——FillFields 用 .Text 回填时
             // SelectedItem=null，「直连」会被误判成 auto（轮1-A 白盒抓到）
             string mt = mirrorCombo.Text.Trim();
@@ -902,7 +1273,7 @@ namespace DDBOTManager
             }
             else G.Log("notify.conf 同步失败（请确认 DDBOT 目录已配置）");
             Util.ResolveAllPaths();
-            Util.SetAutoStart(autoStartChk.Checked);
+            if (autoStartChk != null) Util.SetAutoStart(autoStartChk.Checked);
             // 中继原本运行中才重建，保持用户手动关闭状态
             if (Net.RelayRunning && Net.RelayListener != null && Net.RelayListener.IsListening)
             {

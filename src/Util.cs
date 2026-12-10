@@ -388,6 +388,11 @@ namespace DDBOTManager
         public static bool NapCatInstallInProgress = false;
         public static bool DDBotHold = false;
         public static bool MigrationInProgress = false;
+        public static volatile bool MaintenanceInProgress = false;
+        public static bool IsAnyMaintenanceActive()
+        {
+            return MaintenanceInProgress || InstallInProgress || NapCatInstallInProgress || MigrationInProgress;
+        }
         public static bool DevFlowBusy = false;
         public static volatile bool DevFlowCancel = false;
         /// R14：Device Flow 会话代次——开窗取消/关闭/新会话自增，迟到 done/code/error 据此作废
@@ -1389,6 +1394,7 @@ namespace DDBOTManager
         }
 
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledTextScrolls = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> styledRoundCards = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
 
         /// <summary>为带垂直滚动条的多行 TextBox 挂载深色交互式自绘滚动条覆盖层（取代 Win32 纯白竖条）。</summary>
         public static void AttachDarkTextScrollBar(TextBox tb)
@@ -1397,6 +1403,304 @@ namespace DDBOTManager
             object dummy;
             if (styledTextScrolls.TryGetValue(tb, out dummy)) return;
             styledTextScrolls.Add(tb, new DarkTextScrollOverlay(tb));
+        }
+
+        /// <summary>构造抗锯齿圆角矩形路径。</summary>
+        public static System.Drawing.Drawing2D.GraphicsPath CreateRoundPath(Rectangle rect, int radius)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            int r = Math.Max(1, Math.Min(radius, Math.Min(rect.Width, rect.Height) / 2));
+            int d = r * 2;
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        /// <summary>构造纯椭圆胶囊路径（用于切换开关轨道与状态胶囊）。</summary>
+        public static System.Drawing.Drawing2D.GraphicsPath CreateCapsulePath(Rectangle rect)
+        {
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            int d = Math.Max(2, Math.Min(rect.Width, rect.Height));
+            path.AddArc(rect.X, rect.Y, d, d, 90, 180);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 180);
+            path.CloseFigure();
+            return path;
+        }
+
+        /// <summary>现代椭圆胶囊切换按钮（替代手动输入 1/0 与硬边框复选框）。</summary>
+        public sealed class DarkToggleSwitch : Control
+        {
+            private bool isChecked = false;
+            private bool hover = false;
+            private string onText = "已开启";
+            private string offText = "已关闭";
+            private bool showText = true;
+            private bool suppressEvent = false;
+
+            public event EventHandler CheckedChanged;
+
+            public DarkToggleSwitch()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+                Size = new Size(104, 24);
+                Cursor = Cursors.Hand;
+                Font = new Font("Microsoft YaHei UI", 8.5f);
+                BackColor = MainForm.Card;
+                ForeColor = MainForm.Fg;
+                TabStop = true;
+            }
+
+            public bool Checked
+            {
+                get { return isChecked; }
+                set
+                {
+                    if (isChecked == value) return;
+                    isChecked = value;
+                    Invalidate();
+                    if (!suppressEvent && CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+                }
+            }
+
+            public bool ShowStatusText
+            {
+                get { return showText; }
+                set { showText = value; Invalidate(); }
+            }
+
+            public string OnText
+            {
+                get { return onText; }
+                set { onText = value ?? "已开启"; Invalidate(); }
+            }
+
+            public string OffText
+            {
+                get { return offText; }
+                set { offText = value ?? "已关闭"; Invalidate(); }
+            }
+
+            public void SetCheckedSilent(bool value)
+            {
+                suppressEvent = true;
+                try { Checked = value; Invalidate(); }
+                finally { suppressEvent = false; }
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+            protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+            protected override void OnClick(EventArgs e)
+            {
+                base.OnClick(e);
+                if (Enabled) Checked = !Checked;
+            }
+
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                if (Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter))
+                {
+                    Checked = !Checked;
+                    e.Handled = true;
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Color parentBg = (BackColor.IsEmpty || BackColor == Color.Transparent)
+                    ? (Parent != null ? Parent.BackColor : MainForm.Card)
+                    : BackColor;
+                e.Graphics.Clear(parentBg);
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+                int trackW = 42;
+                int trackH = 22;
+                int trackY = Math.Max(0, (Height - trackH) / 2);
+                Rectangle trackRect = new Rectangle(1, trackY, trackW, trackH);
+
+                Color trackFill;
+                Color trackBorder;
+                if (!Enabled)
+                {
+                    trackFill = Color.FromArgb(46, 49, 56);
+                    trackBorder = MainForm.Line;
+                }
+                else if (isChecked)
+                {
+                    trackFill = hover ? MainForm.AccentSoft : MainForm.Accent;
+                    trackBorder = trackFill;
+                }
+                else
+                {
+                    trackFill = hover ? Color.FromArgb(72, 76, 86) : Color.FromArgb(58, 62, 70);
+                    trackBorder = Focused ? MainForm.AccentSoft : Color.FromArgb(84, 89, 99);
+                }
+
+                using (var path = CreateCapsulePath(trackRect))
+                using (var br = new SolidBrush(trackFill))
+                using (var pen = new Pen(trackBorder))
+                {
+                    e.Graphics.FillPath(br, path);
+                    e.Graphics.DrawPath(pen, path);
+                }
+
+                int knobD = 16;
+                int knobY = trackY + (trackH - knobD) / 2;
+                int knobX = isChecked ? (trackRect.Right - knobD - 3) : (trackRect.X + 3);
+                using (var knobBr = new SolidBrush(Enabled ? Color.White : MainForm.FgDim))
+                {
+                    e.Graphics.FillEllipse(knobBr, knobX, knobY, knobD, knobD);
+                }
+
+                if (showText && Width > trackW + 12)
+                {
+                    string txt = isChecked ? onText : offText;
+                    Color tc = !Enabled ? MainForm.FgDim : (isChecked ? MainForm.AccentSoft : MainForm.FgDim);
+                    Rectangle tr = new Rectangle(trackW + 8, 0, Math.Max(1, Width - trackW - 8), Height);
+                    TextRenderer.DrawText(e.Graphics, txt, Font, tr, tc,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                }
+            }
+        }
+
+        /// <summary>为卡片面板绘制 8px 圆角背景与柔和细边框。</summary>
+        public static void StyleRoundedCard(Panel p, int radius = 10, Color? fillColor = null, Color? borderColor = null)
+        {
+            if (p == null || p.IsDisposed) return;
+            object dummy;
+            if (styledRoundCards.TryGetValue(p, out dummy)) return;
+            styledRoundCards.Add(p, new object());
+            p.Resize += delegate { try { p.Invalidate(); } catch { } };
+            p.Paint += delegate(object s, PaintEventArgs e)
+            {
+                if (p.Width < 12 || p.Height < 12) return;
+                Color outer = (p.Parent != null && !p.Parent.BackColor.IsEmpty) ? p.Parent.BackColor : MainForm.Back;
+                Color fill = fillColor.HasValue ? fillColor.Value : (p.BackColor.IsEmpty ? MainForm.Card : p.BackColor);
+                Color border = borderColor.HasValue ? borderColor.Value : MainForm.Line;
+                e.Graphics.Clear(outer);
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Rectangle rect = new Rectangle(0, 0, p.Width - 1, p.Height - 1);
+                using (var path = CreateRoundPath(rect, radius))
+                using (var br = new SolidBrush(fill))
+                using (var pen = new Pen(border))
+                {
+                    e.Graphics.FillPath(br, path);
+                    e.Graphics.DrawPath(pen, path);
+                }
+            };
+        }
+
+        /// <summary>为 Button 应用 6px 圆角抗锯齿外观（兼顾正常/悬停/禁用态与 Accent/Danger 语义色）。</summary>
+        public static void StyleRoundedButton(Button b, int radius = 6)
+        {
+            if (b == null || b.IsDisposed) return;
+            object dummy;
+            if (styledButtons.TryGetValue(b, out dummy)) return;
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            bool hover = false;
+            bool pressed = false;
+            styledButtons.Add(b, new object());
+            b.MouseEnter += delegate { hover = true; b.Invalidate(); };
+            b.MouseLeave += delegate { hover = false; pressed = false; b.Invalidate(); };
+            b.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; b.Invalidate(); } };
+            b.MouseUp += delegate { pressed = false; b.Invalidate(); };
+            b.Paint += delegate(object s, PaintEventArgs e)
+            {
+                if (b.Width < 6 || b.Height < 6) return;
+                Color outer = (b.Parent != null && !b.Parent.BackColor.IsEmpty) ? b.Parent.BackColor : MainForm.Card;
+                e.Graphics.Clear(outer);
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+                bool isAccent = b.BackColor == MainForm.Accent;
+                bool isDanger = b.BackColor == MainForm.Danger;
+                Color fill;
+                Color border;
+                Color fg;
+
+                if (!b.Enabled)
+                {
+                    fill = MainForm.Deep;
+                    border = MainForm.Line;
+                    fg = MainForm.FgDim;
+                }
+                else if (isAccent)
+                {
+                    fill = pressed ? Color.FromArgb(105, 102, 168) : (hover ? MainForm.AccentSoft : MainForm.Accent);
+                    border = fill;
+                    fg = Color.White;
+                }
+                else if (isDanger)
+                {
+                    fill = pressed ? Color.FromArgb(185, 80, 72) : (hover ? Color.FromArgb(230, 118, 108) : MainForm.Danger);
+                    border = fill;
+                    fg = Color.White;
+                }
+                else
+                {
+                    Color baseBg = (b.BackColor.IsEmpty || b.BackColor == Color.Transparent) ? MainForm.Deep : b.BackColor;
+                    fill = pressed ? Color.FromArgb(74, 79, 88) : (hover ? MainForm.NavHover : baseBg);
+                    border = hover ? Color.FromArgb(95, 101, 114) : Color.FromArgb(72, 76, 86);
+                    fg = (b.ForeColor == SystemColors.ControlText) ? MainForm.Fg : b.ForeColor;
+                }
+
+                Rectangle rect = new Rectangle(0, 0, b.Width - 1, b.Height - 1);
+                using (var path = CreateRoundPath(rect, radius))
+                using (var br = new SolidBrush(fill))
+                using (var pen = new Pen(border))
+                {
+                    e.Graphics.FillPath(br, path);
+                    if (!isAccent && !isDanger || !b.Enabled) e.Graphics.DrawPath(pen, path);
+                }
+
+                TextRenderer.DrawText(e.Graphics, b.Text ?? "", b.Font, b.ClientRectangle, fg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            };
+        }
+
+        /// <summary>创建并绘制圆角胶囊状态徽章 Label（bgColor 存 Tag 便于后续更新）。</summary>
+        public static Label MakePillBadge(string text, Color bg, Color fg, int width, int height)
+        {
+            Label lbl = new Label
+            {
+                Text = text,
+                AutoSize = false,
+                Size = new Size(width, height),
+                ForeColor = fg,
+                BackColor = Color.Transparent,
+                Tag = bg,
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            lbl.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Color outer = (lbl.Parent != null && !lbl.Parent.BackColor.IsEmpty) ? lbl.Parent.BackColor : MainForm.Card;
+                Color pillBg = lbl.Tag is Color ? (Color)lbl.Tag : Color.FromArgb(54, 57, 66);
+                e.Graphics.Clear(outer);
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Rectangle rect = new Rectangle(0, 0, Math.Max(4, lbl.Width - 1), Math.Max(4, lbl.Height - 1));
+                using (var path = CreateCapsulePath(rect))
+                using (var br = new SolidBrush(pillBg))
+                    e.Graphics.FillPath(br, path);
+                TextRenderer.DrawText(e.Graphics, lbl.Text ?? "", lbl.Font, lbl.ClientRectangle, lbl.ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            };
+            return lbl;
+        }
+
+        public static void UpdatePillBadge(Label lbl, string text, Color bg, Color fg)
+        {
+            if (lbl == null || lbl.IsDisposed) return;
+            lbl.Text = text;
+            lbl.Tag = bg;
+            lbl.ForeColor = fg;
+            lbl.Invalidate();
         }
 
         public class DarkMenuColorTable : ProfessionalColorTable

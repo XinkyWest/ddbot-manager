@@ -33,6 +33,7 @@ namespace DDBOTManager
         TextBox search, prefix;
         Label status;
         internal Control WatchIdBox;
+        private bool relayoutBusy = false;
 
         public CommandsPage()
         {
@@ -41,13 +42,13 @@ namespace DDBOTManager
             ForeColor = MainForm.Fg;
             Font = new Font("Microsoft YaHei UI", 9f);
 
-            var head = new Panel { Dock = DockStyle.Top, Height = 82, BackColor = MainForm.Back };
+            var head = new Panel { Dock = DockStyle.Top, Height = 86, BackColor = MainForm.Back };
             headPanel = head;
             Controls.Add(head);
             head.Controls.Add(new Label
             {
                 Text = "命令定制",
-                Location = new Point(18, 6),
+                Location = new Point(18, 8),
                 Size = new Size(160, 26),
                 Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold),
                 ForeColor = MainForm.Fg
@@ -55,14 +56,14 @@ namespace DDBOTManager
             head.Controls.Add(new Label
             {
                 Text = "生成后复制，到 QQ 群或私聊机器人发送。本页只复制文本，不会发送或执行任何命令。",
-                Location = new Point(18, 32),
-                Size = new Size(600, 20),
+                Location = new Point(18, 34),
+                Size = new Size(640, 20),
                 ForeColor = MainForm.FgDim
             });
-            head.Controls.Add(new Label { Text = "前缀", Location = new Point(18, 56), Size = new Size(34, 20), ForeColor = MainForm.FgDim });
+            head.Controls.Add(new Label { Text = "前缀", Location = new Point(18, 59), Size = new Size(34, 20), ForeColor = MainForm.FgDim });
             prefix = new TextBox
             {
-                Location = new Point(54, 54), Size = new Size(40, 22),
+                Location = new Point(54, 57), Size = new Size(42, 22),
                 Text = CommandBuilder.Prefix, TextAlign = HorizontalAlignment.Center,
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
@@ -76,7 +77,7 @@ namespace DDBOTManager
             head.Controls.Add(prefix);
             search = new TextBox
             {
-                Location = new Point(300, 54), Size = new Size(240, 22),
+                Location = new Point(120, 57), Size = new Size(320, 22),
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
             G.StyleDarkTextBox(search);
@@ -89,18 +90,16 @@ namespace DDBOTManager
 
             scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = MainForm.Back };
             Controls.Add(scroll);
-            // R40：显式定位滚动区（Dock 布局顺序不可控，Codex 实测 scroll.Top=0 遮住
-            // header 底边）——改为手动 Bounds：Top = head.Bottom，Bottom = status.Top，
-            // 宽度随页面 Resize 同步（见 OnResize/Relayout）。AutoScroll 保留。
             scroll.Dock = DockStyle.None;
-            Resize += delegate { ScrollLayout(); };   // 页面尺寸变化时同步滚动区
+            Resize += delegate { Relayout(); };
+            scroll.ClientSizeChanged += delegate { Relayout(); };
 
             BuildAll();
             ScrollLayout();
             Relayout();
             Refresh1();
             G.ApplyDarkThemeRecursive(this);
-            HandleCreated += delegate { G.ApplyDarkThemeRecursive(this); };
+            HandleCreated += delegate { G.ApplyDarkThemeRecursive(this); Relayout(); };
         }
 
         /// R40：按 head.Bottom / status.Top 显式定位滚动区（不依赖 Dock 处理顺序）
@@ -138,7 +137,7 @@ namespace DDBOTManager
 
         int ContentWidth()
         {
-            int w = scroll == null ? 760 : scroll.ClientSize.Width - 30;
+            int w = scroll == null ? 720 : scroll.ClientSize.Width - 36;
             return Math.Max(520, w);
         }
 
@@ -194,7 +193,7 @@ namespace DDBOTManager
             box.Controls.Add(new Label
             {
                 Text = section,
-                Location = new Point(18, 4),
+                Location = new Point(2, 4),
                 Size = new Size(400, 22),
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
                 ForeColor = MainForm.AccentSoft
@@ -205,8 +204,9 @@ namespace DDBOTManager
 
         void AddRow(string section, string title, string[] keywords, Control[] inputs, Func<string> build, Func<string> error)
         {
-            var line = new Panel { BackColor = MainForm.Card, Width = ContentWidth(), Height = 56 };
-            line.Controls.Add(new Label { Text = title, Location = new Point(8, 8), Size = new Size(150, 20), ForeColor = MainForm.Fg });
+            var line = new Panel { BackColor = MainForm.Card, Width = ContentWidth(), Height = 60 };
+            G.StyleRoundedCard(line, 8, MainForm.Card, MainForm.Line);
+            line.Controls.Add(new Label { Text = title, Location = new Point(14, 10), Size = new Size(142, 22), ForeColor = MainForm.Fg, BackColor = MainForm.Card });
             var prev = new TextBox
             {
                 ReadOnly = true,
@@ -214,15 +214,15 @@ namespace DDBOTManager
                 BackColor = MainForm.Deep,
                 ForeColor = MainForm.Fg,
                 Font = new Font("Consolas", 9f),
-                Location = new Point(162, 32),
-                Size = new Size(ContentWidth() - 162 - 96, 22)
+                Location = new Point(162, 34),
+                Size = new Size(ContentWidth() - 162 - 98, 22)
             };
             G.StyleDarkTextBox(prev);
             line.Controls.Add(prev);
             var copy = new Button
             {
                 Text = "复制",
-                Location = new Point(ContentWidth() - 84, 6),
+                Location = new Point(ContentWidth() - 90, 8),
                 Size = new Size(76, 26),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = MainForm.Accent,
@@ -230,7 +230,7 @@ namespace DDBOTManager
             };
             copy.FlatAppearance.BorderSize = 0;
             copy.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
-            G.AttachDarkDisabledPaint(copy);
+            G.StyleRoundedButton(copy, 6);
             line.Controls.Add(copy);
 
             var row = new Row { Section = section, Title = title, Keywords = keywords, Build = build, Error = error, Inputs = inputs, Preview = prev, Copy = copy, Line = line };
@@ -317,49 +317,59 @@ namespace DDBOTManager
         /// 旧实现只设匹配行 Visible=true，从不隐藏不匹配行——搜索“日志”后 25 行仍全可见）
         internal void Relayout()
         {
-            ScrollLayout();   // R40：滚动区随 head/status 位置同步
-            int width = ContentWidth();
-            string q = Query();
-            // R41（Codex 根因指认）：可见性只按 Hit 设置**一次**——外层 foreach Head 的
-            // 内层循环不得隐藏其他分区的行（旧写法每处理新分区都会隐藏之前分区的匹配行，
-            // 最后的分区把前面的"查日志"也藏掉 → visibleRows=0）。
-            foreach (Row r in rows) r.Line.Visible = Hit(r, q);
-            int y = 0;
-            foreach (Head h in heads)
+            if (relayoutBusy) return;
+            relayoutBusy = true;
+            try
             {
-                bool any = false;
-                foreach (Row r in rows) if (r.Section == h.Name && r.Line.Visible) { any = true; break; }
-                h.Box.Visible = any;
-                if (!any) continue;
-                h.Box.Width = width;
-                h.Box.Top = y;
-                y += h.Box.Height;
-                foreach (Row r in rows)
+                ScrollLayout();   // R40：滚动区随 head/status 位置同步
+                if (search != null && headPanel != null && headPanel.ClientSize.Width > 320)
                 {
-                    if (r.Section != h.Name || !r.Line.Visible) continue;
-                    r.Line.Width = width;
-                    r.Line.Top = y;
-                    LayoutRow(r, width);
-                    y += r.Line.Height;
+                    search.Width = Math.Min(420, Math.Max(220, headPanel.ClientSize.Width - 156));
+                }
+                int width = ContentWidth();
+                string q = Query();
+                foreach (Row r in rows) r.Line.Visible = Hit(r, q);
+                int y = 6;
+                foreach (Head h in heads)
+                {
+                    bool any = false;
+                    foreach (Row r in rows) if (r.Section == h.Name && r.Line.Visible) { any = true; break; }
+                    h.Box.Visible = any;
+                    if (!any) continue;
+                    h.Box.Left = 18;
+                    h.Box.Width = width;
+                    h.Box.Top = y;
+                    y += h.Box.Height + 2;
+                    foreach (Row r in rows)
+                    {
+                        if (r.Section != h.Name || !r.Line.Visible) continue;
+                        r.Line.Left = 18;
+                        r.Line.Width = width;
+                        r.Line.Top = y;
+                        LayoutRow(r, width);
+                        y += r.Line.Height + 8;
+                    }
+                    y += 4;
                 }
             }
+            finally { relayoutBusy = false; }
         }
 
         /// 输入放不下自动折行；预览与复制按钮始终在可用宽度内
         static void LayoutRow(Row r, int width)
         {
-            int x = 162, line = 0, limit = width - 96;
+            int x = 162, line = 0, limit = width - 102;
             foreach (Control c in r.Inputs)
             {
                 if (x + c.Width > limit && x > 162) { x = 162; line++; }
-                c.Location = new Point(x, 8 + line * 26);
+                c.Location = new Point(x, 8 + line * 28);
                 x += c.Width + 8;
             }
-            int bottom = 8 + line * 26 + 24;
-            r.Preview.Location = new Point(162, bottom + 4);
-            r.Preview.Size = new Size(Math.Max(120, width - 162 - 96), 22);
-            r.Copy.Location = new Point(width - 84, 6);
-            r.Line.Height = bottom + 4 + 22 + 6;
+            int bottom = 8 + line * 28 + 24;
+            r.Preview.Location = new Point(162, bottom + 6);
+            r.Preview.Size = new Size(Math.Max(120, width - 162 - 100), 22);
+            r.Copy.Location = new Point(width - 90, 8);
+            r.Line.Height = bottom + 6 + 22 + 10;
         }
 
         internal string BuildRowForTest(int i) { return rows[i].Build(); }

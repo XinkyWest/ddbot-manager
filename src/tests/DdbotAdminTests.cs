@@ -30,6 +30,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-013", "CookieRenew 自动写入 YAML 并触发热重载且日志零明文", AdminCookieRenewAndReload);
             Run("AUTO-ADM-014", "CheckSiteCookie 开启自动续期后成功通知与失败回落二维码闭环", AdminCheckSiteCookieAutoRenewLoop);
             Run("AUTO-ADM-015", "ALAS 深色主题全页面/弹窗/表头/菜单配色一致性回归", AdminDarkThemeAudit);
+            Run("AUTO-ADM-016", "R72 维护锁与椭圆开关组件及主页开机启动开关状态回归", AdminMaintenanceAndToggles);
+            Run("AUTO-ADM-017", "R72 推送监控多维组合过滤/排序与订阅摘要去零回归", AdminPushMultiFilterAndSort);
         }
 
         private static void ResetDdbotLogStatics()
@@ -257,9 +259,9 @@ namespace DDBOTManagerTests
             string dir = Fixture("adm-nav-layout");
             Reset(dir);
             string[] titles = MainForm.NavItemTitles;
-            Assert(titles.Length == 8, "导航总数应为 8");
-            Assert(titles[0] == "主页" && titles[5] == "命令定制" && titles[6] == "版本更新" && titles[7] == "推送监控",
-                "原有 0..6 导航索引必须保持不变，第 8 项为推送监控");
+            Assert(titles.Length == 7, "合并备用通道后导航总数应为 7");
+            Assert(titles[0] == "主页" && titles[2] == "邮件与通知" && titles[4] == "命令定制" && titles[5] == "版本更新" && titles[6] == "推送监控",
+                "导航顺序必须符合 7 项最新布局，最后一项为推送监控");
 
             using (var form = new MainForm(true))
             {
@@ -270,8 +272,8 @@ namespace DDBOTManagerTests
 
                 var navBtns = (List<Button>)typeof(MainForm).GetField("navBtns", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
                 var btnCheckUpdate = (Button)typeof(MainForm).GetField("btnCheckUpdate", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
-                Assert(navBtns.Count == 8 && btnCheckUpdate != null, "侧栏导航按钮与检查更新按钮必须齐全");
-                Rectangle lastNavRect = navBtns[7].Bounds;
+                Assert(navBtns.Count == 7 && btnCheckUpdate != null, "侧栏导航按钮与检查更新按钮必须齐全");
+                Rectangle lastNavRect = navBtns[6].Bounds;
                 Rectangle updRect = btnCheckUpdate.Bounds;
                 Assert(!lastNavRect.IntersectsWith(updRect), "新增导航项不得与底部检查更新按钮重叠");
                 form.Hide();
@@ -809,14 +811,14 @@ namespace DDBOTManagerTests
                 form.PerformLayout();
                 var pushPage = (PushMonitorPage)typeof(MainForm).GetField("pushPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
                 var lvs = new List<ListView>();
-                var cks = new List<CheckBox>();
+                var sws = new List<G.DarkToggleSwitch>();
                 var cbs = new List<ComboBox>();
                 var topBtns = new List<Button>();
                 Action<Control> walkPush = null;
                 walkPush = delegate(Control c)
                 {
                     if (c is ListView) lvs.Add((ListView)c);
-                    else if (c is CheckBox) cks.Add((CheckBox)c);
+                    else if (c is G.DarkToggleSwitch) sws.Add((G.DarkToggleSwitch)c);
                     else if (c is ComboBox) cbs.Add((ComboBox)c);
                     else if (c is Button)
                     {
@@ -827,14 +829,80 @@ namespace DDBOTManagerTests
                 };
                 walkPush(pushPage);
                 Assert(lvs.Count == 2 && lvs[0].OwnerDraw && lvs[1].OwnerDraw, "推送监控双 ListView 必须开启 OwnerDraw 以消除白表头");
-                foreach (CheckBox ck in cks)
-                    Assert(ck.FlatStyle == FlatStyle.Flat && ck.BackColor == MainForm.Card, "推送监控复选框必须使用 Flat+Card 配色");
+                Assert(sws.Count == 1 && sws[0].BackColor == MainForm.Card, "推送监控自动续期必须采用 DarkToggleSwitch+Card 配色");
                 foreach (ComboBox cb in cbs)
                     Assert(cb.BackColor == MainForm.Deep && cb.ForeColor == MainForm.Fg && cb.DrawMode == DrawMode.OwnerDrawFixed, "推送监控下拉框必须采用 OwnerDrawFixed+Deep/Fg 深色绘制");
                 Assert(topBtns.Count == 4, "推送监控顶部必须包含 4 个操作按钮");
                 foreach (Button b in topBtns)
                     Assert(b.Left >= 0 && b.Right <= b.Parent.ClientSize.Width, "顶部操作按钮必须完整落在 topBar 宽度内（不越界也不左偏）");
             }
+        }
+
+        private static void AdminMaintenanceAndToggles()
+        {
+            string dir = Fixture("adm-r72-maint");
+            Reset(dir);
+
+            G.MaintenanceInProgress = false;
+            G.MigrationInProgress = false;
+            G.InstallInProgress = false;
+            G.NapCatInstallInProgress = false;
+            Assert(!G.IsAnyMaintenanceActive(), "全部维护标记为 false 时不应处于维护锁定态");
+            G.MaintenanceInProgress = true;
+            Assert(G.IsAnyMaintenanceActive(), "开启 MaintenanceInProgress 后必须锁定自动拉起守护");
+            G.MaintenanceInProgress = false;
+            G.MigrationInProgress = true;
+            Assert(G.IsAnyMaintenanceActive(), "开启 MigrationInProgress 后必须锁定自动拉起守护");
+            G.MigrationInProgress = false;
+
+            using (var sw = new G.DarkToggleSwitch())
+            {
+                int fired = 0;
+                sw.CheckedChanged += delegate { fired++; };
+                sw.SetCheckedSilent(true);
+                Assert(sw.Checked && fired == 0, "SetCheckedSilent 不得触发用户变更事件");
+                sw.Checked = false;
+                Assert(!sw.Checked && fired == 1, "切换 Checked 属性必须触发 CheckedChanged");
+            }
+
+            using (var form = new MainForm(true))
+            {
+                var sw = (G.DarkToggleSwitch)typeof(MainForm).GetField("homeAutoStartSwitch", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                Assert(sw != null && !sw.Checked, "主页开机启动开关默认应为关闭");
+                Label st = (Label)typeof(MainForm).GetField("stateText", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                Assert(st != null && st.Width >= 220, "标题栏状态文字宽度必须充足以避免进程运行中文字被截断");
+            }
+        }
+
+        private static void AdminPushMultiFilterAndSort()
+        {
+            var summary = PushMonitorPage.FormatSubsSummary(36, new Dictionary<string, int> {
+                { "bilibili", 35 }, { "douyin", 0 }, { "weibo", 1 }, { "twitter", 0 }
+            });
+            Assert(summary.IndexOf("bilibili:35", StringComparison.Ordinal) >= 0
+                && summary.IndexOf("weibo:1", StringComparison.Ordinal) >= 0
+                && summary.IndexOf("douyin:0", StringComparison.Ordinal) < 0,
+                "订阅摘要必须隐藏 0 订阅平台，实际：" + summary);
+
+            var pushes = new List<PushItem>
+            {
+                new PushItem { Time = "2026-12-10T10:00:00", Site = "bilibili", Type = "live", GroupCode = 1001, Target = "111", Status = "sent", Summary = "主播A开播" },
+                new PushItem { Time = "2026-12-10T11:00:00", Site = "bilibili", Type = "news", GroupCode = 1001, Target = "111", Status = "failed", Summary = "主播A动态" },
+                new PushItem { Time = "2026-12-10T12:00:00", Site = "weibo", Type = "news", GroupCode = 2002, Target = "222", Status = "sent", Summary = "博主B发文" }
+            };
+            var p1 = PushMonitorPage.FilterAndSortPushes(pushes, "bilibili", "news", "1001", "failed", "主播A", 0, true);
+            Assert(p1.Count == 1 && p1[0].Target == "111", "推送流水多维组合过滤（平台+类型+群号+状态+搜索）必须精准命中 1 条");
+
+            var subs = new List<SubItem>
+            {
+                new SubItem { Site = "bilibili", GroupCode = 1001, ID = "999", Name = "测试主播", Type = "live" },
+                new SubItem { Site = "bilibili", GroupCode = 2002, ID = "999", Name = "测试主播", Type = "news" },
+                new SubItem { Site = "weibo", GroupCode = 2002, ID = "888", Name = "测试博主", Type = "news" }
+            };
+            var sById = PushMonitorPage.FilterAndSortSubs(subs, "", "", "", "999", 1, false);
+            Assert(sById.Count == 2 && sById[0].GroupCode == 2002, "同一主播ID按群号降序过滤排序必须准确");
+            var sByGroupType = PushMonitorPage.FilterAndSortSubs(subs, "bilibili", "2002", "news", "", -1, true);
+            Assert(sByGroupType.Count == 1 && sByGroupType[0].Type == "news", "按平台+群号+类型多维过滤必须精准命中 1 条");
         }
     }
 }

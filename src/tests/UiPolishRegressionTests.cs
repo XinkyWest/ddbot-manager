@@ -75,7 +75,7 @@ namespace DDBOTManagerTests
             using (var form = new MainForm(true))
             {
                 form.Show(); Application.DoEvents();
-                foreach (string text in new[] { "主页", "组件路径", "邮件凭据", "备用通道", "机器人订阅", "版本更新", "重启 DDBOT" })
+                foreach (string text in new[] { "主页", "组件路径", "邮件与通知", "机器人订阅", "版本更新", "重启 DDBOT" })
                     Assert(UiTree(form).OfType<Button>().Any(b => b.Text == text && b.TabStop), "按钮应可Tab聚焦: " + text);
                 foreach (Button b in UiTree(form).OfType<Button>().Where(b => (b.Tag as string) == "tbtn"))
                     Assert(b.TabStop && !string.IsNullOrEmpty(b.AccessibleName), "窗口控制须有可访问名称");
@@ -87,15 +87,17 @@ namespace DDBOTManagerTests
                 TextBox input = (TextBox)typeof(ConfigForm).GetField("upHomeDir", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(cfg);
                 Button browse = input.Parent.Controls.OfType<Button>().Single(b => b.Text == "浏览..." && Math.Abs(b.Top - input.Top) <= 2);
                 Assert(input.Right + 6 <= browse.Left, "主目录输入框与浏览按钮应留间距");
-                foreach (string page in new[] { "组件路径", "邮件凭据", "备用通道与模板", "机器人订阅", "版本更新" })
+                foreach (string page in new[] { "组件路径", "邮件与通知", "机器人订阅", "版本更新" })
                 {
                     form.OpenSettingsPage(page); Application.DoEvents();
                     Assert(cfg.tabs.SelectedTab.Text == page, "导航仍应到达原设置页");
                 }
+                form.OpenSettingsPage("备用通道与模板"); Application.DoEvents();
+                Assert(cfg.tabs.SelectedTab.Text == "邮件与通知", "旧备用通道别名应兼容跳转至邮件与通知页");
                 form.OpenSettingsPage("机器人订阅"); SubsPage.RefreshAll();
                 Assert(!UiTree(cfg.tabs.SelectedTab).OfType<Label>().Any(l => l.Text == "已启用"), "可订阅不能冒充已订阅或已启用");
-                foreach (Label label in UiTree(cfg.tabs.SelectedTab).OfType<Label>().Where(l => l.Text == "可订阅" || l.Text == "待配置"))
-                    Assert(TextRenderer.MeasureText(label.Text, label.Font).Width <= label.Width, "三字状态应完整显示");
+                foreach (Label label in UiTree(cfg.tabs.SelectedTab).OfType<Label>().Where(l => l.Text.StartsWith("状态：")))
+                    Assert(label.Width >= 200, "实时状态文本区域宽度应充足不截断");
             }
             G.UiForm = null;
         }
