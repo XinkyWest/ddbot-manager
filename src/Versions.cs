@@ -78,25 +78,43 @@ namespace DDBOTManager
             string ddbotVer = G.CfgGet("DDBotVersion"), napcatVer = G.CfgGet("NapCatVersion");
             string napcatDir = G.CfgGet("NapCatDir"), cfgToken = G.CfgGet("GithubToken"), mirror = G.CfgGet("GithubMirror");
 
-            // 本地 NapCat 版本：优先从最新日志抓 "Core Version: x.x.x"
+            // 本地 NapCat 版本：优先配置 NapCatVersion，其次日志 Core Version，再次本地 qqnt.json 兜底
             string napLocal = napcatVer;
+            string napSelfVer = "";
             try
             {
                 if (!string.IsNullOrEmpty(napcatDir) && Directory.Exists(napcatDir))
                 {
-                    string logDir = Path.Combine(napcatDir, "log");
-                    if (Directory.Exists(logDir))
+                    string qjEarly = Path.Combine(napcatDir, "qqnt.json");
+                    if (File.Exists(qjEarly))
                     {
-                        var lf = new DirectoryInfo(logDir).GetFiles("*.log", SearchOption.AllDirectories).OrderByDescending(f => f.LastWriteTime).FirstOrDefault();
-                        if (lf != null)
+                        Dictionary<string, object> qdEarly = Net.JsonDict(File.ReadAllText(qjEarly, Encoding.UTF8));
+                        if (qdEarly != null)
                         {
-                            foreach (string line in File.ReadLines(lf.FullName))
+                            string qvEarly = Net.JsonStr(Net.JsonGet(qdEarly, "version")).Trim();
+                            string qbEarly = Net.JsonStr(Net.JsonGet(qdEarly, "buildVersion")).Trim();
+                            if (!string.IsNullOrEmpty(qvEarly)) napSelfVer = qvEarly;
+                            else if (!string.IsNullOrEmpty(qbEarly)) napSelfVer = "build " + qbEarly;
+                        }
+                    }
+                    if (string.IsNullOrEmpty(napLocal))
+                    {
+                        string logDir = Path.Combine(napcatDir, "log");
+                        if (Directory.Exists(logDir))
+                        {
+                            var lf = new DirectoryInfo(logDir).GetFiles("*.log", SearchOption.AllDirectories).OrderByDescending(f => f.LastWriteTime).FirstOrDefault();
+                            if (lf != null)
                             {
-                                Match m = Regex.Match(line, @"Core Version:\s*v?([0-9.]+)");
-                                if (m.Success) { napLocal = m.Groups[1].Value; break; }
+                                foreach (string line in File.ReadLines(lf.FullName))
+                                {
+                                    Match m = Regex.Match(line, @"Core Version:\s*v?([0-9.]+)");
+                                    if (m.Success) { napLocal = m.Groups[1].Value; break; }
+                                }
                             }
                         }
                     }
+                    if (string.IsNullOrEmpty(napLocal) && !string.IsNullOrEmpty(napSelfVer))
+                        napLocal = "本地 " + napSelfVer;
                 }
             }
             catch { }
@@ -408,6 +426,34 @@ namespace DDBOTManager
                 }
             }
             vl.Nap = napList;
+            string ddScrRepo = G.CfgGet("DDScrRepo");
+            string ddScrDir = G.CfgGet("DDScrDir");
+            if (!string.IsNullOrEmpty(ddScrRepo))
+            {
+                try
+                {
+                    string ddsBody = Net.GitHubApi("https://api.github.com/repos/" + ddScrRepo + "/releases?per_page=10", cfgToken, mirror, 25000);
+                    object[] ddsRel = Net.JsonArr(ddsBody == null ? null : Net.JsonArray(ddsBody));
+                    string ddsLatest = ""; int ddsCnt = 0;
+                    foreach (object ro in ddsRel)
+                    {
+                        Dictionary<string, object> r = Net.JsonObj(ro);
+                        if (r == null) continue;
+                        string t = Net.JsonStr(Net.JsonGet(r, "tag_name"));
+                        if (string.IsNullOrEmpty(t)) continue;
+                        if (string.IsNullOrEmpty(ddsLatest)) ddsLatest = t;
+                        ddsCnt++;
+                    }
+                    string ddsLocal = "未知";
+                    if (!string.IsNullOrEmpty(ddScrDir) && File.Exists(Path.Combine(ddScrDir, "DD_Screen.exe")))
+                        ddsLocal = FileVersionInfo.GetVersionInfo(Path.Combine(ddScrDir, "DD_Screen.exe")).FileVersion ?? "已安装";
+                    if (ddsLatest.Length > 0)
+                        lines.Add(string.Format("DD_Screen 当前: {0}  最新: {1}（仓库 {2}，共 {3} 个 release）", ddsLocal, ddsLatest, ddScrRepo, ddsCnt));
+                    else
+                        lines.Add(string.Format("DD_Screen 当前: {0}  最新: 暂无 release（仓库 {1}）", ddsLocal, ddScrRepo));
+                }
+                catch (Exception exDds) { G.Log("  DD_Screen 查询异常: " + Util.L10N(exDds.Message)); }
+            }
 
             // ---- QQ：官方最新（rainbow）+ qq-versions 镜像仓库 + NapCat body 直链合并 ----
             Dictionary<string, string> qqOfficial = new Dictionary<string, string>();

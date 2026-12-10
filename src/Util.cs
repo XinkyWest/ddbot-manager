@@ -1903,6 +1903,7 @@ namespace DDBOTManager
             new string[]{"LogLines", "200"}, new string[]{"AutoStart", "0"}, new string[]{"Migrated", ""},
             new string[]{"DDBotRepo", "cnxysoft/DDBOT-WSa"}, new string[]{"NapCatRepo", "NapNeko/NapCatQQ"},
             new string[]{"NapCatFallbackRepo", "XinkyWest/NapCatQQ"},   // R64：官方源为空时的备源仓库（自建编译产物）
+            new string[]{"DDScrRepo", "why0209/DD_Screen"},
             new string[]{"QQRepo", "Rodert/qq-versions"},
             new string[]{"GithubMirror", "https://gh-proxy.com/"}, new string[]{"GithubToken", ""},
             new string[]{"GithubClientId", ""}, new string[]{"ManagerHome", ""},

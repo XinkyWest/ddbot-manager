@@ -3598,7 +3598,8 @@ namespace DDBOTManager
                 string renewDetail;
                 if (CookieRenew.TryRenewPlatform(site, false, out renewDetail))
                 {
-                    if (confirmDelayMs > 0) Thread.Sleep(2000);
+                    int dly = confirmDelayMs > 0 ? confirmDelayMs : 1500;
+                    if (!G.SuppressProcessLaunch && dly > 0) Thread.Sleep(dly);
                     bool li3; string nm3, msg3, err3;
                     if (DdbotAdminApi.GetPlatformAccount(site, out li3, out nm3, out msg3, out err3) && li3)
                     {

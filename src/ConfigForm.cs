@@ -354,7 +354,8 @@ namespace DDBOTManager
             // ---- 页4：版本更新 ----
             int y4 = AddFields(tp4, new string[][] {
                 new string[]{"DDBotRepo", "DDBOT 仓库", null},
-                new string[]{"NapCatRepo", "NapCat 仓库", null},
+                new string[]{"NapCatRepo", "NapCat 仓库", null},
+                new string[]{"DDScrRepo", "DD_Screen 仓库", null},
                 new string[]{"QQRepo", "QQ 版本镜像仓库", null},
                 new string[]{"GithubToken", "GitHub Token(可选)", null}
             });

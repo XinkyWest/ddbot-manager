@@ -380,6 +380,9 @@ namespace DDBOTManager
                     return false;
                 }
 
+                bool prevMaint = G.MaintenanceInProgress;
+                G.MaintenanceInProgress = true;
+                try {
                 string reloadErr;
                 if (DdbotAdminApi.TryReloadConfig(out reloadErr))
                 {
@@ -391,7 +394,9 @@ namespace DDBOTManager
                     detail = "已写入最新 Cookie 到 application.yaml（热重载提示：" + reloadErr + "）";
                     G.Log("Cookie 自动续期（" + p + "）：" + detail);
                 }
+                if (!G.SuppressProcessLaunch) System.Threading.Thread.Sleep(2500);
                 return true;
+                } finally { G.MaintenanceInProgress = prevMaint; }
             }
         }
     }
