@@ -129,10 +129,12 @@ namespace DDBOTManager
                 new string[]{"SmtpUser", "SMTP 账号", null},
                 new string[]{"SmtpPass", "SMTP 授权码", null},
                 new string[]{"SmtpPorts", "SMTP 端口容错", null},
-                new string[]{"NotifyTo", "通知收件人", null}
+                new string[]{"NotifyTo", "通知收件人", null},
+                new string[]{"AttachQrInMail", "掉线邮件附带二维码(1=开)", null},
+                new string[]{"NativeOnlineNotify", "原生上下线通知(1=开)", null}
             });
-            Label pwdChk = PageLabel(tp2, 20, y2 + 6, 560, 34,
-                "注意：授权码是明文保存在同目录 ddbot-manager.ini，请勿分享该文件。\n端口容错示例 465,587,25 —— 云服务器出站 25 常用被封，建议保留 465 在首位。");
+            Label pwdChk = PageLabel(tp2, 20, y2 + 6, 560, 48,
+                "注意：授权码是明文保存在同目录 ddbot-manager.ini，请勿分享该文件。\n端口容错示例 465,587,25 —— 云服务器出站 25 常用被封，建议保留 465 在首位。\n开启「掉线邮件附带二维码」与「原生上下线通知」后，可不再安装 DDBOT 的 online/offline 模板。");
             pwdChk.Font = new Font("Microsoft Sans Serif", 8);
 
             // ---- 页3：备用通道与模板 ----

@@ -230,6 +230,74 @@ namespace DDBOTManager
             return true;
         }
 
+        /// <summary>
+        /// 向新版 DDBOT Admin API 请求指定平台（bilibili / weibo）的无重启扫码登录二维码。
+        /// 旧版无此接口、超时或解析失败时静默返回 false 并填充 err，绝不清凭证或重启 DDBOT。
+        /// </summary>
+        public static bool RequestLoginQrCode(string platform, out byte[] pngBytes, out string sessionId, out string err)
+        {
+            pngBytes = null;
+            sessionId = "";
+            err = "";
+
+            string p = (platform ?? "").Trim().ToLowerInvariant();
+            if (p != "bilibili" && p != "weibo")
+            {
+                err = "不支持的扫码平台：" + platform;
+                return false;
+            }
+
+            bool enabled;
+            string baseUrl, token;
+            ReadAdminConfig(out enabled, out baseUrl, out token);
+            if (!enabled)
+            {
+                err = "当前未启用新版 Admin API（兼容模式）";
+                return false;
+            }
+
+            int code;
+            string reqErr;
+            string body = Request("POST", "/api/v1/login/qrcode", "{\"platform\":\"" + p + "\"}", 22000, out code, out reqErr);
+            if (code < 200 || code >= 300 || string.IsNullOrEmpty(body))
+            {
+                err = ExtractApiError(body, code, reqErr);
+                return false;
+            }
+
+            Dictionary<string, object> d = Net.JsonDict(body);
+            if (d == null) { err = "二维码响应格式异常"; return false; }
+
+            sessionId = Net.JsonStr(Net.JsonGet(d, "session"));
+            string img = Net.JsonStr(Net.JsonGet(d, "image"));
+            if (string.IsNullOrEmpty(img))
+            {
+                err = "响应未包含二维码图片";
+                return false;
+            }
+
+            const string pngPrefix = "data:image/png;base64,";
+            string b64 = img.StartsWith(pngPrefix, StringComparison.OrdinalIgnoreCase)
+                ? img.Substring(pngPrefix.Length)
+                : img;
+            try
+            {
+                byte[] raw = Convert.FromBase64String(b64.Trim());
+                if (raw.Length < 8 || raw[0] != 0x89 || raw[1] != 0x50 || raw[2] != 0x4E || raw[3] != 0x47)
+                {
+                    err = "二维码数据非有效 PNG";
+                    return false;
+                }
+                pngBytes = raw;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                err = "二维码 Base64 解码失败：" + ex.Message;
+                return false;
+            }
+        }
+
         public static List<PushItem> GetPushes(int limit, string site, string status, out string err)
         {
             err = "";

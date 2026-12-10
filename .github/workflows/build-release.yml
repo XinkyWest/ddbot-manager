@@ -1,0 +1,115 @@
+name: Build and Release DDBOTManager
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'r*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：手动构建并发布到指定 Release Tag（例如 r67-20261210）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build DDBOTManager.exe
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/release.ps1 -OutDir dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = 'dist\DDBOTManager.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'dist\DDBOTManager.exe not generated' }
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  DDBOTManager.exe" | Out-File -FilePath 'dist\DDBOTManager.exe.sha256' -Encoding ascii
+          Write-Host "Built DDBOTManager.exe SHA256: $sha"
+
+      - name: Run full regression suite
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $evidence = Join-Path $env:RUNNER_TEMP "ddbot-regression-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $previousPreference = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          try {
+            $runnerOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/tests/run-tests.ps1 -OutputDirectory $evidence 2>&1)
+            $code = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $previousPreference
+          }
+          $runnerOutput | ForEach-Object { Write-Output $_ }
+          $resultPath = Join-Path $evidence 'results.json'
+          if (-not (Test-Path -LiteralPath $resultPath)) {
+            throw "Missing results.json (exit=$code)"
+          }
+          $result = Get-Content -Raw -Encoding UTF8 $resultPath | ConvertFrom-Json
+          $failedCases = @($result.cases | Where-Object { $_.status -ne 'PASS' })
+          if ($failedCases.Count -gt 0) {
+            Write-Host '=== FAILED CASES ==='
+            foreach ($fc in $failedCases) {
+              Write-Host ("FAIL " + $fc.id + " (" + $fc.name + "): " + $fc.detail)
+            }
+            throw "Regression suite had $($failedCases.Count) failed case(s)"
+          }
+          if ($code -ne 0) { throw "run-tests.ps1 exited with $code" }
+          if (-not ($runnerOutput -match 'GATE PASS')) { throw 'Missing GATE PASS confirmation' }
+          Copy-Item -LiteralPath $resultPath -Destination 'dist\results.json' -Force
+
+      - name: Upload build and test artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DDBOTManager-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            dist/DDBOTManager.exe
+            dist/DDBOTManager.exe.sha256
+            dist/results.json
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $tag = if ('${{ github.ref }}'.StartsWith('refs/tags/')) { '${{ github.ref_name }}' } else { '${{ inputs.release_tag }}' }
+          if ([string]::IsNullOrWhiteSpace($tag)) { throw 'Release tag is empty' }
+          $sha = (Get-FileHash -LiteralPath 'dist\DDBOTManager.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath 'dist\DDBOTManager.exe').Length
+          $notes = @(
+            "DDBOT 管理器 $tag",
+            "",
+            "- Commit: ${{ github.sha }}",
+            "- Size: $size bytes",
+            "- SHA256: $sha"
+          ) -join "`n"
+          $exists = $true
+          try {
+            gh release view $tag --repo "${{ github.repository }}" > $null 2>&1
+            if ($LASTEXITCODE -ne 0) { $exists = $false }
+          } catch { $exists = $false }
+          if ($exists) {
+            gh release upload $tag 'dist\DDBOTManager.exe' 'dist\DDBOTManager.exe.sha256' --repo "${{ github.repository }}" --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+          } else {
+            gh release create $tag 'dist\DDBOTManager.exe' 'dist\DDBOTManager.exe.sha256' --repo "${{ github.repository }}" --title $tag --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }
+          Write-Host "Release $tag published successfully."

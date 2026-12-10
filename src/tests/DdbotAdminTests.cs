@@ -22,6 +22,9 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-005", "推送监控导航挂载且不改变原索引、不遮挡侧栏底部按钮", AdminPushNavLayout);
             Run("AUTO-ADM-006", "管理器自更新脚本含替换前备份、3秒存活检查与失败自动回滚", AdminSelfUpdateRollbackScript);
             Run("AUTO-ADM-007", "DDBOT与NapCat安装期暂关自动拉起、完成后恢复且不篡改用户开关", AdminInstallAutoPullLifecycle);
+            Run("AUTO-ADM-008", "邮件 MIME 构造支持内嵌 cid 二维码 PNG 且无图时降级纯文本", AdminMimeInlineQrMail);
+            Run("AUTO-ADM-009", "Admin API 无重启请求 B站/微博二维码及旧版 404 静默降级", AdminRequestLoginQrCode);
+            Run("AUTO-ADM-010", "平台 Cookie 失效二次确认附带二维码、冷却防抖与恢复上线闭环", AdminPlatformQrNotifyAndRecover);
         }
 
         private static void ResetDdbotLogStatics()
@@ -325,6 +328,193 @@ namespace DDBOTManagerTests
                 G.NapCatInstallInProgress = false;
                 G.HoldDDBot = false;
                 G.DDBotHold = false;
+            }
+        }
+
+        private static byte[] MakeTestPng(byte tag)
+        {
+            return new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, tag };
+        }
+
+        private static void AdminMimeInlineQrMail()
+        {
+            byte[] png = MakeTestPng(0x42);
+            string mimeWithQr = Net.BuildMimeMessageWithInlinePng(
+                "DDBOT <bot@example.com>", "user@example.com", "【凭证失效】测试", "第一行\n第二行", png, "预计 3 分钟内有效");
+            Assert(mimeWithQr.IndexOf("Content-Type: multipart/related;", StringComparison.Ordinal) >= 0, "含图邮件必须采用 multipart/related");
+            Assert(mimeWithQr.IndexOf("Content-Type: multipart/alternative;", StringComparison.Ordinal) >= 0, "含图邮件必须内含 multipart/alternative");
+            Assert(mimeWithQr.IndexOf("Content-Type: image/png; name=\"qrcode.png\"", StringComparison.Ordinal) >= 0, "含图邮件必须带 image/png 附件段");
+            Assert(mimeWithQr.IndexOf("Content-ID: <qr@ddbot>", StringComparison.Ordinal) >= 0, "含图邮件必须带 cid:qr@ddbot");
+            Assert(mimeWithQr.IndexOf(Convert.ToBase64String(png), StringComparison.Ordinal) >= 0, "含图邮件必须内嵌 PNG 的 Base64 数据");
+
+            string mimePlain = Net.BuildMimeMessageWithInlinePng(
+                "DDBOT <bot@example.com>", "user@example.com", "【上线通知】测试", "纯文本内容", null, null);
+            Assert(mimePlain.IndexOf("Content-Type: text/plain; charset=utf-8", StringComparison.Ordinal) >= 0, "无图邮件必须降级为 text/plain");
+            Assert(mimePlain.IndexOf("multipart/related", StringComparison.Ordinal) < 0, "无图邮件不得包含 multipart/related");
+        }
+
+        private static void AdminRequestLoginQrCode()
+        {
+            string dir = Fixture("adm-req-qr");
+            Reset(dir);
+            int port = FreePort();
+            byte[] biliPng = MakeTestPng(0x11);
+            byte[] weiboPng = MakeTestPng(0x22);
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            bool return404 = false;
+
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    if (return404)
+                    {
+                        ctx.Response.StatusCode = 404;
+                        byte[] b404 = Encoding.UTF8.GetBytes("{\"error\":\"not found\"}");
+                        ctx.Response.OutputStream.Write(b404, 0, b404.Length);
+                        ctx.Response.Close();
+                        continue;
+                    }
+                    string reqBody;
+                    using (var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) reqBody = sr.ReadToEnd();
+                    string plat = reqBody.IndexOf("weibo", StringComparison.OrdinalIgnoreCase) >= 0 ? "weibo" : "bilibili";
+                    byte[] raw = plat == "weibo" ? weiboPng : biliPng;
+                    string resp = "{\"session\":\"sess-" + plat + "\",\"platform\":\"" + plat + "\",\"state\":\"waiting\",\"image\":\"data:image/png;base64," + Convert.ToBase64String(raw) + "\"}";
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "tok";
+
+                byte[] gotBili; string sessBili; string errBili;
+                Assert(DdbotAdminApi.RequestLoginQrCode("bilibili", out gotBili, out sessBili, out errBili), "应成功获取 B站二维码：" + errBili);
+                Assert(sessBili == "sess-bilibili" && gotBili.Length == biliPng.Length && gotBili[11] == 0x11, "B站二维码字节与 session 必须匹配");
+
+                byte[] gotWeibo; string sessWeibo; string errWeibo;
+                Assert(DdbotAdminApi.RequestLoginQrCode("weibo", out gotWeibo, out sessWeibo, out errWeibo), "应成功获取微博二维码：" + errWeibo);
+                Assert(sessWeibo == "sess-weibo" && gotWeibo.Length == weiboPng.Length && gotWeibo[11] == 0x22, "微博二维码字节与 session 必须匹配");
+
+                return404 = true;
+                byte[] gotOld; string sessOld; string errOld;
+                Assert(!DdbotAdminApi.RequestLoginQrCode("bilibili", out gotOld, out sessOld, out errOld), "旧版 404 应返回 false");
+                Assert(gotOld == null && (errOld.IndexOf("404", StringComparison.Ordinal) >= 0 || errOld.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "旧版降级应返回 404/not found 错误信息，实际=" + errOld);
+            }
+            finally
+            {
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminPlatformQrNotifyAndRecover()
+        {
+            string dir = Fixture("adm-cookie-qr-loop");
+            Reset(dir);
+            G.CfgSet("AttachQrInMail", "1");
+            G.CfgSet("NativeOnlineNotify", "1");
+
+            int port = FreePort();
+            byte[] biliPng = MakeTestPng(0xA1);
+            byte[] weiboPng = MakeTestPng(0xB2);
+            bool biliLoggedInServer = false;
+            bool weiboLoggedInServer = false;
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string resp = "{}";
+                    if (path == "/api/v1/platform/account")
+                    {
+                        string site = ctx.Request.QueryString["site"] ?? "";
+                        bool ok = site == "weibo" ? weiboLoggedInServer : biliLoggedInServer;
+                        resp = ok
+                            ? "{\"site\":\"" + site + "\",\"loggedIn\":true,\"name\":\"测试号\"}"
+                            : "{\"site\":\"" + site + "\",\"loggedIn\":false,\"message\":\"cookie expired\"}";
+                    }
+                    else if (path == "/api/v1/login/qrcode")
+                    {
+                        string reqBody;
+                        using (var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) reqBody = sr.ReadToEnd();
+                        bool isWeibo = reqBody.IndexOf("weibo", StringComparison.OrdinalIgnoreCase) >= 0;
+                        byte[] raw = isWeibo ? weiboPng : biliPng;
+                        resp = "{\"session\":\"s1\",\"image\":\"data:image/png;base64," + Convert.ToBase64String(raw) + "\"}";
+                    }
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            var sent = new List<Tuple<string, string, byte[], string>>();
+            try
+            {
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "tok";
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c)
+                {
+                    sent.Add(Tuple.Create(t, b, p, c));
+                };
+
+                bool? biliState = null;
+                bool? weiboState = null;
+                DateTime? biliAlertAt = null;
+                DateTime? weiboAlertAt = null;
+
+                // 1) B站失效：应发出带 B站 PNG 的凭证失效邮件
+                MainForm.CheckSiteCookie("bilibili", "B站", 3, ref biliState, ref biliAlertAt, 0);
+                Assert(sent.Count == 1, "首次 B站失效应触发 1 封通知");
+                Assert(sent[0].Item1.IndexOf("B站", StringComparison.Ordinal) >= 0 && sent[0].Item3 != null && sent[0].Item3[11] == 0xA1, "B站失效邮件必须附带 B站二维码");
+                Assert(sent[0].Item4 != null && sent[0].Item4.IndexOf("3 分钟", StringComparison.Ordinal) >= 0, "B站二维码应标注约 3 分钟有效期");
+                Assert(biliState == false && biliAlertAt != null, "B站状态应记为未登录并记录冷却时间");
+
+                // 2) 冷却期内再次检查 B站：不得重复发信
+                MainForm.CheckSiteCookie("bilibili", "B站", 3, ref biliState, ref biliAlertAt, 0);
+                Assert(sent.Count == 1, "6 小时冷却期内 B站不得重复发码轰炸");
+
+                // 3) 微博同时失效：状态隔离，必须照常发出微博二维码
+                MainForm.CheckSiteCookie("weibo", "微博", 5, ref weiboState, ref weiboAlertAt, 0);
+                Assert(sent.Count == 2, "B站冷却不得影响微博独立发送失效通知");
+                Assert(sent[1].Item1.IndexOf("微博", StringComparison.Ordinal) >= 0 && sent[1].Item3 != null && sent[1].Item3[11] == 0xB2, "微博失效邮件必须附带微博二维码");
+
+                // 4) B站扫码恢复：应发【恢复上线】纯文本通知并清零冷却
+                biliLoggedInServer = true;
+                MainForm.CheckSiteCookie("bilibili", "B站", 3, ref biliState, ref biliAlertAt, 0);
+                Assert(sent.Count == 3, "B站恢复登录后应发送【恢复上线】通知");
+                Assert(sent[2].Item1.IndexOf("恢复上线", StringComparison.Ordinal) >= 0 && sent[2].Item3 == null, "恢复上线通知应为纯文本且标题包含恢复上线");
+                Assert(biliState == true && biliAlertAt == null, "B站恢复后应清零冷却计时以便下次真掉线立即告警");
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = null;
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
             }
         }
     }

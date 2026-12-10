@@ -102,3 +102,13 @@
   - 安装期暂关自动拉起：DDBOT 使用既有 `G.InstallInProgress`，NapCat 新增 `G.NapCatInstallInProgress`（覆盖下载/备份/解压全过程，不受 180s 静默窗限制，阻止 `BotTimerTick`/`NapCatAutoRecover`/`NapCatQrRecover`/`TickQrOutageRecover` 误拉起）。
   - 安装成功后直接启动并恢复：DDBOT 更新不再置 `G.HoldDDBot = true` 挂起停机，而是直接校验证后拉起新版本并恢复自动拉起；NapCat 更新拉起后刷新 45s 静默期并由 `ApplyFinishedInstallJobs` 复位 `NapCatInstallInProgress`，全程不篡改用户 `DDBotAutoPull` / `NapCatAutoRestart` 设置。
 - **验证**：`scripts/release.ps1` 编译通过（6,413,824 B / sha256 `c831f0fa278a20d175291554f5ba01f55157c4f6a4036245f6e520b72335ef56`）；新增 `AUTO-ADM-006`、`AUTO-ADM-007` 及 `AUTO-JOB-006` 全部 PASS，沙箱全量 `249/251 PASS`（仅 2 条 `CopyFromScreen` 受隔离桌面限制）。
+
+## 2026-12-10 R67：原生上下线通知 + 掉线邮件内嵌二维码 + GitHub Actions 远端编译发布
+- **配置与开关（`src/Util.cs` / `src/ConfigForm.cs`）**：新增 `AttachQrInMail`（掉线邮件附带二维码，默认 `1`）与 `NativeOnlineNotify`（原生上下线/恢复通知，默认 `1`），开启后可不再安装 DDBOT 的 `notify.bot.online.tmpl` / `notify.bot.offline.tmpl`。
+- **MIME 内嵌图片与本地中继（`src/Net.cs`）**：升级 SMTP 465 与 STARTTLS 587/25 发信及本地中继 `POST /send` 链路，支持 `multipart/related` + `multipart/alternative` + `cid:qr@ddbot` 内嵌 PNG 附件；无图时自动降级纯文本。
+- **Admin API 无重启取码与全平台闭环（`src/DdbotAdminApi.cs` / `src/Main.cs`）**：
+  - `RequestLoginQrCode` 对接新版 DDBOT `POST /api/v1/login/qrcode`，无需清凭据或重启即可生成 B站/微博最新登录二维码，旧版 404 静默降级纯文本。
+  - `CheckSiteCookie` 增加 3 秒二次确认防抖、6 小时单平台独立冷却、预计有效期提示（B站 3 分钟 / 微博 5 分钟）及登录态恢复上线通知。
+  - `SendQrScanNotify` 与 `TickQrOutageRecover` 优先附带 QQ 最新二维码 PNG（不足 180 秒或后台调 NapCat 刷新一次），`TickNapCatSession` 与 `TickPushHealthWatchdog` 在 QQ 上线及 OneBot WS 恢复时发送原生通知。
+- **远端编译发布流水线（`src/SelfUpdate.cs` / `.github/workflows/build-release.yml`）**：版本号升至 `67.0.0.0`，新增 GitHub Actions `windows-2022` 构建、全量回归门禁、产物归档与 tag Release 自动发布。
+- **本地验证**：`scripts/release.ps1` 编译通过（6,424,064 B / sha256 `c3fee0f6763fd9afdf650d2ba822503b4d9c7f491002229349923fbc9ee9088c`）；新增 `AUTO-ADM-008..010` 与 `AUTO-QRN` 全绿，沙箱全量 `252/254 PASS`（仅 `AUTO-LOGIN-004`、`AUTO-AVATAR-001` 受隔离桌面限制）。

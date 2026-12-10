@@ -561,7 +561,7 @@ namespace DDBOTManager
             RelayListener = null;
         }
 
-        private static void RelayLoop()
+        private static List<int> ParseSmtpPorts()
         {
             List<int> ports = new List<int>();
             foreach (string p in G.CfgGet("SmtpPorts").Split(','))
@@ -569,6 +569,12 @@ namespace DDBOTManager
                 int pi; if (int.TryParse(p.Trim(), out pi)) ports.Add(pi);
             }
             if (ports.Count == 0) ports.AddRange(new int[] { 465, 587, 25 });
+            return ports;
+        }
+
+        private static void RelayLoop()
+        {
+            List<int> ports = ParseSmtpPorts();
             // 🔴 捕获局部引用：重建中继后旧线程检查的是旧对象（已 Stop）→ 自然退出，
             //    绝不能读静态字段挂到新 listener 上（双线程服务/线程泄漏）
             HttpListener listener = RelayListener;
@@ -583,10 +589,23 @@ namespace DDBOTManager
                     string mail = qp["mail"]; if (string.IsNullOrEmpty(mail)) mail = G.CfgGet("NotifyTo");
                     string title = qp["title"]; if (string.IsNullOrEmpty(title)) title = "BOT通知";
                     string text = qp["text"]; if (text == null) text = "";
-                    string portUsed = SendRelayMail(mail, title, text, ports);
+                    string caption = qp["caption"];
+                    byte[] pngBytes = null;
+                    if (string.Equals(ctx.Request.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase) && ctx.Request.HasEntityBody)
+                    {
+                        using (MemoryStream ms = new MemoryStream())
+                        {
+                            byte[] chunk = new byte[8192];
+                            int read;
+                            while (ms.Length < 5 * 1024 * 1024 && (read = ctx.Request.InputStream.Read(chunk, 0, chunk.Length)) > 0)
+                                ms.Write(chunk, 0, read);
+                            if (ms.Length > 0) pngBytes = ms.ToArray();
+                        }
+                    }
+                    string portUsed = SendRelayMail(mail, title, text, ports, pngBytes, caption);
                     string body = "{\"ok\":true,\"port\":" + portUsed + "}";
                     G.Sent++;
-                    G.Log("中继 OK(port " + portUsed + ") -> " + mail);
+                    G.Log((pngBytes != null ? "中继 OK(含二维码, port " : "中继 OK(port ") + portUsed + ") -> " + mail);
                     byte[] buf = Encoding.UTF8.GetBytes(body);
                     ctx.Response.ContentType = "application/json; charset=utf-8";
                     ctx.Response.ContentLength64 = buf.Length;
@@ -1077,8 +1096,90 @@ namespace DDBOTManager
         }
 
 
+        internal static Action<string, string, byte[], string> NotifyCaptureForTest = null;
+
+        private static string EscapeHtml(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("&", "&amp;")
+                    .Replace("<", "&lt;")
+                    .Replace(">", "&gt;")
+                    .Replace("\"", "&quot;")
+                    .Replace("\r\n", "\n")
+                    .Replace("\r", "\n")
+                    .Replace("\n", "<br/>");
+        }
+
+        private static string BuildQrHtmlBody(string bodyText, string qrCaption)
+        {
+            StringBuilder html = new StringBuilder();
+            html.Append("<!DOCTYPE html><html><body style=\"font-family:Microsoft YaHei,Segoe UI,sans-serif;font-size:14px;line-height:1.6;color:#222;\">");
+            html.Append("<div>").Append(EscapeHtml(bodyText)).Append("</div>");
+            html.Append("<div style=\"margin-top:16px;padding:12px;border:1px solid #e5e7eb;border-radius:6px;background:#fafafa;display:inline-block;\">");
+            html.Append("<img src=\"cid:qr@ddbot\" alt=\"登录二维码\" style=\"max-width:280px;display:block;border:1px solid #ddd;padding:6px;background:#fff;\"/>");
+            if (!string.IsNullOrEmpty(qrCaption))
+                html.Append("<div style=\"margin-top:8px;font-size:12px;color:#555;\">").Append(EscapeHtml(qrCaption)).Append("</div>");
+            html.Append("</div></body></html>");
+            return html.ToString();
+        }
+
+        internal static string BuildMimeMessageWithInlinePng(string fromHeader, string to, string subject, string bodyText, byte[] pngBytes, string qrCaption)
+        {
+            StringBuilder msg = new StringBuilder();
+            msg.Append("From: ").Append(fromHeader ?? "").Append("\r\n");
+            msg.Append("To: <").Append(to ?? "").Append(">\r\n");
+            msg.Append("Subject: =?utf-8?B?").Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(subject ?? ""))).Append("?=\r\n");
+            msg.Append("MIME-Version: 1.0\r\n");
+
+            if (pngBytes == null || pngBytes.Length == 0)
+            {
+                msg.Append("Content-Type: text/plain; charset=utf-8\r\n");
+                msg.Append("Content-Transfer-Encoding: base64\r\n");
+                msg.Append("\r\n");
+                msg.Append(Util.FoldBase64(bodyText ?? ""));
+                return msg.ToString();
+            }
+
+            string relBoundary = "----=_DDBOT_REL_" + Guid.NewGuid().ToString("N");
+            string altBoundary = "----=_DDBOT_ALT_" + Guid.NewGuid().ToString("N");
+            string plainFull = string.IsNullOrEmpty(qrCaption) ? (bodyText ?? "") : ((bodyText ?? "") + "\r\n\r\n" + qrCaption);
+            string htmlFull = BuildQrHtmlBody(bodyText ?? "", qrCaption);
+
+            msg.Append("Content-Type: multipart/related; boundary=\"").Append(relBoundary).Append("\"; type=\"multipart/alternative\"\r\n");
+            msg.Append("\r\n");
+
+            msg.Append("--").Append(relBoundary).Append("\r\n");
+            msg.Append("Content-Type: multipart/alternative; boundary=\"").Append(altBoundary).Append("\"\r\n");
+            msg.Append("\r\n");
+
+            msg.Append("--").Append(altBoundary).Append("\r\n");
+            msg.Append("Content-Type: text/plain; charset=utf-8\r\n");
+            msg.Append("Content-Transfer-Encoding: base64\r\n");
+            msg.Append("\r\n");
+            msg.Append(Util.FoldBase64(plainFull));
+
+            msg.Append("--").Append(altBoundary).Append("\r\n");
+            msg.Append("Content-Type: text/html; charset=utf-8\r\n");
+            msg.Append("Content-Transfer-Encoding: base64\r\n");
+            msg.Append("\r\n");
+            msg.Append(Util.FoldBase64(htmlFull));
+
+            msg.Append("--").Append(altBoundary).Append("--\r\n");
+
+            msg.Append("--").Append(relBoundary).Append("\r\n");
+            msg.Append("Content-Type: image/png; name=\"qrcode.png\"\r\n");
+            msg.Append("Content-Transfer-Encoding: base64\r\n");
+            msg.Append("Content-Disposition: inline; filename=\"qrcode.png\"\r\n");
+            msg.Append("Content-ID: <qr@ddbot>\r\n");
+            msg.Append("\r\n");
+            msg.Append(Util.FoldBase64Bytes(pngBytes));
+
+            msg.Append("--").Append(relBoundary).Append("--\r\n");
+            return msg.ToString();
+        }
+
         // SMTP 465 隐式 SSL 原生客户端（SmtpClient 不支持 465，必须 SslStream 手写会话）
-        public static void SendSmtp465(string to, string subject, string bodyText)
+        public static void SendSmtp465(string to, string subject, string bodyText, byte[] pngBytes = null, string qrCaption = null)
         {
             string host = G.CfgGet("SmtpHost");
             using (TcpClient tcp = new TcpClient(host, 465))
@@ -1121,14 +1222,8 @@ namespace DDBOTManager
                     r = sendCmd("DATA");
                     if (!r.StartsWith("354")) throw new Exception("DATA: " + r);
                     string fn = G.CfgGet("MailFromName");
-                    writer.WriteLine("From: =?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(fn)) + "?= <" + G.CfgGet("MailFrom") + ">");
-                    writer.WriteLine("To: <" + to + ">");
-                    writer.WriteLine("Subject: =?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(subject)) + "?=");
-                    writer.WriteLine("MIME-Version: 1.0");
-                    writer.WriteLine("Content-Type: text/plain; charset=utf-8");
-                    writer.WriteLine("Content-Transfer-Encoding: base64");
-                    writer.WriteLine("");
-                    writer.Write(Util.FoldBase64(bodyText));
+                    string fromHeader = "=?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(fn)) + "?= <" + G.CfgGet("MailFrom") + ">";
+                    writer.Write(BuildMimeMessageWithInlinePng(fromHeader, to, subject, bodyText, pngBytes, qrCaption));
                     r = sendCmd(".");
                     if (!r.StartsWith("250")) throw new Exception("body: " + r);
                     sendCmd("QUIT");
@@ -1137,14 +1232,33 @@ namespace DDBOTManager
         }
 
         // 587 用 STARTTLS；25 多数是明文或仅在握手时升级，强行 EnableSsl 必失败
-        public static void SendSmtpStartTls(string to, string subject, string bodyText, int port)
+        public static void SendSmtpStartTls(string to, string subject, string bodyText, int port, byte[] pngBytes = null, string qrCaption = null)
         {
             using (System.Net.Mail.MailMessage msg = new System.Net.Mail.MailMessage())
             {
                 msg.From = new System.Net.Mail.MailAddress(G.CfgGet("MailFrom"), G.CfgGet("MailFromName"));
                 msg.To.Add(to);
-                msg.Subject = subject; msg.Body = bodyText;
-                msg.SubjectEncoding = Encoding.UTF8; msg.BodyEncoding = Encoding.UTF8;
+                msg.Subject = subject;
+                msg.SubjectEncoding = Encoding.UTF8;
+                if (pngBytes == null || pngBytes.Length == 0)
+                {
+                    msg.Body = bodyText;
+                    msg.BodyEncoding = Encoding.UTF8;
+                }
+                else
+                {
+                    string plainFull = string.IsNullOrEmpty(qrCaption) ? (bodyText ?? "") : ((bodyText ?? "") + "\r\n\r\n" + qrCaption);
+                    System.Net.Mail.AlternateView plainView = System.Net.Mail.AlternateView.CreateAlternateViewFromString(plainFull, Encoding.UTF8, "text/plain");
+                    System.Net.Mail.AlternateView htmlView = System.Net.Mail.AlternateView.CreateAlternateViewFromString(BuildQrHtmlBody(bodyText ?? "", qrCaption), Encoding.UTF8, "text/html");
+                    MemoryStream imgStream = new MemoryStream(pngBytes);
+                    System.Net.Mail.LinkedResource qrRes = new System.Net.Mail.LinkedResource(imgStream, "image/png");
+                    qrRes.ContentId = "qr@ddbot";
+                    qrRes.TransferEncoding = System.Net.Mime.TransferEncoding.Base64;
+                    qrRes.ContentType.Name = "qrcode.png";
+                    htmlView.LinkedResources.Add(qrRes);
+                    msg.AlternateViews.Add(plainView);
+                    msg.AlternateViews.Add(htmlView);
+                }
                 using (System.Net.Mail.SmtpClient smtp = new System.Net.Mail.SmtpClient(G.CfgGet("SmtpHost"), port))
                 {
                     smtp.EnableSsl = (port == 587);
@@ -1156,7 +1270,7 @@ namespace DDBOTManager
             }
         }
 
-        public static string SendRelayMail(string to, string subject, string bodyText, List<int> ports)
+        public static string SendRelayMail(string to, string subject, string bodyText, List<int> ports, byte[] pngBytes = null, string qrCaption = null)
         {
             // 凭据缺失时给出明确中文提示，而不是 .NET 的"参数 address 不能是空字符串"
             if (string.IsNullOrEmpty(to)) throw new Exception("收件人未配置（设置-邮件凭据）");
@@ -1168,8 +1282,8 @@ namespace DDBOTManager
             {
                 try
                 {
-                    if (port == 465) SendSmtp465(to, subject, bodyText);
-                    else SendSmtpStartTls(to, subject, bodyText, port);
+                    if (port == 465) SendSmtp465(to, subject, bodyText, pngBytes, qrCaption);
+                    else SendSmtpStartTls(to, subject, bodyText, port, pngBytes, qrCaption);
                     return port.ToString();
                 }
                 catch (Exception ex) { lastErr = "[" + port + "] " + ex.Message; }
@@ -1177,9 +1291,19 @@ namespace DDBOTManager
             throw new Exception(lastErr);
         }
 
-        // ================= 通知发送（后台线程走中继，UI 不阻塞） =================
+        // ================= 通知发送（后台线程走中继，UI 不阻塞；含图直接走 MIME 直发） =================
         public static void SendNotifyAsync(string title, string body)
         {
+            SendNotifyAsync(title, body, null, null);
+        }
+
+        public static void SendNotifyAsync(string title, string body, byte[] pngBytes, string qrCaption)
+        {
+            if (NotifyCaptureForTest != null)
+            {
+                NotifyCaptureForTest(title, body, pngBytes, qrCaption);
+                return;
+            }
             Task.Run(delegate
             {
                 try
@@ -1188,8 +1312,28 @@ namespace DDBOTManager
                     if (string.IsNullOrEmpty(to)) { G.Log("未配置收件人，通知未发送"); return; }
                     string url = "http://127.0.0.1:" + G.CfgGet("RelayPort") + "/send?mail=" + Uri.EscapeDataString(to)
                         + "&title=" + Uri.EscapeDataString(title) + "&text=" + Uri.EscapeDataString(body);
+                    if (!string.IsNullOrEmpty(qrCaption))
+                        url += "&caption=" + Uri.EscapeDataString(qrCaption);
+                    string resp = null;
+                    if (pngBytes != null && pngBytes.Length > 0)
+                    {
+                        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                        req.Method = "POST";
+                        req.ContentType = "image/png";
+                        req.ContentLength = pngBytes.Length;
+                        req.Timeout = 40000;
+                        req.ReadWriteTimeout = 40000;
+                        req.ServicePoint.Expect100Continue = false;
+                        using (Stream rs = req.GetRequestStream())
+                            rs.Write(pngBytes, 0, pngBytes.Length);
+                        using (HttpWebResponse r = (HttpWebResponse)req.GetResponse())
+                        using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                            resp = sr.ReadToEnd();
+                        G.Log("通知已投递(含二维码): " + title + " -> " + (resp == null ? "失败" : resp.Trim()));
+                        return;
+                    }
                     int code;
-                    string resp = HttpGet(url, null, 40000, out code);
+                    resp = HttpGet(url, null, 40000, out code);
                     G.Log("通知已投递: " + title + " -> " + (resp == null ? "失败" : resp.Trim()));
                 }
                 catch (Exception ex) { G.Log("通知发送异常: " + ex.Message); }

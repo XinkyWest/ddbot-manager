@@ -816,6 +816,7 @@ namespace DDBOTManager
             new string[]{"SmtpPorts", "465,587,25"}, new string[]{"NotifyTo", ""},
             new string[]{"RelayPort", "8787"}, new string[]{"BotCheckSec", "5"},
             new string[]{"QrNotifyCoolMin", "30"}, new string[]{"OfflineCoolMin", "15m"},
+            new string[]{"AttachQrInMail", "1"}, new string[]{"NativeOnlineNotify", "1"},
             new string[]{"ColaUid", ""}, new string[]{"ColaAppKey", ""},
             new string[]{"LogLines", "200"}, new string[]{"AutoStart", "0"}, new string[]{"Migrated", ""},
             new string[]{"DDBotRepo", "cnxysoft/DDBOT-WSa"}, new string[]{"NapCatRepo", "NapNeko/NapCatQQ"},
@@ -2747,12 +2748,18 @@ public static int CountBackups(string component)
 
         public static string FoldBase64(string s)
         {
-            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+            return FoldBase64Bytes(Encoding.UTF8.GetBytes(s ?? ""));
+        }
+
+        public static string FoldBase64Bytes(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0) return "";
+            string b64 = Convert.ToBase64String(bytes);
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < b64.Length; i += 76)
             {
                 int len = Math.Min(76, b64.Length - i);
-                sb.AppendLine(b64.Substring(i, len));
+                sb.Append(b64, i, len).Append("\r\n");
             }
             return sb.ToString();
         }

@@ -1710,6 +1710,8 @@ namespace DDBOTManager
             return true;
         }
 
+        private bool? lastQqOnlineState = null;
+
         /// R09：登录成功后回填机器人 QQ 号（后台线程取，UI 线程写）。
         /// 🔴 必须落盘：G.CfgSet 只改内存，不调 SaveCfg 等于没保存；
         ///    保存失败要回滚内存值并提示，不能谎称"已保存"。
@@ -1719,6 +1721,10 @@ namespace DDBOTManager
         {
             if (NapCatApi.OnlineAny())
             {
+                bool hadOutage = G.QrOutageSince != null || G.LastQrNotifyAt != null || G.LastNapCatNotify != null;
+                bool recoveredFromOffline = lastQqOnlineState == false || hadOutage;
+                lastQqOnlineState = true;
+
                 // 🔴 真实在线=本轮掉线结束：清零扫码告警冷却与掉线计时，
                 //    下次真掉线必须立刻发首封（禁止跨故障实例继承冷却）。
                 if (G.QrOutageSince != null || G.LastQrNotifyAt != null)
@@ -1729,6 +1735,15 @@ namespace DDBOTManager
                     // R60：登录成功后复位主动取码状态，下次掉线可立即重新取码
                     G.QrProbeMissingSince = null; G.QrProbeAt = null; G.QrProbeFail = 0;
                 }
+                if (recoveredFromOffline && G.CfgGet("NativeOnlineNotify") != "0"
+                    && (!string.IsNullOrEmpty(G.CfgGet("NotifyTo")) || Net.NotifyCaptureForTest != null))
+                {
+                    string qq = G.CfgGet("NapCatQQ");
+                    string qqPart = string.IsNullOrEmpty(qq) ? "" : ("\n机器人QQ：" + qq);
+                    Net.SendNotifyAsync("【上线通知】QQ 机器人已上线",
+                        "来源：DDBOT 管理器监控\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + qqPart +
+                        "\n现象：NapCat QQ 已登录并连接成功，机器人恢复在线运行。");
+                }
                 if (!napQqFilled && !napQqPending && (napQqRetryAt == null || DateTime.Now >= napQqRetryAt.Value))
                 {
                     FillNapCatQqAsync();
@@ -1736,6 +1751,7 @@ namespace DDBOTManager
                 }
                 return false;
             }
+            lastQqOnlineState = false;
             // 掉线/切号：作废在途回填，重置本周期状态
             if (napQqFilled || napQqRetryAt != null || napQqPending) napQqGen++;
             napQqFilled = false; napQqRetryAt = null; napQqPending = false; napQqPendingReq = 0;
@@ -2249,7 +2265,7 @@ namespace DDBOTManager
                             if (qrCoolMin <= 0) qrCoolMin = 30;
                             bool afterRecovery = (G.NapCatQrRecoverAt != null && DateTime.Now >= G.NapCatQrRecoverAt.Value)
                                 || (DateTime.Now - G.QrOutageSince.Value).TotalMinutes >= qrCoolMin;
-                            QrScanNotify(afterRecovery);
+                            SendQrScanNotify(afterRecovery, qr);
                             // 顺序不能换：先抢占 WS 发 bot_offline，再自动重启（反了会死锁）
                             Net.SendOfflineEventViaWS();
                             NapCatQrRecover();
@@ -2784,6 +2800,7 @@ namespace DDBOTManager
                     ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ", png,
                         "机器人 QQ 已掉线（或登录凭证失效）。\n用手机 QQ 扫描下方二维码重新登录，登录成功后本窗口自动关闭。");
                     EnsureNapQrPopupHandlers(napQrPop);
+                    SendQrScanNotify(false, png);
                     return;
                 }
                 err = ferr;
@@ -3403,12 +3420,14 @@ namespace DDBOTManager
         private DateTime? oneBotDownSince = null;
         private DateTime? lastOneBotAlertAt = null;
         private DateTime lastCookieCheckAt = DateTime.MinValue;
+        private bool? lastBiliLoggedIn = null;
+        private bool? lastWeiboLoggedIn = null;
         private DateTime? lastBiliCookieAlertAt = null;
         private DateTime? lastWeiboCookieAlertAt = null;
         private volatile bool cookieCheckBusy = false;
 
         /// <summary>
-        /// 新版 DDBOT 健康巡检（OneBot WS 假死检测 + B站/微博 Cookie 失效告警）。
+        /// 新版 DDBOT 健康巡检（OneBot WS 假死检测 + B站/微博 Cookie 失效告警与附码）。
         /// 旧版或未启用 Admin API 时 DdbotAdminApi.Available 为 false，零额外开销。
         /// </summary>
         private void TickPushHealthWatchdog()
@@ -3436,7 +3455,15 @@ namespace DDBOTManager
             }
             else if (ob == true)
             {
+                if (oneBotDownSince != null && lastOneBotAlertAt != null && G.CfgGet("NativeOnlineNotify") != "0"
+                    && (!string.IsNullOrEmpty(G.CfgGet("NotifyTo")) || Net.NotifyCaptureForTest != null))
+                {
+                    Net.SendNotifyAsync("【恢复上线】DDBOT OneBot 推送链路已恢复",
+                        "来源：DDBOT 管理器健康巡检\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                        "\n现象：DDBOT OneBot WS 连接已恢复正常，直播推送链路已就绪。");
+                }
                 oneBotDownSince = null;
+                lastOneBotAlertAt = null;
             }
 
             if (!cookieCheckBusy && (DateTime.Now - lastCookieCheckAt).TotalMinutes >= 10)
@@ -3449,26 +3476,107 @@ namespace DDBOTManager
                 {
                     try
                     {
-                        if (checkBili) CheckSiteCookie("bilibili", "B站", ref lastBiliCookieAlertAt);
-                        if (checkWeibo) CheckSiteCookie("weibo", "微博", ref lastWeiboCookieAlertAt);
+                        if (checkBili) CheckSiteCookie("bilibili", "B站", 3, ref lastBiliLoggedIn, ref lastBiliCookieAlertAt);
+                        if (checkWeibo) CheckSiteCookie("weibo", "微博", 5, ref lastWeiboLoggedIn, ref lastWeiboCookieAlertAt);
                     }
                     finally { cookieCheckBusy = false; }
                 });
             }
         }
 
-        private static void CheckSiteCookie(string site, string label, ref DateTime? lastAlert)
+        internal static void CheckSiteCookie(string site, string label, int qrTtlMin, ref bool? lastLoggedIn, ref DateTime? lastAlert, int confirmDelayMs = 3000)
         {
             bool loggedIn; string name, msg, err;
             if (!DdbotAdminApi.GetPlatformAccount(site, out loggedIn, out name, out msg, out err)) return;
-            if (loggedIn) return;
+            if (loggedIn)
+            {
+                if (lastLoggedIn == false && G.CfgGet("NativeOnlineNotify") != "0")
+                {
+                    lastAlert = null;
+                    G.Log(label + "账号登录态已恢复正常");
+                    Net.SendNotifyAsync("【恢复上线】DDBOT " + label + "登录态已恢复",
+                        "来源：DDBOT 管理器巡检\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                        (string.IsNullOrEmpty(name) ? "" : "\n账号：" + name) +
+                        "\n现象：" + label + "账号已恢复有效登录态，相关订阅推送已恢复正常。");
+                }
+                else
+                {
+                    lastAlert = null;
+                }
+                lastLoggedIn = true;
+                return;
+            }
+
+            // 二次复核防瞬时网络抖动误报
+            if (confirmDelayMs > 0) Thread.Sleep(confirmDelayMs);
+            bool loggedIn2; string name2, msg2, err2;
+            if (!DdbotAdminApi.GetPlatformAccount(site, out loggedIn2, out name2, out msg2, out err2)) return;
+            if (loggedIn2)
+            {
+                if (lastLoggedIn == false && G.CfgGet("NativeOnlineNotify") != "0")
+                {
+                    lastAlert = null;
+                    G.Log(label + "账号登录态已恢复正常");
+                    Net.SendNotifyAsync("【恢复上线】DDBOT " + label + "登录态已恢复",
+                        "来源：DDBOT 管理器巡检\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                        (string.IsNullOrEmpty(name2) ? "" : "\n账号：" + name2) +
+                        "\n现象：" + label + "账号已恢复有效登录态，相关订阅推送已恢复正常。");
+                }
+                else
+                {
+                    lastAlert = null;
+                }
+                lastLoggedIn = true;
+                return;
+            }
+
+            lastLoggedIn = false;
             DateTime now = DateTime.Now;
             if (lastAlert != null && (now - lastAlert.Value).TotalHours < 6) return;
             lastAlert = now;
-            G.Log(label + "账号 Cookie 检测失效或未登录（" + (string.IsNullOrEmpty(msg) ? "请重新扫码" : msg) + "）");
-            Net.SendNotifyAsync("【凭证失效】DDBOT " + label + "登录态已失效",
-                "来源：DDBOT 管理器巡检\n时间：" + now.ToString("yyyy-MM-dd HH:mm:ss") +
-                "\n现象：" + label + "账号当前未登录或 Cookie 已失效（" + (string.IsNullOrEmpty(msg) ? "未知原因" : msg) + "），相关订阅推送可能受影响。\n建议：在管理器「机器人订阅」或 DDBOT WebUI 重新扫码续期。");
+
+            string reason = string.IsNullOrEmpty(msg2) ? (string.IsNullOrEmpty(msg) ? "未知原因" : msg) : msg2;
+            G.Log(label + "账号 Cookie 检测失效或未登录（" + reason + "）");
+
+            byte[] qrBytes = null;
+            string sessId = "", qrErr = "";
+            string caption = null;
+            bool attachQr = G.CfgGet("AttachQrInMail") != "0";
+            if (attachQr)
+            {
+                if (DdbotAdminApi.RequestLoginQrCode(site, out qrBytes, out sessId, out qrErr) && qrBytes != null)
+                {
+                    DateTime qrGenAt = DateTime.Now;
+                    caption = "生成时间：" + qrGenAt.ToString("yyyy-MM-dd HH:mm:ss") +
+                              " ｜ 预计有效至：" + qrGenAt.AddMinutes(qrTtlMin).ToString("HH:mm:ss") +
+                              "（约 " + qrTtlMin + " 分钟，如已过期请在管理器或 WebUI 重新扫码）";
+                    G.Log(label + "登录态失效：已无重启生成最新二维码并随邮件附带");
+                }
+                else
+                {
+                    G.Log(label + "登录态失效：未能附带二维码（" + (string.IsNullOrEmpty(qrErr) ? "无可用接口" : qrErr) + "），改为纯文本告警");
+                }
+            }
+
+            StringBuilder body = new StringBuilder();
+            body.Append("来源：DDBOT 管理器巡检\n时间：").Append(now.ToString("yyyy-MM-dd HH:mm:ss"));
+            body.Append("\n现象：").Append(label).Append("账号当前未登录或 Cookie 已失效（").Append(reason).Append("），相关订阅推送可能受影响。");
+            if (qrBytes != null)
+            {
+                body.Append("\n二维码：已生成最新").Append(label).Append("登录二维码并附于本邮件内，请直接用手机客户端扫码续期（无需重启 DDBOT）。");
+                body.Append("\n有效期：预计 ").Append(qrTtlMin).Append(" 分钟左右；若打开邮件时已过期，请前往管理器「推送监控」或 DDBOT WebUI 重新取码。");
+            }
+            else if (attachQr)
+            {
+                body.Append("\n建议：请前往管理器「推送监控 / 机器人订阅」或 DDBOT WebUI 重新扫码续期（附码失败原因：")
+                    .Append(string.IsNullOrEmpty(qrErr) ? "未知" : qrErr).Append("）。");
+            }
+            else
+            {
+                body.Append("\n建议：在管理器「机器人订阅」或 DDBOT WebUI 重新扫码续期。");
+            }
+
+            Net.SendNotifyAsync("【凭证失效】DDBOT " + label + "登录态已失效", body.ToString(), qrBytes, caption);
         }
 
         // ================= 通知发送 =================
@@ -3530,8 +3638,48 @@ namespace DDBOTManager
             catch { return false; }                            // 任何读取/解析异常都按"未发过"处理，宁可多发不漏发
         }
 
-        /// <summary>扫码/持续掉线告警。afterRecoveryAttempt=true 表示自动重启一轮后仍未连上 QQ。</summary>
+        private static byte[] TryReadFreshPngFile(string path, int maxAgeSec, out DateTime generatedAt)
+        {
+            generatedAt = DateTime.MinValue;
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+                DateTime mt = File.GetLastWriteTime(path);
+                double age = (DateTime.Now - mt).TotalSeconds;
+                if (age > maxAgeSec || age < -10) return null;
+                byte[] bytes = File.ReadAllBytes(path);
+                if (bytes.Length < 8 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47)
+                    return null;
+                generatedAt = mt;
+                return bytes;
+            }
+            catch { return null; }
+        }
+
+        private static void BuildQqQrMailContent(string baseBody, DateTime? qrGenAt, out string fullBody, out string caption)
+        {
+            if (qrGenAt == null)
+            {
+                fullBody = baseBody;
+                caption = null;
+                return;
+            }
+            DateTime at = qrGenAt.Value;
+            caption = "生成时间：" + at.ToString("yyyy-MM-dd HH:mm:ss") +
+                      " ｜ 预计有效至：" + at.AddMinutes(2).ToString("HH:mm:ss") +
+                      "（约 2 分钟，如已过期请在管理器扫码窗重新获取）";
+            fullBody = baseBody + "\n二维码：已附带最新 QQ 登录二维码，请用手机 QQ 扫码登录。" +
+                       "\n有效期：预计至 " + at.AddMinutes(2).ToString("HH:mm:ss") + "（约 2 分钟）；若已过期请在管理器中重新触发取码。";
+        }
+
+        /// <summary>扫码/持续掉线告警。保留单 bool 签名以兼容既有反射检查。</summary>
         private void QrScanNotify(bool afterRecoveryAttempt)
+        {
+            SendQrScanNotify(afterRecoveryAttempt, null);
+        }
+
+        /// <summary>扫码/持续掉线告警并尽力附带最新 QQ 登录二维码 PNG。</summary>
+        private void SendQrScanNotify(bool afterRecoveryAttempt, string qrPngPath)
         {
             DateTime now = DateTime.Now;
             int cool = 30; int.TryParse(G.CfgGet("QrNotifyCoolMin"), out cool); if (cool <= 0) cool = 30;
@@ -3563,8 +3711,54 @@ namespace DDBOTManager
             string phenomenon = afterRecoveryAttempt
                 ? "NapCat 已自动重启，但 QQ 仍未连上（二维码再次出现）——属于持续掉线"
                 : "NapCat 弹出了新的登录二维码（QQ 需要重新扫码）";
-            Net.SendNotifyAsync(title,
-                "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：" + phenomenon + "\n建议：请用手机 QQ 扫描完成登录；若反复出现请检查云服务器网络与 QQ 账号状态");
+            string baseBody = "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：" + phenomenon +
+                              "\n建议：请用手机 QQ 扫描完成登录；若反复出现请检查云服务器网络与 QQ 账号状态";
+
+            if (G.CfgGet("AttachQrInMail") == "0")
+            {
+                Net.SendNotifyAsync(title, baseBody, null, null);
+                return;
+            }
+
+            DateTime qrAt;
+            byte[] pngBytes = TryReadFreshPngFile(qrPngPath, 180, out qrAt);
+            if (pngBytes == null) pngBytes = TryReadFreshPngFile(Util.EffectiveQrPngPath(), 180, out qrAt);
+            if (pngBytes != null)
+            {
+                string fullBody, caption;
+                BuildQqQrMailContent(baseBody, qrAt, out fullBody, out caption);
+                Net.SendNotifyAsync(title, fullBody, pngBytes, caption);
+                return;
+            }
+
+            if (Net.NotifyCaptureForTest != null)
+            {
+                Net.SendNotifyAsync(title, baseBody, null, null);
+                return;
+            }
+
+            // 本地尚无新鲜 PNG 时在后台向 NapCat 拉取一次新码，失败或超时自动降级纯文本，绝不阻塞发信
+            Task.Run(delegate
+            {
+                byte[] fetched = null;
+                DateTime? fetchedAt = null;
+                string tmp = Path.Combine(Path.GetTempPath(), "ddm-mail-qr-" + Guid.NewGuid().ToString("N") + ".png");
+                try
+                {
+                    if (NapCatApi.RefreshQr() == null && NapCatApi.FetchQrToFile(tmp) == null)
+                    {
+                        DateTime at;
+                        fetched = TryReadFreshPngFile(tmp, 180, out at);
+                        if (fetched != null) fetchedAt = at;
+                    }
+                }
+                catch { }
+                finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+
+                string fullBody, caption;
+                BuildQqQrMailContent(baseBody, fetchedAt, out fullBody, out caption);
+                Net.SendNotifyAsync(title, fullBody, fetched, caption);
+            });
         }
 
         // ================= 测试邮件 / SMTP 诊断（后台线程） =================
