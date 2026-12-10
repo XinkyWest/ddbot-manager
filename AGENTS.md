@@ -112,3 +112,8 @@
   - `SendQrScanNotify` 与 `TickQrOutageRecover` 优先附带 QQ 最新二维码 PNG（不足 180 秒或后台调 NapCat 刷新一次），`TickNapCatSession` 与 `TickPushHealthWatchdog` 在 QQ 上线及 OneBot WS 恢复时发送原生通知。
 - **远端编译发布流水线（`src/SelfUpdate.cs` / `.github/workflows/build-release.yml`）**：版本号升至 `67.0.0.0`，新增 GitHub Actions `windows-2022` 构建、全量回归门禁、产物归档与 tag Release 自动发布。
 - **本地验证**：`scripts/release.ps1` 编译通过（6,424,064 B / sha256 `c3fee0f6763fd9afdf650d2ba822503b4d9c7f491002229349923fbc9ee9088c`）；新增 `AUTO-ADM-008..010` 与 `AUTO-QRN` 全绿，沙箱全量 `252/254 PASS`（仅 `AUTO-LOGIN-004`、`AUTO-AVATAR-001` 受隔离桌面限制）。
+
+## 2026-12-10 R68：修复 Admin API 行尾注释解析与微博过期误判
+- **YAML 行尾注释与引号清理（`src/DdbotAdminApi.cs`）**：新增 `CleanYamlScalar` 对 `admin.enable` / `admin.addr` / `admin.token` 剥离引号外 `#` 行尾注释与首尾引号（保留引号内部 `#`），修复 `application.yaml` 含 `"127.0.0.1:15631"   # 监听地址...` 时误退回旧版兼容模式的问题。
+- **微博 Cookie 过期判据增强（`src/DdbotAdminApi.cs`）**：针对 DDBOT `account.go` 在 `SUB` 过期返回 HTML 跳转页时仍输出 `loggedIn: true` 的行为，在 `uid` 为空且 `message` 含 `取账号信息失败` / `invalid character '<'` / `失效` / `过期` / `未登录` 时修正 `loggedIn = false`，正常触发二次确认与带码告警。
+- **验证与发布**：版本号升至 `68.0.0.0`，新增 `AUTO-ADM-011`、`AUTO-ADM-012` 通过。

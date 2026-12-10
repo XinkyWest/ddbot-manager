@@ -88,17 +88,59 @@ namespace DDBOTManager
 
                 string en;
                 if (sec.TryGetValue("enable", out en))
+                {
+                    en = CleanYamlScalar(en);
                     enabled = string.Equals(en, "true", StringComparison.OrdinalIgnoreCase) || en == "1";
+                }
 
                 string addr;
-                if (sec.TryGetValue("addr", out addr) && !string.IsNullOrEmpty(addr))
-                    baseUrl = NormalizeAddr(addr);
+                if (sec.TryGetValue("addr", out addr))
+                {
+                    addr = CleanYamlScalar(addr);
+                    if (!string.IsNullOrEmpty(addr)) baseUrl = NormalizeAddr(addr);
+                }
 
                 string tok;
-                if (sec.TryGetValue("token", out tok) && !string.IsNullOrEmpty(tok))
-                    token = tok.Trim();
+                if (sec.TryGetValue("token", out tok))
+                {
+                    tok = CleanYamlScalar(tok);
+                    if (!string.IsNullOrEmpty(tok)) token = tok;
+                }
             }
             catch { }
+        }
+
+        private static string CleanYamlScalar(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Trim();
+            if (s.Length == 0) return "";
+            char first = s[0];
+            if (first == '"' || first == '\'')
+            {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 1; i < s.Length; i++)
+                {
+                    char c = s[i];
+                    if (first == '"' && c == '\\' && i + 1 < s.Length)
+                    {
+                        sb.Append(s[++i]);
+                        continue;
+                    }
+                    if (first == '\'' && c == '\'' && i + 1 < s.Length && s[i + 1] == '\'')
+                    {
+                        sb.Append('\'');
+                        i++;
+                        continue;
+                    }
+                    if (c == first) return sb.ToString();
+                    sb.Append(c);
+                }
+                return sb.ToString().Trim();
+            }
+            int hash = s.IndexOf('#');
+            if (hash >= 0) s = s.Substring(0, hash);
+            return s.Trim();
         }
 
         private static string NormalizeAddr(string raw)
@@ -227,6 +269,17 @@ namespace DDBOTManager
             loggedIn = ConvertBool(Net.JsonGet(d, "loggedIn"));
             name = Net.JsonStr(Net.JsonGet(d, "name"));
             msg = Net.JsonStr(Net.JsonGet(d, "message"));
+            string uid = Net.JsonStr(Net.JsonGet(d, "uid"));
+            if (string.Equals(site, "weibo", StringComparison.OrdinalIgnoreCase)
+                && loggedIn && string.IsNullOrEmpty(uid) && !string.IsNullOrEmpty(msg)
+                && (msg.IndexOf("取账号信息失败", StringComparison.Ordinal) >= 0
+                    || msg.IndexOf("invalid character '<'", StringComparison.OrdinalIgnoreCase) >= 0
+                    || msg.IndexOf("失效", StringComparison.Ordinal) >= 0
+                    || msg.IndexOf("过期", StringComparison.Ordinal) >= 0
+                    || msg.IndexOf("未登录", StringComparison.Ordinal) >= 0))
+            {
+                loggedIn = false;
+            }
             return true;
         }
 

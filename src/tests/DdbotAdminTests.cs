@@ -25,6 +25,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-008", "邮件 MIME 构造支持内嵌 cid 二维码 PNG 且无图时降级纯文本", AdminMimeInlineQrMail);
             Run("AUTO-ADM-009", "Admin API 无重启请求 B站/微博二维码及旧版 404 静默降级", AdminRequestLoginQrCode);
             Run("AUTO-ADM-010", "平台 Cookie 失效二次确认附带二维码、冷却防抖与恢复上线闭环", AdminPlatformQrNotifyAndRecover);
+            Run("AUTO-ADM-011", "ReadAdminConfig 正确剥离行尾注释与引号且保留引号内 #", AdminYamlCommentAndQuoteClean);
+            Run("AUTO-ADM-012", "微博 SUB 过期导致 uid 为空且报错时修正为未登录", AdminWeiboExpiredDetection);
         }
 
         private static void ResetDdbotLogStatics()
@@ -513,6 +515,75 @@ namespace DDBOTManagerTests
             finally
             {
                 Net.NotifyCaptureForTest = null;
+                DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminYamlCommentAndQuoteClean()
+        {
+            string dir = Fixture("adm-yaml-clean");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+            File.WriteAllText(Path.Combine(dd, "application.yaml"),
+                "admin:\n" +
+                "  enable: true # 开关\n" +
+                "  addr: \"127.0.0.1:15631\"   # 监听地址；想从其它机器/手机访问改成 0.0.0.0:15631\n" +
+                "  token: \"tok#123\" # 保留引号内的井号\n",
+                Encoding.UTF8);
+            bool enabled; string baseUrl, token;
+            DdbotAdminApi.ReadAdminConfig(out enabled, out baseUrl, out token);
+            Assert(enabled, "带行尾注释的 enable: true 必须识别为 true");
+            Assert(baseUrl == "http://127.0.0.1:15631", "带引号和行尾注释的 addr 必须解析正确，实际=" + baseUrl);
+            Assert(token == "tok#123", "带引号的 token 必须保留内部 # 并剥离外部注释，实际=" + token);
+        }
+
+        private static void AdminWeiboExpiredDetection()
+        {
+            string dir = Fixture("adm-weibo-exp");
+            Reset(dir);
+            int port = FreePort();
+            int mode = 0; // 0=过期HTML报错且无uid, 1=真实在线且有uid
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string resp = mode == 0
+                        ? "{\"site\":\"weibo\",\"qrLogin\":true,\"loggedIn\":true,\"message\":\"SUB 已配置（取账号信息失败：invalid character '\\u003c' looking for beginning of value）\",\"mode\":\"login\"}"
+                        : "{\"site\":\"weibo\",\"qrLogin\":true,\"loggedIn\":true,\"uid\":\"12345678\",\"name\":\"微博测试号\",\"mode\":\"login\"}";
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "tok";
+
+                bool loggedIn; string name, msg, err;
+                Assert(DdbotAdminApi.GetPlatformAccount("weibo", out loggedIn, out name, out msg, out err), "应成功解析微博账号响应");
+                Assert(!loggedIn, "DDBOT 返回 loggedIn=true 但 uid 为空且报错取账号信息失败时，必须修正为 false");
+
+                mode = 1;
+                Assert(DdbotAdminApi.GetPlatformAccount("weibo", out loggedIn, out name, out msg, out err), "应成功解析在线微博响应");
+                Assert(loggedIn && name == "微博测试号", "uid 非空且无报错时必须维持 loggedIn=true");
+            }
+            finally
+            {
                 DdbotAdminApi.ResetForTest();
                 try { listener.Stop(); listener.Close(); } catch { }
             }
