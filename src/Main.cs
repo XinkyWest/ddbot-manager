@@ -212,17 +212,21 @@ namespace DDBOTManager
             titleAvatar = new PictureBox { Name = "TitleAvatar", Location = new Point(8, 3), Size = new Size(42, 42),
                 BackColor = NavBack, SizeMode = PictureBoxSizeMode.Zoom, Cursor = Cursors.Hand, AccessibleName = "当前形象，点击更换" };
             avatarMenu = new ContextMenuStrip();
+            avatarMenu.Renderer = new G.DarkMenuRenderer();
+            avatarMenu.BackColor = Card;
+            avatarMenu.ForeColor = Fg;
             string[] labels = { "04 白发 · 正常", "04 白发 · 睡眠", "06 红发 · 正常", "06 红发 · 睡眠" };
             for (int i = 0; i < AvatarChoices.Length; i++)
             {
                 string choice = AvatarChoices[i];
-                ToolStripMenuItem item = new ToolStripMenuItem(labels[i]) { Tag = choice };
+                ToolStripMenuItem item = new ToolStripMenuItem(labels[i]) { Tag = choice, ForeColor = Fg, BackColor = Card };
                 item.Click += delegate { if (!ApplyAvatar(choice, true)) MessageBox.Show("形象未更换：请检查配置是否可写，或重新获取完整的程序。", "更换形象失败"); };
                 avatarMenu.Items.Add(item);
             }
             Button change = new Button { Name = "ChangeAvatar", Text = "更换形象 ▾", Location = new Point(400, 8), Size = new Size(110, 30),
                 FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Fg, ContextMenuStrip = avatarMenu, AccessibleName = "更换形象" };
             change.FlatAppearance.BorderSize = 0;
+            change.FlatAppearance.MouseOverBackColor = NavHover;
             change.Click += delegate { avatarMenu.Show(change, new Point(0, change.Height)); };
             titleAvatar.Click += delegate { avatarMenu.Show(titleAvatar, new Point(0, titleAvatar.Height)); };
             titleBar.Controls.Add(titleAvatar); titleBar.Controls.Add(change);
@@ -1490,11 +1494,12 @@ namespace DDBOTManager
                 Label codeLbl = new Label();
                 codeLbl.Text = code;
                 codeLbl.Font = new Font("Consolas", 16f, FontStyle.Bold);
+                codeLbl.ForeColor = AccentSoft;
                 codeLbl.TextAlign = ContentAlignment.MiddleCenter;
                 codeLbl.Location = new Point(18, 62); codeLbl.Size = new Size(394, 36);
                 Label hint = new Label();
                 hint.Text = "用户码已复制到剪贴板。授权成功后本窗口会自动关闭。";
-                hint.ForeColor = Color.DimGray;
+                hint.ForeColor = FgDim;
                 hint.Location = new Point(18, 104); hint.Size = new Size(394, 24);
                 Button cancel = new Button();
                 cancel.Text = "取消";
@@ -1502,6 +1507,7 @@ namespace DDBOTManager
                 cancel.Location = new Point(163, 152);
                 cancel.Click += delegate { f.Close(); };
                 f.Controls.Add(l); f.Controls.Add(codeLbl); f.Controls.Add(hint); f.Controls.Add(cancel);
+                G.StyleDarkDialog(f);
                 int formGen = G.DevFlowGen;   // R16：记录创建代会话——旧窗延迟关闭不污染新会话
                 f.FormClosed += delegate
                 {
@@ -4015,10 +4021,12 @@ namespace DDBOTManager
                 yes.Text = "是"; yes.Size = new Size(110, 32); yes.Location = new Point(40, 104);
                 Button min = new Button();
                 min.Text = "最小化到托盘"; min.Size = new Size(140, 32); min.Location = new Point(190, 104);
+                min.BackColor = Accent; min.ForeColor = Color.White;
                 yes.Click += delegate { if (mem.Checked) { G.CfgSet("CloseAction", "exit"); } choice = "exit"; f.Close(); };
                 min.Click += delegate { if (mem.Checked) { G.CfgSet("CloseAction", "min"); } choice = "min"; f.Close(); };
                 FormClosed += (s, ev) => { if (choice == null) choice = null; };
                 f.Controls.Add(yes); f.Controls.Add(min);
+                G.StyleDarkDialog(f);
                 f.ShowDialog(this);
             }
             return choice;

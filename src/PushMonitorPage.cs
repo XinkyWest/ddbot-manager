@@ -125,6 +125,7 @@ namespace DDBOTManager
                 ForeColor = MainForm.Fg,
                 BackColor = MainForm.Card,
                 Text = "Cookie 过期自动续期（B站/微博）",
+                FlatStyle = FlatStyle.Flat,
                 Checked = (G.CfgGet("AutoRenewCookie") == "1")
             };
             autoRenewChk.CheckedChanged += delegate
@@ -189,6 +190,7 @@ namespace DDBOTManager
             pushFailOnly = new CheckBox
             {
                 Text = "仅看失败/跳过", Location = new Point(190, 9), AutoSize = true,
+                FlatStyle = FlatStyle.Flat,
                 ForeColor = MainForm.Fg, BackColor = MainForm.Card, Font = new Font("Microsoft YaHei UI", 9f)
             };
             pushFailOnly.CheckedChanged += delegate { RenderPushes(); };
@@ -290,6 +292,8 @@ namespace DDBOTManager
             Button btnAddSub = MakeBtn("添加订阅", 506, 8, 92);
             btnAddSub.BackColor = MainForm.Accent;
             btnAddSub.ForeColor = Color.White;
+            btnAddSub.FlatAppearance.BorderSize = 0;
+            btnAddSub.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
             btnAddSub.Click += delegate { OnAddSub(); };
             addBar.Controls.Add(btnAddSub);
 
@@ -348,11 +352,45 @@ namespace DDBOTManager
                 FullRowSelect = true,
                 GridLines = false,
                 MultiSelect = false,
+                OwnerDraw = true,
                 BorderStyle = BorderStyle.None,
                 BackColor = MainForm.Deep,
                 ForeColor = MainForm.Fg,
                 Font = new Font("Microsoft YaHei UI", 9f)
             };
+            lv.DrawColumnHeader += delegate(object s, DrawListViewColumnHeaderEventArgs e)
+            {
+                using (SolidBrush bg = new SolidBrush(MainForm.Card))
+                    e.Graphics.FillRectangle(bg, e.Bounds);
+                using (Pen pen = new Pen(MainForm.Line))
+                {
+                    e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+                    e.Graphics.DrawLine(pen, e.Bounds.Right - 1, e.Bounds.Top, e.Bounds.Right - 1, e.Bounds.Bottom);
+                }
+                Rectangle tr = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 8), e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, e.Header.Text, e.Font, tr, MainForm.FgDim,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            };
+            lv.DrawItem += delegate(object s, DrawListViewItemEventArgs e) { };
+            lv.DrawSubItem += delegate(object s, DrawListViewSubItemEventArgs e)
+            {
+                bool sel = (e.ItemState & ListViewItemStates.Selected) != 0;
+                using (SolidBrush bg = new SolidBrush(sel ? MainForm.Accent : MainForm.Deep))
+                    e.Graphics.FillRectangle(bg, e.Bounds);
+                Color tc = sel ? Color.White : MainForm.Fg;
+                string txt = e.SubItem.Text ?? "";
+                if (!sel && e.Header != null && e.Header.Text == "状态")
+                {
+                    if (txt.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0 || txt.Contains("失败") || txt.IndexOf("err", StringComparison.OrdinalIgnoreCase) >= 0)
+                        tc = MainForm.Danger;
+                    else if (txt.IndexOf("sent", StringComparison.OrdinalIgnoreCase) >= 0 || txt.Contains("成功") || txt.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0)
+                        tc = Color.FromArgb(97, 211, 156);
+                }
+                Rectangle tr = new Rectangle(e.Bounds.X + 6, e.Bounds.Y, Math.Max(1, e.Bounds.Width - 8), e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, txt, lv.Font, tr, tc,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            };
+            lv.HandleCreated += delegate { G.ApplyDarkThemeRecursive(lv); };
             foreach (var c in cols) lv.Columns.Add(c.Item1, c.Item2);
             return lv;
         }

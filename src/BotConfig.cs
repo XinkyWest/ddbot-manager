@@ -76,7 +76,13 @@ namespace DDBOTManager
             refreshAction = action;
             if (refreshQr != null) return;
             ClientSize = new Size(420, 508);
-            refreshQr = new Button { Name = "RefreshQr", Text = "重新获取二维码", Location = new Point(125, 470), Size = new Size(170, 28) };
+            refreshQr = new Button
+            {
+                Name = "RefreshQr", Text = "重新获取二维码", Location = new Point(125, 470), Size = new Size(170, 28),
+                FlatStyle = FlatStyle.Flat, BackColor = MainForm.Accent, ForeColor = Color.White
+            };
+            refreshQr.FlatAppearance.BorderSize = 0;
+            refreshQr.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
             refreshQr.Click += delegate
             {
                 refreshQr.Enabled = false;
@@ -123,11 +129,14 @@ namespace DDBOTManager
             StartPosition = FormStartPosition.CenterScreen;
             TopMost = false;
             Font = new Font("Microsoft Sans Serif", 9);
+            BackColor = MainForm.Card;
+            ForeColor = MainForm.Fg;
 
             tip = new Label();
             tip.Location = new Point(10, 8); tip.Size = new Size(400, 40);
             tip.Text = tipText;
-            tip.ForeColor = Color.Firebrick;
+            tip.ForeColor = MainForm.Fg;
+            tip.BackColor = MainForm.Card;
             tip.Font = new Font("Microsoft Sans Serif", 9, FontStyle.Bold);
             Controls.Add(tip);
 
@@ -140,16 +149,21 @@ namespace DDBOTManager
             statusLbl = new Label();
             statusLbl.Location = new Point(10, 402); statusLbl.Size = new Size(400, 22);
             statusLbl.Text = "等待二维码…";
-            statusLbl.ForeColor = Color.DimGray;
+            statusLbl.ForeColor = MainForm.FgDim;
+            statusLbl.BackColor = MainForm.Card;
             Controls.Add(statusLbl);
 
             Label hint = new Label();
             hint.Location = new Point(10, 428); hint.Size = new Size(400, 34);
             hint.Font = new Font("Microsoft Sans Serif", 8);
+            hint.ForeColor = MainForm.FgDim;
+            hint.BackColor = MainForm.Card;
             hint.Text = requireSettle
                 ? "扫码成功后本窗口会自动关闭；不需要扫码可直接点右上角 X 关闭。"
                 : "配置完成后本窗口会自动关闭；不需要配置可直接点右上角 X 关闭。";
             Controls.Add(hint);
+
+            HandleCreated += delegate { try { G.ApplyDarkWindow(Handle); G.ApplyDarkThemeRecursive(this); } catch { } };
 
             poll = new Timer();
             poll.Interval = 1000;
@@ -210,7 +224,7 @@ namespace DDBOTManager
                     statusLbl.Text = age >= 120
                         ? "当前二维码已失效，请点击刷新二维码重新扫码登录" + ScanTargetText()
                         : "二维码已就绪，请扫码";
-                    statusLbl.ForeColor = age >= 120 ? Color.Firebrick : Color.DimGray;
+                    statusLbl.ForeColor = age >= 120 ? MainForm.Danger : MainForm.FgDim;
                 }
             }
             catch { statusLbl.Text = "读取二维码失败：" ; }
@@ -277,7 +291,7 @@ namespace DDBOTManager
             if (Scanned) return;
             Scanned = true;
             statusLbl.Text = "✔ 扫码成功";
-            statusLbl.ForeColor = Color.Green;
+            statusLbl.ForeColor = Color.FromArgb(97, 211, 156);
             try { if (ClosedByScan != null) ClosedByScan(); } catch { }
             Timer t = new Timer();
             t.Interval = 900;
@@ -296,7 +310,7 @@ namespace DDBOTManager
             {
                 if (Scanned) return;
                 statusLbl.Text = "已扫码，请在手机上确认登录";
-                statusLbl.ForeColor = Color.DarkOrange;
+                statusLbl.ForeColor = Color.FromArgb(240, 185, 90);
             }
             catch { }
         }

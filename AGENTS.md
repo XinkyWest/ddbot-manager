@@ -123,3 +123,11 @@
 - **配置开关与推送监控操作区（`src/Util.cs` / `src/ConfigForm.cs` / `src/PushMonitorPage.cs`）**：新增 `AutoRenewCookie` 配置项（默认 `0`）、「推送监控」面板「Cookie 过期自动续期（B站/微博）」勾选框、「登录续期浏览器」按钮及「立即尝试续期」按钮。
 - **巡检闭环（`src/Main.cs`）**：`CheckSiteCookie` 在确认 Cookie 失效且开启 `AutoRenewCookie=1` 时先尝试自动续期并复验；成功则发【自动续期成功】纯文本通知，失败则无缝回落发送带二维码的【凭证失效】邮件。
 - **构建与验证**：`CookieRenew.cs` 已纳入 `src/build.bat`、`scripts/release.ps1`、`src/tests/run-tests.ps1`，版本号升至 `69.0.0.0`，新增 `AUTO-ADM-013`、`AUTO-ADM-014` 全部通过。
+
+## 2026-12-10 R70：全页面与弹窗 ALAS 深色主题配色统一
+- **深色主题工具（`src/Util.cs`）**：新增 `DarkMenuColorTable`、`DarkMenuRenderer`（`ContextMenuStrip` 菜单暗色自绘）以及 `G.StyleDarkDialog(Form)`（统一深色弹窗、标题栏、按钮、输入框、下拉框、`ListBox` 与 `CheckBox`）。
+- **页面与组件调色**：
+  - `src/CommandsPageUI.cs`：`prefix`/`search` 及动态输入 `TextBox`、`ComboBox`、`CheckBox` 统一改为 `MainForm.Deep`/`Card` + `FlatStyle.Flat`，占位提示改为 `FgDim`，错误色改为 `MainForm.Danger`。
+  - `src/PushMonitorPage.cs`：双 `ListView` 开启 `OwnerDraw` 自绘暗色列头与状态着色，复选框与「添加订阅」按钮悬停色对齐深色主题。
+  - `src/BotConfig.cs` / `src/SubsPage.cs` / `src/Main.cs` / `src/Onboarding.cs`：`QrPopup` 整体暗色化（保留二维码区白底）、`avatarMenu` 挂 `DarkMenuRenderer`、全部独立弹窗接入 `G.StyleDarkDialog`（保留平台状态圆点断言色 `97,211,156` / `IndianRed`）。
+- **验证与发布**：版本号升至 `70.0.0.0`，新增 `AUTO-ADM-015` 主题回归用例。

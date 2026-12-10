@@ -60,7 +60,12 @@ namespace DDBOTManager
                 ForeColor = MainForm.FgDim
             });
             head.Controls.Add(new Label { Text = "前缀", Location = new Point(18, 56), Size = new Size(34, 20), ForeColor = MainForm.FgDim });
-            prefix = new TextBox { Location = new Point(54, 54), Size = new Size(40, 22), Text = CommandBuilder.Prefix, TextAlign = HorizontalAlignment.Center };
+            prefix = new TextBox
+            {
+                Location = new Point(54, 54), Size = new Size(40, 22),
+                Text = CommandBuilder.Prefix, TextAlign = HorizontalAlignment.Center,
+                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
+            };
             prefix.TextChanged += delegate
             {
                 string err;
@@ -68,7 +73,11 @@ namespace DDBOTManager
                 Refresh1();
             };
             head.Controls.Add(prefix);
-            search = new TextBox { Location = new Point(300, 54), Size = new Size(240, 22) };
+            search = new TextBox
+            {
+                Location = new Point(300, 54), Size = new Size(240, 22),
+                BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
+            };
             Cue(search, "搜索命令 / 用途");
             search.TextChanged += delegate { Relayout(); };
             head.Controls.Add(search);
@@ -88,6 +97,8 @@ namespace DDBOTManager
             ScrollLayout();
             Relayout();
             Refresh1();
+            G.ApplyDarkThemeRecursive(this);
+            HandleCreated += delegate { G.ApplyDarkThemeRecursive(this); };
         }
 
         /// R40：按 head.Bottom / status.Top 显式定位滚动区（不依赖 Dock 处理顺序）
@@ -109,7 +120,7 @@ namespace DDBOTManager
             var l = new Label
             {
                 Text = cue,
-                ForeColor = Color.Gray,
+                ForeColor = MainForm.FgDim,
                 BackColor = t.BackColor,
                 AutoSize = false,
                 Location = new Point(2, 3),
@@ -131,14 +142,28 @@ namespace DDBOTManager
 
         TextBox Input(int w, string def, string cue)
         {
-            var t = new TextBox { Size = new Size(w, 24), Text = def ?? "" };
+            var t = new TextBox
+            {
+                Size = new Size(w, 24),
+                Text = def ?? "",
+                BackColor = MainForm.Deep,
+                ForeColor = MainForm.Fg,
+                BorderStyle = BorderStyle.FixedSingle
+            };
             if (!string.IsNullOrEmpty(cue)) Cue(t, cue);
             return t;
         }
 
         ComboBox Combo(int w, string[] items, int sel)
         {
-            var c = new ComboBox { Size = new Size(w, 24), DropDownStyle = ComboBoxStyle.DropDownList };
+            var c = new ComboBox
+            {
+                Size = new Size(w, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = MainForm.Deep,
+                ForeColor = MainForm.Fg,
+                FlatStyle = FlatStyle.Flat
+            };
             c.Items.AddRange(items);
             if (items.Length > 0) c.SelectedIndex = Math.Max(0, Math.Min(sel, items.Length - 1));
             return c;
@@ -146,7 +171,14 @@ namespace DDBOTManager
 
         CheckBox Chk(int w, string text)
         {
-            return new CheckBox { Size = new Size(w, 22), Text = text, ForeColor = MainForm.Fg };
+            return new CheckBox
+            {
+                Size = new Size(w, 22),
+                Text = text,
+                ForeColor = MainForm.Fg,
+                BackColor = MainForm.Card,
+                FlatStyle = FlatStyle.Flat
+            };
         }
 
         void EnsureHead(string section)
@@ -190,6 +222,7 @@ namespace DDBOTManager
                 ForeColor = Color.White
             };
             copy.FlatAppearance.BorderSize = 0;
+            copy.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
             line.Controls.Add(copy);
 
             var row = new Row { Section = section, Title = title, Keywords = keywords, Build = build, Error = error, Inputs = inputs, Preview = prev, Copy = copy, Line = line };
@@ -210,7 +243,7 @@ namespace DDBOTManager
             string cmd = r.Build();
             if (string.IsNullOrEmpty(cmd))
             {
-                r.Preview.ForeColor = Color.IndianRed;
+                r.Preview.ForeColor = MainForm.Danger;
                 r.Preview.Text = r.Error() ?? "参数不完整";
                 status.Text = "未生成：请先补齐参数";
                 return;
@@ -224,7 +257,7 @@ namespace DDBOTManager
             }
             catch (Exception ex)
             {
-                r.Preview.ForeColor = Color.IndianRed;
+                r.Preview.ForeColor = MainForm.Danger;
                 r.Preview.Text = "复制失败：" + ex.Message;
             }
         }

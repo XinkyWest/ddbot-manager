@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Management;
@@ -756,6 +757,133 @@ namespace DDBOTManager
                 foreach (Control ch in c.Controls) walk(ch);
             };
             try { walk(root); } catch { }
+        }
+
+        public class DarkMenuColorTable : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return MainForm.Card; } }
+            public override Color ImageMarginGradientBegin { get { return MainForm.Card; } }
+            public override Color ImageMarginGradientMiddle { get { return MainForm.Card; } }
+            public override Color ImageMarginGradientEnd { get { return MainForm.Card; } }
+            public override Color MenuBorder { get { return MainForm.Line; } }
+            public override Color MenuItemBorder { get { return MainForm.Line; } }
+            public override Color MenuItemSelected { get { return MainForm.NavHover; } }
+            public override Color MenuItemSelectedGradientBegin { get { return MainForm.NavHover; } }
+            public override Color MenuItemSelectedGradientEnd { get { return MainForm.NavHover; } }
+            public override Color MenuItemPressedGradientBegin { get { return MainForm.NavHover; } }
+            public override Color MenuItemPressedGradientMiddle { get { return MainForm.NavHover; } }
+            public override Color MenuItemPressedGradientEnd { get { return MainForm.NavHover; } }
+            public override Color MenuStripGradientBegin { get { return MainForm.Card; } }
+            public override Color MenuStripGradientEnd { get { return MainForm.Card; } }
+            public override Color SeparatorDark { get { return MainForm.Line; } }
+            public override Color SeparatorLight { get { return MainForm.Line; } }
+            public override Color CheckBackground { get { return MainForm.Accent; } }
+            public override Color CheckSelectedBackground { get { return MainForm.Accent; } }
+            public override Color CheckPressedBackground { get { return MainForm.Accent; } }
+        }
+
+        public class DarkMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public DarkMenuRenderer() : base(new DarkMenuColorTable())
+            {
+                RoundedEdges = false;
+            }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = e.Item != null && !e.Item.Enabled ? MainForm.FgDim : MainForm.Fg;
+                base.OnRenderItemText(e);
+            }
+        }
+
+        /// <summary>统一对弹窗 Form 及其常见子控件应用 ALAS 深色主题与沉浸式暗色标题栏。</summary>
+        public static void StyleDarkDialog(Form f)
+        {
+            if (f == null || f.IsDisposed) return;
+            f.BackColor = MainForm.Card;
+            f.ForeColor = MainForm.Fg;
+            Action<Control> walk = null;
+            walk = delegate(Control c)
+            {
+                if (c is Panel || c is GroupBox || c is TabPage)
+                {
+                    c.BackColor = MainForm.Card;
+                    c.ForeColor = MainForm.Fg;
+                }
+                else if (c is TextBox)
+                {
+                    TextBox tb = (TextBox)c;
+                    tb.BackColor = MainForm.Deep;
+                    tb.ForeColor = MainForm.Fg;
+                    tb.BorderStyle = BorderStyle.FixedSingle;
+                }
+                else if (c is ListBox)
+                {
+                    ListBox lb = (ListBox)c;
+                    lb.BackColor = MainForm.Deep;
+                    lb.ForeColor = MainForm.Fg;
+                    lb.BorderStyle = BorderStyle.FixedSingle;
+                }
+                else if (c is ComboBox)
+                {
+                    ComboBox cb = (ComboBox)c;
+                    cb.BackColor = MainForm.Deep;
+                    cb.ForeColor = MainForm.Fg;
+                    cb.FlatStyle = FlatStyle.Flat;
+                }
+                else if (c is CheckBox)
+                {
+                    CheckBox ck = (CheckBox)c;
+                    ck.BackColor = MainForm.Card;
+                    ck.ForeColor = MainForm.Fg;
+                    ck.FlatStyle = FlatStyle.Flat;
+                }
+                else if (c is Button)
+                {
+                    Button b = (Button)c;
+                    b.FlatStyle = FlatStyle.Flat;
+                    if (b.BackColor == MainForm.Accent)
+                    {
+                        b.FlatAppearance.BorderSize = 0;
+                        b.ForeColor = Color.White;
+                        b.FlatAppearance.MouseOverBackColor = MainForm.AccentSoft;
+                    }
+                    else if (b.BackColor == MainForm.Danger)
+                    {
+                        b.FlatAppearance.BorderSize = 0;
+                        b.ForeColor = Color.White;
+                        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(230, 120, 110);
+                    }
+                    else
+                    {
+                        b.BackColor = MainForm.Deep;
+                        b.ForeColor = MainForm.Fg;
+                        b.FlatAppearance.BorderSize = 1;
+                        b.FlatAppearance.BorderColor = MainForm.Line;
+                        b.FlatAppearance.MouseOverBackColor = MainForm.NavHover;
+                    }
+                }
+                else if (c is Label)
+                {
+                    if (c.Width > 14 || c.Height > 14)
+                    {
+                        if (c.BackColor == SystemColors.Control || c.BackColor == Color.Transparent)
+                            c.BackColor = MainForm.Card;
+                        if (c.ForeColor == SystemColors.ControlText || c.ForeColor == Color.Black)
+                            c.ForeColor = MainForm.Fg;
+                    }
+                }
+                foreach (Control ch in c.Controls) walk(ch);
+            };
+            try { walk(f); } catch { }
+            f.HandleCreated += delegate
+            {
+                try { ApplyDarkWindow(f.Handle); ApplyDarkThemeRecursive(f); } catch { }
+            };
+            if (f.IsHandleCreated)
+            {
+                try { ApplyDarkWindow(f.Handle); ApplyDarkThemeRecursive(f); } catch { }
+            }
         }
 
         // UI 线程调度

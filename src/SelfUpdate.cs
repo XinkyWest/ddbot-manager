@@ -15,8 +15,8 @@ using System.Threading;
 //   ④ 失败一律静默：只写日志，不弹窗、不阻塞 UI；所有网络都在后台线程（radio：绝不碰 UI 线程）。
 // R66.1（2026-12-08，用户「为什么还叫 beta」）：程序改名 DDBOTManager.exe + 版本资源去 Beta（66.0.0.0）；
 //   旧名 DDBOTManagerBeta.exe 走迁移（改名保留 *_prev-<ts>.exe，不删用户旧程序）。
-[assembly: System.Reflection.AssemblyVersion("69.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("69.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("70.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("70.0.0.0")]
 [assembly: System.Reflection.AssemblyTitle("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyProduct("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyDescription("DDBOT / NapCat 保活与掉线通知管理器")]

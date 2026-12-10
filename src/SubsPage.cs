@@ -385,7 +385,7 @@ namespace DDBOTManager
             Label t1s = new Label();
             t1s.Location = new Point(12, 24); t1s.Size = new Size(180, 20);
             t1s.Text = twOn ? "当前状态：已启用" : "当前状态：未启用";
-            t1s.ForeColor = twOn ? Color.ForestGreen : Color.Gray;
+            t1s.ForeColor = twOn ? Color.FromArgb(97, 211, 156) : MainForm.FgDim;
             g1.Controls.Add(t1s);
             Label t1h = new Label();
             t1h.Location = new Point(12, 50); t1h.Size = new Size(120, 20);
@@ -416,7 +416,7 @@ namespace DDBOTManager
             Label t2s = new Label();
             t2s.Location = new Point(12, 24); t2s.Size = new Size(200, 20);
             t2s.Text = tcOn ? "当前状态：已配置 clientId/clientSecret" : "当前状态：未配置";
-            t2s.ForeColor = tcOn ? Color.ForestGreen : Color.Gray;
+            t2s.ForeColor = tcOn ? Color.FromArgb(97, 211, 156) : MainForm.FgDim;
             g2.Controls.Add(t2s);
             Label t2h = new Label();
             t2h.Location = new Point(12, 52); t2h.Size = new Size(110, 20);
@@ -474,7 +474,7 @@ namespace DDBOTManager
                 repaint();
                 t1b.Text = BotConfig.HasSection("twitter") ? "停用" : "启用";
                 t1s.Text = BotConfig.HasSection("twitter") ? "当前状态：已启用" : "当前状态：未启用";
-                t1s.ForeColor = BotConfig.HasSection("twitter") ? Color.ForestGreen : Color.Gray;
+                t1s.ForeColor = BotConfig.HasSection("twitter") ? Color.FromArgb(97, 211, 156) : MainForm.FgDim;
             };
             t2open.Click += delegate { try { Process.Start("https://twitcasting.tv/developer.php"); } catch { } };
             t2b.Click += delegate
@@ -498,6 +498,7 @@ namespace DDBOTManager
 
             Button ok = new Button();
             ok.Location = new Point(10, 352); ok.Size = new Size(160, 30); ok.Text = "完成";
+            ok.BackColor = MainForm.Accent; ok.ForeColor = Color.White;
             ok.Click += delegate { dlg.Close(); };
             dlg.Controls.Add(ok);
             Button cancel = new Button();
@@ -505,6 +506,7 @@ namespace DDBOTManager
             cancel.Click += delegate { dlg.Close(); };
             dlg.Controls.Add(cancel);
             dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+            G.StyleDarkDialog(dlg);
             dlg.ShowDialog();
         }
 
@@ -574,6 +576,7 @@ namespace DDBOTManager
                     button.BackColor = MainForm.Deep; button.ForeColor = MainForm.Fg;
                 }
                 login.BackColor = MainForm.Accent;
+                G.StyleDarkDialog(form);
                 login.Click += delegate
                 {
                     if (!ConfirmLoginAction("将清除 " + name + " 的旧登录凭据并重启 DDBOT 获取二维码，继续？")) return;
@@ -749,6 +752,7 @@ namespace DDBOTManager
             {
                 try { decorate(d); } catch (Exception ex) { G.Log("追加控件失败（已跳过）：" + Util.L10N(ex.Message)); }
             }
+            G.StyleDarkDialog(d);
             d.ShowDialog();
         }
     }
@@ -814,8 +818,10 @@ namespace DDBOTManager
             d.Controls.Add(close);
             Button toSub = new Button(); toSub.Location = new Point(210, 476); toSub.Size = new Size(160, 30);
             toSub.Text = "去『机器人订阅』页";
+            toSub.BackColor = MainForm.Accent; toSub.ForeColor = Color.White;
             toSub.Click += delegate { d.Close(); ConfigForm.SelectSubPage(); };
             d.Controls.Add(toSub);
+            G.StyleDarkDialog(d);
             d.ShowDialog();
         }
     }

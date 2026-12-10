@@ -165,6 +165,7 @@ namespace DDBOTManager
                 f.Controls.Add(l);
                 Button yes = new Button();
                 yes.Text = "是"; yes.Size = new Size(110, 32); yes.Location = new Point(20, 52);
+                yes.BackColor = MainForm.Accent; yes.ForeColor = Color.White;
                 Button no = new Button();
                 no.Text = "否"; no.Size = new Size(110, 32); no.Location = new Point(150, 52);
                 Button txt = new Button();
@@ -174,6 +175,7 @@ namespace DDBOTManager
                 no.Click += delegate { res = DialogResult.No; f.Close(); };
                 txt.Click += delegate { res = DialogResult.Retry; f.Close(); };
                 f.Controls.Add(yes); f.Controls.Add(no); f.Controls.Add(txt);
+                G.StyleDarkDialog(f);
                 f.ShowDialog();
                 if (res == DialogResult.Yes) { AskHave(); return; }
                 if (res == DialogResult.Retry) { Guide.Show(); Finish(null); return; }
@@ -1268,6 +1270,7 @@ namespace DDBOTManager
             // R19（Codex 复现：旧气泡回调推进新代次）：旧无守卫处理器已移除——
             // 每个按钮只保留下方带代次/步骤校验的一条处理器，导航/GuideDismissed 前先核验。
             f.Controls.Add(prev); f.Controls.Add(ok); f.Controls.Add(next);
+            G.StyleDarkDialog(f);
             // 非模态：气泡与二维码窗并存（用户可一边看指引一边扫码）；关闭时复位 guideOpen
             int genAt = TutorialGen;
             Step stepAt = step;
@@ -1654,6 +1657,7 @@ namespace DDBOTManager
                 copy.Click += delegate { try { Clipboard.SetText("/whosyourdaddy"); } catch { } };
                 done.Click += delegate { ownerConfirmed = true; f.Close(); };
                 f.Controls.Add(copy); f.Controls.Add(done);
+                G.StyleDarkDialog(f);
                 f.ShowDialog();
             }
             if (!ownerConfirmed)

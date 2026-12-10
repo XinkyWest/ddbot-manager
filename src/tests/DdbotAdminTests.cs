@@ -29,6 +29,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-012", "微博 SUB 过期导致 uid 为空且报错时修正为未登录", AdminWeiboExpiredDetection);
             Run("AUTO-ADM-013", "CookieRenew 自动写入 YAML 并触发热重载且日志零明文", AdminCookieRenewAndReload);
             Run("AUTO-ADM-014", "CheckSiteCookie 开启自动续期后成功通知与失败回落二维码闭环", AdminCheckSiteCookieAutoRenewLoop);
+            Run("AUTO-ADM-015", "ALAS 深色主题全页面/弹窗/表头/菜单配色一致性回归", AdminDarkThemeAudit);
         }
 
         private static void ResetDdbotLogStatics()
@@ -755,6 +756,65 @@ namespace DDBOTManagerTests
                 Net.NotifyCaptureForTest = null;
                 DdbotAdminApi.ResetForTest();
                 try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminDarkThemeAudit()
+        {
+            string dir = Fixture("adm-dark-theme");
+            Reset(dir);
+
+            using (var cmd = new CommandsPage())
+            {
+                var foundTb = new List<TextBox>();
+                var foundCb = new List<ComboBox>();
+                Action<Control> walk = null;
+                walk = delegate(Control c)
+                {
+                    if (c is TextBox) foundTb.Add((TextBox)c);
+                    else if (c is ComboBox) foundCb.Add((ComboBox)c);
+                    foreach (Control ch in c.Controls) walk(ch);
+                };
+                walk(cmd);
+                Assert(foundTb.Count > 0 && foundCb.Count > 0, "CommandsPage 必须包含输入与下拉控件");
+                foreach (TextBox tb in foundTb)
+                    Assert(tb.BackColor == MainForm.Deep && (tb.ForeColor == MainForm.Fg || tb.ForeColor == MainForm.FgDim), "命令定制页输入框必须使用 Deep/Fg(或FgDim) 配色");
+                foreach (ComboBox cb in foundCb)
+                    Assert(cb.BackColor == MainForm.Deep && cb.ForeColor == MainForm.Fg && cb.FlatStyle == FlatStyle.Flat, "命令定制页下拉框必须使用 Flat+Deep/Fg 配色");
+            }
+
+            string qr = Path.Combine(dir, "qr.png");
+            File.WriteAllBytes(qr, MakeTestPng(0x01));
+            using (var pop = new QrPopup("测试扫码", qr, "提示", false))
+            {
+                pop.ConfigureRefresh(delegate { return true; });
+                PictureBox pic = (PictureBox)typeof(QrPopup).GetField("pic", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pop);
+                Button btn = (Button)typeof(QrPopup).GetField("refreshQr", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(pop);
+                Assert(pop.BackColor == MainForm.Card && pop.ForeColor == MainForm.Fg, "QrPopup 窗体必须使用 Card/Fg 暗色主题");
+                Assert(pic.BackColor == Color.White, "二维码图像区必须保持白底以确保可扫");
+                Assert(btn != null && btn.FlatStyle == FlatStyle.Flat && btn.BackColor == MainForm.Accent, "QrPopup 刷新按钮必须使用 Accent 紫扁平样式");
+            }
+
+            using (var form = new MainForm(true))
+            {
+                var menu = (ContextMenuStrip)typeof(MainForm).GetField("avatarMenu", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                Assert(menu != null && menu.Renderer is G.DarkMenuRenderer && menu.BackColor == MainForm.Card, "头像菜单必须绑定 DarkMenuRenderer 与 Card 背景色");
+
+                form.OpenPushMonitorPage();
+                var pushPage = (PushMonitorPage)typeof(MainForm).GetField("pushPage", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                var lvs = new List<ListView>();
+                var cks = new List<CheckBox>();
+                Action<Control> walkPush = null;
+                walkPush = delegate(Control c)
+                {
+                    if (c is ListView) lvs.Add((ListView)c);
+                    else if (c is CheckBox) cks.Add((CheckBox)c);
+                    foreach (Control ch in c.Controls) walkPush(ch);
+                };
+                walkPush(pushPage);
+                Assert(lvs.Count == 2 && lvs[0].OwnerDraw && lvs[1].OwnerDraw, "推送监控双 ListView 必须开启 OwnerDraw 以消除白表头");
+                foreach (CheckBox ck in cks)
+                    Assert(ck.FlatStyle == FlatStyle.Flat && ck.BackColor == MainForm.Card, "推送监控复选框必须使用 Flat+Card 配色");
             }
         }
     }
