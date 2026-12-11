@@ -166,3 +166,14 @@
   - 修复「命令定制」卡片 `ContentWidth` 停留在初始 520px 导致左贴边右空大片的问题，统一左右 18px 留白、实时铺满与圆角卡片。
   - 「推送监控」摘要隐藏 0 订阅平台；新增多维组合筛选（「推送流水」支持平台+类型+群号+状态+搜索；「订阅管理」支持平台+群号+类型+主播/ID 搜索）及任意列头点击升降序排序，调宽 `类型` 列解决 `li...` 截断。
 - **验证与发布**：版本号升至 `72.0.0.0`，更新 `AUTO-ADM-005`/`015`、`UiPolishRegressionTests` 并新增 `AUTO-ADM-016`/`017`，经全页实拍复验、远端 CI 构建发布并通过 Lighthouse 直接升级实例 `lhins-5q49tl4b`。
+
+## 2026-12-11 R73：修复 QQ 掉线重启期间假【上线通知】与连续双发（已部署 `lhins-5q49tl4b`）
+- **根因定位（2026-12-11 12:48–12:49 线上日志实锤）**：
+  1. `12:48:24` QQ 被踢下线，NapCat 重启 Worker（`12:48:28`），WebUI 短暂不可达使 `NapCatApi.Probe` 落回 `ST_UNKNOWN`（`Available = false`），`OnlineAny()` 降级读 DDBOT 日志；
+  2. `DdbotLog.BotOnlineNowRaw` 漏判 DDBOT `module="wsclient"` 的 `Read error: ... wsarecv: An existing connection was forcibly closed` 及 `WebSocket 服务端已启动` 重启边界，跨天穿透回 `2026-12-10.log` 读到前日 `bot 已上线`，于 `12:48:36` 误发第 1 封【上线通知】；
+  3. `12:48:41` 再次确认离线进入 `NapCatQrRecover`，`12:49:42–46` 自动重启 NapCat 期间 WebUI 再次暂不可达，`12:49:51` 再次穿透日志读到前日上线记录，误发第 2 封【上线通知】并错误清空 `QrOutageSince` / 关闭扫码窗。
+- **修复内容**：
+  - `src/Util.cs`（`DdbotLog`）：新增 `IsOfflineLogLine` / `ScanLinesForOnline`，识别 `wsclient` 的 `Read error`/`wsarecv`/`forcibly closed` 及 `WebSocket 服务端已启动` 边界；命中边界立即返回 `false` 阻断跨天回溯；`DdbotAdminApi.OneBotOnline == false` 时直接判离线。
+  - `src/Util.cs`（`NapCatApi`）：新增 `everAvailable`（连通过 WebUI 即置 `true`，`webui.json` 缺失时清零）；`Available == false` 且 `everAvailable == true`（重启/瞬断期间）时 `OnlineAny()` / `ScannedAny()` 保守返回 `false`，不再回落历史日志误报上线。
+  - `src/Main.cs`（`TickNapCatSession`）：新增 `DdbotAdminApi.OneBotOnline == false` 拦阻与 60 秒防重复发信冷却 `lastQqOnlineNotifyAt`。
+- **验证与发布**：版本号升至 `73.0.0.0`，新增 `AUTO-ADM-018..020`（定向 `AUTO-ADM`/`QRN`/`SES`/`OL`/`R31` 全绿）；经 GitHub Actions 编译测试发布 `r73-20261211` 并同步升级线上服务器。

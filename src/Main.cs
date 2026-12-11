@@ -1769,6 +1769,7 @@ namespace DDBOTManager
         }
 
         private bool? lastQqOnlineState = null;
+        private DateTime? lastQqOnlineNotifyAt = null;
 
         /// R09：登录成功后回填机器人 QQ 号（后台线程取，UI 线程写）。
         /// 🔴 必须落盘：G.CfgSet 只改内存，不调 SaveCfg 等于没保存；
@@ -1796,11 +1797,23 @@ namespace DDBOTManager
                 if (recoveredFromOffline && G.CfgGet("NativeOnlineNotify") != "0"
                     && (!string.IsNullOrEmpty(G.CfgGet("NotifyTo")) || Net.NotifyCaptureForTest != null))
                 {
-                    string qq = G.CfgGet("NapCatQQ");
-                    string qqPart = string.IsNullOrEmpty(qq) ? "" : ("\n机器人QQ：" + qq);
-                    Net.SendNotifyAsync("【上线通知】QQ 机器人已上线",
-                        "来源：DDBOT 管理器监控\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + qqPart +
-                        "\n现象：NapCat QQ 已登录并连接成功，机器人恢复在线运行。");
+                    if (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == false)
+                    {
+                        G.Log("DDBOT OneBot WS 尚未就绪，暂缓发送【上线通知】");
+                    }
+                    else if (lastQqOnlineNotifyAt != null && (DateTime.Now - lastQqOnlineNotifyAt.Value).TotalSeconds < 60)
+                    {
+                        G.Log("上线通知 60 秒冷却中，跳过重复发送");
+                    }
+                    else
+                    {
+                        lastQqOnlineNotifyAt = DateTime.Now;
+                        string qq = G.CfgGet("NapCatQQ");
+                        string qqPart = string.IsNullOrEmpty(qq) ? "" : ("\n机器人QQ：" + qq);
+                        Net.SendNotifyAsync("【上线通知】QQ 机器人已上线",
+                            "来源：DDBOT 管理器监控\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + qqPart +
+                            "\n现象：NapCat QQ 已登录并连接成功，机器人恢复在线运行。");
+                    }
                 }
                 if (!napQqFilled && !napQqPending && (napQqRetryAt == null || DateTime.Now >= napQqRetryAt.Value))
                 {

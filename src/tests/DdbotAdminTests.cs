@@ -32,6 +32,9 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-015", "ALAS 深色主题全页面/弹窗/表头/菜单配色一致性回归", AdminDarkThemeAudit);
             Run("AUTO-ADM-016", "R72 维护锁与椭圆开关组件及主页开机启动开关状态回归", AdminMaintenanceAndToggles);
             Run("AUTO-ADM-017", "R72 推送监控多维组合过滤/排序与订阅摘要去零回归", AdminPushMultiFilterAndSort);
+            Run("AUTO-ADM-018", "R73 DDBOT日志wsclient断连与重启边界识别防历史误判", AdminWsClientOfflineLogBoundary);
+            Run("AUTO-ADM-019", "R73 NapCat曾连通WebUI期间重启不可达禁止回落历史日志发假上线邮件", AdminNapCatEverAvailableGuard);
+            Run("AUTO-ADM-020", "R73 TickNapCatSession上线通知60秒防重与Admin离线拦截", AdminOnlineNotifyCooldownAndGuard);
         }
 
         private static void ResetDdbotLogStatics()
@@ -903,6 +906,102 @@ namespace DDBOTManagerTests
             Assert(sById.Count == 2 && sById[0].GroupCode == 2002, "同一主播ID按群号降序过滤排序必须准确");
             var sByGroupType = PushMonitorPage.FilterAndSortSubs(subs, "bilibili", "2002", "news", "", -1, true);
             Assert(sByGroupType.Count == 1 && sByGroupType[0].Type == "news", "按平台+群号+类型多维过滤必须精准命中 1 条");
+        }
+
+        private static void AdminWsClientOfflineLogBoundary()
+        {
+            Assert(DdbotLog.IsOfflineLogLine("time=\"2026-12-11T12:48:29+08:00\" level=\"error\" msg=\"Read error: read tcp 127.0.0.1:15630->127.0.0.1:57595: wsarecv: An existing connection was forcibly closed by the remote host.\" module=\"wsclient\""),
+                "必须识别 wsclient wsarecv Read error 为下线边界");
+            Assert(DdbotLog.IsOfflineLogLine("time=\"2026-12-11T13:16:23+08:00\" level=\"info\" msg=\"WebSocket 服务端已启动：ws://127.0.0.1:15630/\" module=\"wsclient\""),
+                "必须识别 WebSocket 服务端已启动 为进程重启边界");
+            Assert(DdbotLog.IsOfflineLogLine("time=\"2026-12-11T12:00:00+08:00\" level=\"info\" msg=\"bot 已下线：3849080455\""),
+                "必须识别中文 bot 已下线");
+
+            string[] lines = new string[]
+            {
+                "time=\"2026-12-11T10:00:00+08:00\" level=\"info\" msg=\"bot 已上线：3849080455\" module=\"messenger\"",
+                "time=\"2026-12-11T12:48:29+08:00\" level=\"error\" msg=\"Read error: read tcp 127.0.0.1:15630->127.0.0.1:57595: wsarecv: An existing connection was forcibly closed by the remote host.\" module=\"wsclient\""
+            };
+            bool hitBoundary;
+            string uin;
+            bool ok = DdbotLog.ScanLinesForOnline(lines, out hitBoundary, out uin);
+            Assert(!ok && hitBoundary, "wsclient Read error 出现在 bot 已上线之后时必须判定离线且标记 hitOfflineBoundary");
+        }
+
+        private static void AdminNapCatEverAvailableGuard()
+        {
+            string dir = Fixture("adm-napcat-ever");
+            Reset(dir);
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                NapCatApi.EverAvailable = true; // 模拟此前已连通 WebUI，当前重启中 state == ST_UNKNOWN
+
+                Assert(!NapCatApi.OnlineAny(), "曾连通 WebUI 在重启不可达期间 OnlineAny 必须保守返回 false");
+                Assert(!NapCatApi.ScannedAny(), "曾连通 WebUI 在重启不可达期间 ScannedAny 必须保守返回 false");
+
+                G.QrOutageSince = DateTime.Now.AddSeconds(-30);
+                G.CfgSet("NativeOnlineNotify", "1");
+                var sent = new List<string>();
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c) { sent.Add(t); };
+
+                using (var form = new MainForm(true))
+                {
+                    bool filled = form.TickNapCatSession();
+                    Assert(!filled, "EverAvailable 期间 TickNapCatSession 不应触发在线回填");
+                }
+                Assert(sent.Count == 0, "EverAvailable 期间绝对不得发出假上线通知，实际：" + sent.Count);
+                Assert(G.QrOutageSince != null, "EverAvailable 期间不得误清掉线计时 QrOutageSince");
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = null;
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                G.QrOutageSince = null;
+            }
+        }
+
+        private static void AdminOnlineNotifyCooldownAndGuard()
+        {
+            string dir = Fixture("adm-online-cool");
+            Reset(dir);
+            bool online = false;
+            var sent = new List<string>();
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                G.CfgSet("NativeOnlineNotify", "1");
+                NapCatApi.OnlineOverride = delegate { return online; };
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c) { sent.Add(t); };
+
+                using (var form = new MainForm(true))
+                {
+                    // 先掉线 -> 第一次上线：发 1 封【上线通知】
+                    online = false;
+                    form.TickNapCatSession();
+                    online = true;
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 1 && sent[0].IndexOf("上线通知", StringComparison.Ordinal) >= 0,
+                        "首次恢复在线应发出 1 封上线通知，实际：" + sent.Count);
+
+                    // 60s 内再次闪烁掉线 -> 上线：应被冷却抑制，不再发第 2 封
+                    online = false;
+                    form.TickNapCatSession();
+                    online = true;
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 1, "60 秒冷却期内再次上线必须跳过重复发送，实际：" + sent.Count);
+                }
+            }
+            finally
+            {
+                NapCatApi.OnlineOverride = null;
+                Net.NotifyCaptureForTest = null;
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+            }
         }
     }
 }

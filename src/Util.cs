@@ -2193,6 +2193,57 @@ namespace DDBOTManager
             return onlineCacheVal;
         }
 
+        internal static bool IsOfflineLogLine(string ln)
+        {
+            if (string.IsNullOrEmpty(ln)) return false;
+            if (ln.Contains("WebSocket client disconnected") || ln.Contains("bot offline") || ln.Contains("Bot offline"))
+                return true;
+            if (ln.Contains("bot 已下线") || ln.Contains("BOT已下线") || ln.Contains("机器人已下线") || ln.Contains("WebSocket 客户端已断开"))
+                return true;
+            if ((ln.Contains("module=\"wsclient\"") || ln.Contains("wsclient")) &&
+                (ln.Contains("Read error:") || ln.Contains("wsarecv:") || ln.Contains("forcibly closed") ||
+                 ln.Contains("unexpected EOF") || ln.Contains("已断开") || ln.Contains("close ")))
+                return true;
+            // DDBOT 进程重启后新的服务端监听日志：之前的 bot 已上线属于上一个进程实例，不得跨重启继承
+            if (ln.Contains("WebSocket 服务端已启动"))
+                return true;
+            return false;
+        }
+
+        internal static bool ScanLinesForOnline(string[] lines, out bool hitOfflineBoundary, out string uin)
+        {
+            hitOfflineBoundary = false;
+            uin = "";
+            if (lines == null || lines.Length == 0) return false;
+            bool online = false;
+            int scanned = 0;
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                string ln = lines[i];
+                if (string.IsNullOrEmpty(ln)) continue;
+                // 明确的下线或重启边界事件：若还没遇到上线，就判定离线并阻断继续回溯更早日志；已上线则到此为止
+                if (IsOfflineLogLine(ln))
+                {
+                    if (!online) { hitOfflineBoundary = true; return false; }
+                    break;
+                }
+                if (ln.Contains("Bot online:") || ln.Contains("Bot reconnected") ||
+                    ln.Contains("bot 已上线") || ln.Contains("BOT已上线"))
+                {
+                    online = true;
+                    if (uin.Length == 0)
+                    {
+                        Match m = Regex.Match(ln, @"(?:Bot online:|bot\s*已上线[：:])\s*(\d{5,12})", RegexOptions.IgnoreCase);
+                        if (m.Success) uin = m.Groups[1].Value;
+                    }
+                    if (uin.Length > 0) break;   // 已拿到 QQ 号，无需再回溯
+                    scanned++;
+                    if (scanned > 50) break;
+                }
+            }
+            return online;
+        }
+
         private static bool BotOnlineNowRaw(out string uin)
         {
             uin = "";
@@ -2201,6 +2252,8 @@ namespace DDBOTManager
                 // DDBOT 没在跑就一定不在线（避免日志里旧的 Bot online 造成误判）
                 try { if (System.Diagnostics.Process.GetProcessesByName(G.DDBotExeName).Length == 0) return false; }
                 catch { }
+                // 新版 DDBOT Admin API 明确回报 OneBot WS 未连接时，不得因日志滞后误判在线
+                if (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == false) return false;
                 string d = LogDir;
                 if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) return false;
                 string[] files = new string[]
@@ -2212,33 +2265,15 @@ namespace DDBOTManager
                 {
                     if (!File.Exists(f)) continue;
                     string[] lines = ReadTailLines(f, 256 * 1024);   // 只读尾部，低配机不整文件加载
-                    bool online = false;
-                    int scanned = 0;
-                    for (int i = lines.Length - 1; i >= 0; i--)
+                    bool hitBoundary;
+                    string fileUin;
+                    if (ScanLinesForOnline(lines, out hitBoundary, out fileUin))
                     {
-                        string ln = lines[i];
-                        if (ln.Length == 0) continue;
-                        // 明确的下线事件：若还没遇到上线，就判定离线；已上线则到此为止（更新的事件在上方）
-                        if (ln.Contains("WebSocket client disconnected") || ln.Contains("bot offline") || ln.Contains("Bot offline"))
-                        {
-                            if (!online) return false;
-                            break;
-                        }
-                        if (ln.Contains("Bot online:") || ln.Contains("Bot reconnected") ||
-                            ln.Contains("bot 已上线") || ln.Contains("BOT已上线"))
-                        {
-                            online = true;
-                            if (uin.Length == 0)
-                            {
-                                Match m = Regex.Match(ln, @"(?:Bot online:|bot\s*已上线[：:])\s*(\d{5,12})", RegexOptions.IgnoreCase);
-                                if (m.Success) uin = m.Groups[1].Value;
-                            }
-                            if (uin.Length > 0) break;   // 已拿到 QQ 号，无需再回溯
-                            scanned++;
-                            if (scanned > 50) break;
-                        }
+                        uin = fileUin;
+                        return true;
                     }
-                    if (online) return true;
+                    // 当天日志末尾已明确记录下线/WS 断开或重启边界，绝不穿透到昨天日志翻旧账
+                    if (hitBoundary) return false;
                 }
                 return false;
             }
@@ -2489,8 +2524,12 @@ namespace DDBOTManager
         private static DateTime lastAt = DateTime.MinValue;
         private static volatile bool busy = false;
         private static int failStreak = 0;   // 连续不可达次数（退避用：低配机上别频繁打无效请求）
+        private static bool everAvailable = false;
         private static string cred = null;
         private static DateTime credAt = DateTime.MinValue;
+
+        internal static bool EverAvailable { get { return everAvailable; } set { everAvailable = value; } }
+        internal static void ResetStateForTest() { state = ST_UNKNOWN; everAvailable = false; failStreak = 0; }
 
         public static int State { get { return state; } }
         public static string Phase { get { return phase; } }
@@ -2503,7 +2542,7 @@ namespace DDBOTManager
         /// 探测可用（false = WebUI 不可用，调用方应回落到日志判据）
         public static bool Available { get { return state != ST_UNKNOWN; } }
 
-        /// 综合判定"机器人是否在线"：NapCat 直查优先；WebUI 不可用才回落 DDBOT 日志。
+        /// 综合判定"机器人是否在线"：NapCat 直查优先；曾连通 WebUI 但在重启/暂不可达期间一律保守按离线处理，不得回落历史日志误报上线。
         /// 测试注入点：非 null 时直接作为"是否在线"结果（生产恒为 null）
         internal static Func<bool> OnlineOverride = null;
         /// 测试注入点：非 null 时直接作为取号结果（生产恒为 null）
@@ -2515,6 +2554,9 @@ namespace DDBOTManager
         {
             if (OnlineOverride != null) return OnlineOverride();
             if (Available) return IsOnline;
+            if (everAvailable) return false;
+            if (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline.HasValue)
+                return DdbotAdminApi.OneBotOnline.Value;
             string u;
             return DdbotLog.BotOnlineNow(out u);
         }
@@ -2525,6 +2567,9 @@ namespace DDBOTManager
         {
             if (ScannedOverride != null) return ScannedOverride();
             if (Available) return IsScanned;
+            if (everAvailable) return false;
+            if (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline.HasValue)
+                return DdbotAdminApi.OneBotOnline.Value;
             string u;
             return DdbotLog.BotOnlineNow(out u);
         }
@@ -2719,9 +2764,9 @@ namespace DDBOTManager
             try
             {
                 string dir = G.CfgGet("NapCatDir");
-                if (string.IsNullOrEmpty(dir)) { state = ST_UNKNOWN; lastErr = "未配置 NapCat 目录"; return; }
+                if (string.IsNullOrEmpty(dir)) { state = ST_UNKNOWN; everAvailable = false; lastErr = "未配置 NapCat 目录"; return; }
                 string cfgPath = Path.Combine(dir, "config", "webui.json");
-                if (!File.Exists(cfgPath)) { state = ST_UNKNOWN; lastErr = "未找到 webui.json（WebUI 未启用）"; return; }
+                if (!File.Exists(cfgPath)) { state = ST_UNKNOWN; everAvailable = false; lastErr = "未找到 webui.json（WebUI 未启用）"; return; }
 
                 int port = 6099; string token = "", host = "";
                 try
@@ -2767,9 +2812,9 @@ namespace DDBOTManager
                 bool scanned = GetBool(data, "qrLoginAccepted");
                 string loginError = GetStr(data, "loginError");
 
-                if (isLogin && coreReady) { state = ST_ONLINE; lastErr = ""; failStreak = 0; }
-                else if (scanned) { state = ST_SCANNED; lastErr = ""; }
-                else { state = ST_OFFLINE; lastErr = loginError; }
+                if (isLogin && coreReady) { state = ST_ONLINE; everAvailable = true; lastErr = ""; failStreak = 0; }
+                else if (scanned) { state = ST_SCANNED; everAvailable = true; lastErr = ""; failStreak = 0; }
+                else { state = ST_OFFLINE; everAvailable = true; lastErr = loginError; failStreak = 0; }
             }
             catch (Exception ex)
             {
