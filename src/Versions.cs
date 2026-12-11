@@ -692,21 +692,7 @@ namespace DDBOTManager
                         {
                             outp.RecVer = Regex.Match(link, @"QQ([0-9.]+)_x64").Groups[1].Value;
                             // 直链必须先验证可达性——明确 404=腾讯下线该 hash（不显示）；网络错误/403=保留（多渠道兜底）
-                            bool reachable = true;
-                            try
-                            {
-                                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(link);
-                                req.Method = "GET";
-                                req.AddRange(0, 2047);
-                                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-                                req.Timeout = 8000;
-                                using (var resp = (HttpWebResponse)req.GetResponse()) { }
-                            }
-                            catch (WebException wex)
-                            {
-                                HttpWebResponse er = wex.Response as HttpWebResponse;
-                                if (er != null && (int)er.StatusCode == 404) reachable = false;
-                            }
+                            bool reachable = Net.ProbeRangeReachable(link, 8000);
                             if (reachable)
                             {
                                 outp.RecUrl = link;

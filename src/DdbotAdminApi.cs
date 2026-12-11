@@ -487,6 +487,7 @@ namespace DDBOTManager
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                if (req.RequestUri.IsLoopback) req.Proxy = null;
                 req.Method = method;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;

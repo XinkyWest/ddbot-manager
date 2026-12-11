@@ -17,8 +17,8 @@ using System.Web.Script.Serialization;
 //   ④ 失败一律静默：只写日志，不弹窗、不阻塞 UI；所有网络都在后台线程（radio：绝不碰 UI 线程）。
 // R66.1（2026-12-08，用户「为什么还叫 beta」）：程序改名 DDBOTManager.exe + 版本资源去 Beta（66.0.0.0）；
 //   旧名 DDBOTManagerBeta.exe 走迁移（改名保留 *_prev-<ts>.exe，不删用户旧程序）。
-[assembly: System.Reflection.AssemblyVersion("74.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("74.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("75.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("75.0.0.0")]
 [assembly: System.Reflection.AssemblyTitle("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyProduct("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyDescription("DDBOT / NapCat 保活与掉线通知管理器")]
@@ -464,19 +464,27 @@ namespace DDBOTManager
                 catch (Exception ex) { lastErr = "API 资产下载失败：" + ex.Message; G.Log("【更新】" + lastErr); }
             }
 
-            // 渠道②：镜像前缀 + browser_download_url（github.com 资产直连本机恒不通）
+            // 渠道②：多镜像顺序兜底 + 直连回退（配置镜像 → 测速预设镜像 → 直连，避免单镜像故障卡死自更新）
             if (!ok && r.Url != "")
             {
-                string mir = G.CfgGet("GithubMirror");
-                if (string.IsNullOrEmpty(mir) || !mir.StartsWith("http")) mir = DefaultDlMirror;
-                mir = mir.TrimEnd('/') + "/";
-                try
+                string cfgMir = G.CfgGet("GithubMirror");
+                if (string.IsNullOrEmpty(cfgMir) || !cfgMir.StartsWith("http")) cfgMir = DefaultDlMirror;
+                List<string> cands = Versions.BuildDownloadCandidates(cfgMir, Util.SystemProxyActive());
+                int maxTry = Math.Min(5, cands.Count);
+                for (int i = 0; i < maxTry && !ok; i++)
                 {
-                    Net.FastDownload(mir + r.Url, tmp, "DDBOT-Manager/" + LocalDisplay(), null, "",
-                                     progressLog, "管理器");
-                    ok = true;
+                    string m = cands[i];
+                    string dlUrl = string.IsNullOrEmpty(m) ? r.Url : (m.TrimEnd('/') + "/" + r.Url);
+                    string srcName = string.IsNullOrEmpty(m) ? "直连" : m;
+                    try
+                    {
+                        G.Log("【更新】镜像渠道尝试 " + (i + 1) + "/" + maxTry + "：" + srcName);
+                        Net.FastDownload(dlUrl, tmp, "DDBOT-Manager/" + LocalDisplay(), null, "",
+                                         progressLog, "管理器");
+                        ok = true;
+                    }
+                    catch (Exception ex) { lastErr = srcName + " 失败：" + ex.Message; G.Log("【更新】" + lastErr); }
                 }
-                catch (Exception ex) { lastErr = "镜像下载失败：" + ex.Message; G.Log("【更新】" + lastErr); }
             }
 
             if (!ok)

@@ -3791,33 +3791,168 @@ public static int CountBackups(string component)
             return m;
         }
 
-        private static int? _systemProxyCache;
+        private static readonly object _sysProxyLock = new object();
+        private static int _sysProxyCacheVal = -1;
+        private static long _sysProxyCacheTicks = 0;
+        private static int _sysProxyLastLogged = -1;
+        // 测试注入点（生产恒为 null）：控制代理配置与 TCP 探活，不触碰真实注册表/外网
+        internal static Func<string> SystemProxyServerOverrideForTest = null;
+        internal static Func<string, int, bool> TcpProbeOverrideForTest = null;
 
-        /// 检测 Windows 系统代理（梯子的「系统代理」开关写入 HKCU Internet Settings）。
-        /// 🔴 2026-10-11 用户需求：检测到系统代理时下载**直连优先**（经代理直连 GitHub 反而快），
-        ///   镜像降级为后备。结果缓存（每会话探测一次，不做注册表轮询）。
-        public static bool SystemProxyActive()
+        internal static void ResetSystemProxyCacheForTest()
         {
-            if (_systemProxyCache.HasValue) return _systemProxyCache.Value == 1;
-            bool active = false;
+            lock (_sysProxyLock)
+            {
+                _sysProxyCacheVal = -1;
+                _sysProxyCacheTicks = 0;
+                _sysProxyLastLogged = -1;
+            }
+            SystemProxyServerOverrideForTest = null;
+            TcpProbeOverrideForTest = null;
+        }
+
+        /// 解析 Windows ProxyServer 字符串（支持 "127.0.0.1:7890"、"http://127.0.0.1:7890"、
+        /// "[::1]:7890" 及 "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=..." 方案表）。
+        internal static bool ParseProxyServerEndpoint(string proxyServer, out string host, out int port)
+        {
+            host = "";
+            port = 0;
+            if (string.IsNullOrWhiteSpace(proxyServer)) return false;
+            string raw = proxyServer.Trim();
+            string candidate = "";
+            if (raw.IndexOf('=') >= 0)
+            {
+                string httpsVal = "", httpVal = "", firstVal = "";
+                foreach (string seg in raw.Split(';'))
+                {
+                    string s = seg.Trim();
+                    int eq = s.IndexOf('=');
+                    if (eq <= 0 || eq >= s.Length - 1) continue;
+                    string k = s.Substring(0, eq).Trim().ToLowerInvariant();
+                    string v = s.Substring(eq + 1).Trim();
+                    if (v.Length == 0) continue;
+                    if (firstVal.Length == 0) firstVal = v;
+                    if (k == "https") httpsVal = v;
+                    else if (k == "http") httpVal = v;
+                }
+                candidate = httpsVal.Length > 0 ? httpsVal : (httpVal.Length > 0 ? httpVal : firstVal);
+            }
+            else
+            {
+                candidate = raw;
+            }
+            if (string.IsNullOrWhiteSpace(candidate)) return false;
+            if (candidate.IndexOf("://", StringComparison.Ordinal) < 0) candidate = "http://" + candidate;
+            Uri u;
+            if (!Uri.TryCreate(candidate, UriKind.Absolute, out u)) return false;
+            if (string.IsNullOrEmpty(u.Host) || u.Port <= 0 || u.Port > 65535) return false;
+            host = u.Host;
+            port = u.Port;
+            return true;
+        }
+
+        /// 快速 TCP 端口存活探测（用于系统代理预检，避免残留死代理拖慢或卡死全部下载）。
+        internal static bool IsTcpEndpointReachable(string host, int port, int timeoutMs)
+        {
+            if (string.IsNullOrWhiteSpace(host) || port <= 0 || port > 65535) return false;
+            if (TcpProbeOverrideForTest != null) return TcpProbeOverrideForTest(host, port);
             try
             {
-                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                using (var tcp = new System.Net.Sockets.TcpClient())
                 {
-                    if (k != null)
+                    IAsyncResult ar = tcp.BeginConnect(host, port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false))
                     {
-                        object en = k.GetValue("ProxyEnable");
-                        if (en is int && (int)en == 1)
+                        try { tcp.Close(); } catch { }
+                        return false;
+                    }
+                    tcp.EndConnect(ar);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
+        /// 检测 Windows 系统代理（HKCU Internet Settings），并实测代理端口是否真正存活。
+        /// R75：若注册表开启了系统代理但目标端口不可达（典型场景：代理软件退出残留 127.0.0.1:7890），
+        ///   主动标记死代理并让 Net 层自动绕过代理直连，同时此处返回 false 保持镜像优先下载顺序。
+        ///   结果带 15 秒短期缓存，开关代理后无需重启管理器即可动态生效。
+        public static bool SystemProxyActive()
+        {
+            long now = DateTime.UtcNow.Ticks;
+            lock (_sysProxyLock)
+            {
+                if (_sysProxyCacheVal >= 0 && now - _sysProxyCacheTicks < TimeSpan.FromSeconds(15).Ticks)
+                    return _sysProxyCacheVal == 1;
+            }
+            string server = "";
+            if (SystemProxyServerOverrideForTest != null)
+            {
+                server = (SystemProxyServerOverrideForTest() ?? "").Trim();
+            }
+            else
+            {
+                try
+                {
+                    using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                    {
+                        if (k != null)
                         {
-                            string server = (k.GetValue("ProxyServer") as string ?? "").Trim();
-                            active = server.Length > 0;   // ProxyEnable=1 但没配服务器 ≈ 没代理
+                            object en = k.GetValue("ProxyEnable");
+                            if (en is int && (int)en == 1)
+                                server = (k.GetValue("ProxyServer") as string ?? "").Trim();
                         }
                     }
                 }
+                catch { server = ""; }
             }
-            catch { active = false; }
-            _systemProxyCache = active ? 1 : 0;
-            if (active) G.Log("检测到系统代理已开启：下载直连优先（直连经代理访问 GitHub 通常更快），镜像降为后备");
+
+            bool active = false;
+            string deadKey = "";
+            if (server.Length > 0)
+            {
+                string host;
+                int port;
+                if (ParseProxyServerEndpoint(server, out host, out port))
+                {
+                    bool isLocal = host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                        || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                        || host.Equals("::1", StringComparison.OrdinalIgnoreCase)
+                        || host.Equals("[::1]", StringComparison.OrdinalIgnoreCase);
+                    if (IsTcpEndpointReachable(host, port, isLocal ? 350 : 1000))
+                    {
+                        active = true;
+                        Net.ClearProxyDeadIfMatches(host + ":" + port);
+                    }
+                    else
+                    {
+                        active = false;
+                        deadKey = host + ":" + port;
+                        Net.MarkProxyDead(deadKey);
+                    }
+                }
+                else
+                {
+                    active = true;
+                }
+            }
+
+            bool shouldLogActive = false;
+            lock (_sysProxyLock)
+            {
+                _sysProxyCacheVal = active ? 1 : 0;
+                _sysProxyCacheTicks = DateTime.UtcNow.Ticks;
+                if (active && _sysProxyLastLogged != 1)
+                {
+                    _sysProxyLastLogged = 1;
+                    shouldLogActive = true;
+                }
+                else if (!active && string.IsNullOrEmpty(deadKey))
+                {
+                    _sysProxyLastLogged = 0;
+                }
+            }
+            if (shouldLogActive) G.Log("检测到系统代理已开启且可达：下载直连优先（直连经代理访问 GitHub 通常更快），镜像降为后备");
             return active;
         }
 

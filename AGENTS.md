@@ -183,3 +183,9 @@
 - **本机控制面自更新接口（`src/Net.cs`）**：沿用回环 `127.0.0.1` + `X-DDM-Token` 请求头鉴权，新增 `POST /api/selfupdate`（支持 `?force=1`，重入返回 `code=409`）与 `GET /api/selfupdate/status`；`GET /api/status` 的 `manager` 对象补充 `localR` 与 `version` 字段便于远程脚本核验升级结果。
 - **静默应用、端口释放与命令行入口（`src/Main.cs`）**：`Program.Main(string[] args)` 支持 `--self-update`（可组合 `--force`/`--wait`），检测到已运行实例时直接转发至本机控制面，无实例时同步执行检查下载并拉起替换脚本；`HandleSelfUpdateResult` 在 `AutoApply=true` 时跳过 `MessageBox` 直接调用 `LaunchUpdater`（保留备份与 3 秒存活检测自动回滚）并 `SafeExit()`；`SafeExit()` 补齐 `Net.CtrlStop()` 立即释放控制端口。
 - **验证与发布**：新增 `AUTO-ADM-021..023`；本机全量回归 `TOTAL=267 PASS=267 FAIL=0`；推送 `main` 并打 tag `r74-20261211` 触发 GitHub Actions 编译发布，同步部署至 `lhins-5q49tl4b`。
+
+## 2026-12-11 R75：全链路下载死代理主动检测自愈 + 自更新多镜像兜底
+- **系统代理存活探活与动态刷新（`src/Util.cs`）**：新增 `ParseProxyServerEndpoint`（兼容 Windows IE 多协议方案表 `http=...;https=...;socks=...` 与 `host:port`）与 `IsTcpEndpointReachable`；`SystemProxyActive()` 改为 15 秒短期缓存 + 真实端口探活，若检测到残留死代理（如退出代理软件遗留 `127.0.0.1:7890`）直接返回 `false` 保持镜像优先下载顺序并同步通知 `Net.MarkProxyDead`。
+- **全下载与 HTTP 链路主动绕过 + 失败回退直连（`src/Net.cs` / `src/Versions.cs` / `src/DdbotAdminApi.cs`）**：`CreateHttpRequest` 在每次下载/请求前主动预检回环代理与 30 秒死代理冷却缓存，命中即直接 `req.Proxy = null` 绕过；非回环代理遇到 `WebException`（无响应体且非取消）自动记入死代理缓存并回退直连重试。覆盖 `FastDownload`（DDBOT/NapCat/QQ/管理器全下载）、`HttpGet`、`HttpGetBytes`、`FetchHeaders`、`HttpPostForm` 及 `ProbeRangeReachable`；同时修复 `FastDownload` 小包 `.zip` 魔数校验前未 `fs.Flush()` 隐患，并为本机回环中继与 `DdbotAdminApi` 强制绕过系统代理。
+- **管理器自更新多镜像兜底（`src/SelfUpdate.cs`）**：版本号升至 `75.0.0.0`；`DoDownloadCore` 渠道②升级为 `Versions.BuildDownloadCandidates` 多镜像顺序兜底（配置镜像 → 测速预设镜像 → 直连），不再受单一慢/失效镜像阻塞。
+- **验证与发布**：新增 `AUTO-ADM-024..026`；经编译与回归验证后发布 `r75-20261211`，在线上 `lhins-5q49tl4b` 实测 R74 经 `POST /api/selfupdate` 无人值守升级至 R75。

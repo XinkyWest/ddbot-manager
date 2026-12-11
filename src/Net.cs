@@ -25,6 +25,208 @@ namespace DDBOTManager
 
     public static class Net
     {
+        // ================= 系统代理容错（主动探活 + 残留死代理自动绕过回退直连，R75） =================
+        internal static IWebProxy ProxyOverrideForTest = null;
+        internal static bool ProxySkipProactiveProbeForTest = false;
+        internal static int ProxyFallbackCountForTest = 0;
+        internal static int ProxyProactiveBypassCountForTest = 0;
+        internal static int ProxyReactiveFallbackCountForTest = 0;
+
+        private static readonly object ProxyStateLock = new object();
+        private static string deadProxyKey = "";
+        private static long deadProxyUntilTicks = 0;
+        private static string liveProxyKey = "";
+        private static long liveProxyUntilTicks = 0;
+        private static long lastProxyFallbackLogTicks = 0;
+
+        internal static void ResetProxyStateForTest()
+        {
+            ProxyOverrideForTest = null;
+            ProxySkipProactiveProbeForTest = false;
+            ProxyFallbackCountForTest = 0;
+            ProxyProactiveBypassCountForTest = 0;
+            ProxyReactiveFallbackCountForTest = 0;
+            lock (ProxyStateLock)
+            {
+                deadProxyKey = "";
+                deadProxyUntilTicks = 0;
+                liveProxyKey = "";
+                liveProxyUntilTicks = 0;
+            }
+            Interlocked.Exchange(ref lastProxyFallbackLogTicks, 0);
+        }
+
+        private static string ProxyKey(Uri proxyUri)
+        {
+            return proxyUri == null ? "" : (proxyUri.Host + ":" + proxyUri.Port);
+        }
+
+        internal static bool IsProxyMarkedDead(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            long now = DateTime.UtcNow.Ticks;
+            lock (ProxyStateLock)
+            {
+                return string.Equals(deadProxyKey, key, StringComparison.OrdinalIgnoreCase) && now < deadProxyUntilTicks;
+            }
+        }
+
+        internal static void MarkProxyDead(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            long now = DateTime.UtcNow.Ticks;
+            lock (ProxyStateLock)
+            {
+                deadProxyKey = key;
+                deadProxyUntilTicks = now + TimeSpan.FromSeconds(30).Ticks;
+                if (string.Equals(liveProxyKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    liveProxyKey = "";
+                    liveProxyUntilTicks = 0;
+                }
+            }
+            LogProxyFallbackOnce(key);
+        }
+
+        internal static void ClearProxyDeadIfMatches(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return;
+            long now = DateTime.UtcNow.Ticks;
+            lock (ProxyStateLock)
+            {
+                if (string.Equals(deadProxyKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    deadProxyKey = "";
+                    deadProxyUntilTicks = 0;
+                }
+                liveProxyKey = key;
+                liveProxyUntilTicks = now + TimeSpan.FromSeconds(15).Ticks;
+            }
+        }
+
+        private static bool IsProxyLiveCached(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            long now = DateTime.UtcNow.Ticks;
+            lock (ProxyStateLock)
+            {
+                return string.Equals(liveProxyKey, key, StringComparison.OrdinalIgnoreCase) && now < liveProxyUntilTicks;
+            }
+        }
+
+        /// 获取本次请求生效的代理；若检测到该代理已处于死代理冷却期或本机回环代理端口未监听，
+        /// 则主动返回 bypassedProactively=true 并改用 req.Proxy=null 直连，无需先撞死代理。
+        private static HttpWebRequest CreateHttpRequest(string url, bool bypassProxy, out bool bypassedProactively)
+        {
+            bypassedProactively = false;
+            Uri dst;
+            bool validUri = Uri.TryCreate(url, UriKind.Absolute, out dst);
+
+            if (!bypassProxy && validUri)
+            {
+                IWebProxy effProxy = ProxyOverrideForTest ?? WebRequest.DefaultWebProxy;
+                if (effProxy != null)
+                {
+                    try
+                    {
+                        if (!effProxy.IsBypassed(dst))
+                        {
+                            Uri pxy = effProxy.GetProxy(dst);
+                            if (pxy != null && !Uri.Equals(pxy, dst))
+                            {
+                                string key = ProxyKey(pxy);
+                                bool dead = IsProxyMarkedDead(key);
+                                if (!dead && !ProxySkipProactiveProbeForTest && pxy.IsLoopback && !IsProxyLiveCached(key))
+                                {
+                                    if (Util.IsTcpEndpointReachable(pxy.Host, pxy.Port, 350))
+                                        ClearProxyDeadIfMatches(key);
+                                    else
+                                    {
+                                        MarkProxyDead(key);
+                                        dead = true;
+                                    }
+                                }
+                                if (dead)
+                                {
+                                    bypassedProactively = true;
+                                    Interlocked.Increment(ref ProxyProactiveBypassCountForTest);
+                                    Interlocked.Increment(ref ProxyFallbackCountForTest);
+                                    HttpWebRequest directReq = (HttpWebRequest)WebRequest.Create(url);
+                                    directReq.Proxy = null;
+                                    return directReq;
+                                }
+                                if (ProxyOverrideForTest != null && dst.IsLoopback)
+                                {
+                                    // .NET 4.x ServicePointManager 对 loopback 强制忽略 IWebProxy；
+                                    // 仅在测试注入 ProxyOverrideForTest 且跳过主动探活时，把首轮连接真实导向代理端点复现死代理 ConnectFailure。
+                                    HttpWebRequest pr = (HttpWebRequest)WebRequest.Create(new Uri(pxy, dst.PathAndQuery));
+                                    pr.Proxy = ProxyOverrideForTest;
+                                    return pr;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            if (bypassProxy) req.Proxy = null;
+            else if (ProxyOverrideForTest != null) req.Proxy = ProxyOverrideForTest;
+            return req;
+        }
+
+        private static HttpWebRequest CreateHttpRequest(string url, bool bypassProxy)
+        {
+            bool ignored;
+            return CreateHttpRequest(url, bypassProxy, out ignored);
+        }
+
+        internal static bool UsesEffectiveProxy(HttpWebRequest req, out string proxyKey)
+        {
+            proxyKey = "";
+            if (req == null || req.Proxy == null) return false;
+            try
+            {
+                if (req.Proxy.IsBypassed(req.RequestUri)) return false;
+                Uri p = req.Proxy.GetProxy(req.RequestUri);
+                if (p == null) return false;
+                proxyKey = ProxyKey(p);
+                if (ProxyOverrideForTest != null && object.ReferenceEquals(req.Proxy, ProxyOverrideForTest)) return true;
+                return !Uri.Equals(p, req.RequestUri);
+            }
+            catch { return false; }
+        }
+
+        internal static bool ShouldBypassProxyAndRetry(WebException wex, HttpWebRequest req, out string proxyKey)
+        {
+            proxyKey = "";
+            if (wex == null || req == null) return false;
+            if (wex.Status == WebExceptionStatus.RequestCanceled) return false;
+            if (wex.Response != null) return false;
+            return UsesEffectiveProxy(req, out proxyKey);
+        }
+
+        private static void RecordReactiveProxyFallback(string proxyKey)
+        {
+            Interlocked.Increment(ref ProxyReactiveFallbackCountForTest);
+            Interlocked.Increment(ref ProxyFallbackCountForTest);
+            if (!string.IsNullOrEmpty(proxyKey)) MarkProxyDead(proxyKey);
+            else LogProxyFallbackOnce("");
+        }
+
+        private static void LogProxyFallbackOnce(string proxyKey)
+        {
+            long now = DateTime.UtcNow.Ticks;
+            long prev = Interlocked.Read(ref lastProxyFallbackLogTicks);
+            if (now - prev < TimeSpan.FromSeconds(60).Ticks) return;
+            if (Interlocked.CompareExchange(ref lastProxyFallbackLogTicks, now, prev) == prev)
+            {
+                string who = string.IsNullOrEmpty(proxyKey) ? "" : (" " + proxyKey);
+                G.Log("【网络】检测到系统代理" + who + " 不可达（疑似残留代理未关闭），已自动绕过代理直连");
+            }
+        }
+
         // ================= 下载（流式 + 可取消 + .part 原子落盘，bug 41 全套） =================
         // BITS 为 PowerShell 专有 cmdlet，C# 版以流式下载为唯一通道（分块读 + 实时进度 + 断点无续传），
         // 覆盖所有渠道（腾讯防盗链 Referer / GitHub Bearer 均可设自定义头），功能等价且更可控
@@ -40,70 +242,94 @@ namespace DDBOTManager
             string part = dest + ".part";
             try
             {
-                try { if (File.Exists(part)) File.Delete(part); } catch { }
                 if (G.DlCancel) throw new DownloadCancelledException();
                 rep(tag + "下载中（流式，实时进度）...");
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.UserAgent = ua ?? "DDBOT-Manager";
-                req.AllowAutoRedirect = true;
-                req.Timeout = 30000;
-                req.ReadWriteTimeout = 120000;
-                ApplyRequestHeaders(req, headers, token);
-                using (var cancelWatch = new System.Threading.Timer(delegate(object state)
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    if (G.DlCancel) { try { req.Abort(); } catch { } }
-                }, null, 0, 200))
-                {
-                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                    using (Stream rs = resp.GetResponseStream())
-                    using (FileStream fs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.Read))
-                    {
-                        long total = resp.ContentLength;
-                        byte[] buf = new byte[262144];
-                        long read = 0; long lastRep = 0; long lastBytes = 0; long lastMs = 0;
-                        var sw = System.Diagnostics.Stopwatch.StartNew();
-                        int n;
-                        while ((n = rs.Read(buf, 0, buf.Length)) > 0)
-                        {
-                            if (G.DlCancel) throw new DownloadCancelledException();
-                            fs.Write(buf, 0, n);
-                            read += n;
-                            if (sw.ElapsedMilliseconds - lastRep >= 500)
-                            {
-                                lastRep = sw.ElapsedMilliseconds;
-                                // 进度面板更新（带速度与剩余时间——教程里看不到日志，只能靠它）
-                                long dt = lastMs == 0 ? 0 : sw.ElapsedMilliseconds - lastMs;
-                                double speed = dt > 0 ? (read - lastBytes) / 1048576.0 / (dt / 1000.0) : 0;
-                                int eta = (speed > 0.01 && total > read) ? (int)((total - read) / 1048576.0 / speed) : -1;
-                                G.DlProgress(dlTag, read, total, speed, eta);
-                                if (total > 0)
-                                    rep(string.Format("{0}进度 {1}% ({2}/{3} MB)", tag, (int)(read * 100 / total), Math.Round(read / 1048576.0, 1), Math.Round(total / 1048576.0, 1)));
-                                else
-                                    rep(string.Format("{0}已下载 {1} MB...", tag, Math.Round(read / 1048576.0, 1)));
-                                lastBytes = read; lastMs = sw.ElapsedMilliseconds;
-                            }
-                        }
-                        G.DlProgress(dlTag, read, total > 0 ? total : read, 0, 0);
-                        if (total >= 0 && read != total) throw new IOException("下载内容不完整，已删除半截文件");
-                        // 🔴 空响应守卫（用户实测：gh-proxy.net 返回 200 空体 → 0 MB"下载完成"→
-                        // 空 zip 进缓存 → 安装报"找不到中央目录结尾记录"）。旧校验依赖 Content-Length
-                        // （total>=0），镜像不给长度时 0 字节也算成功 → 这里按内容兜底
-                        if (read == 0) throw new IOException("下载内容为空（0 字节）——下载源返回异常，将换下一源重试");
-                        if (dest.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                        {
-                            // 🔴 FileShare.ReadWrite：此刻写入流 fs 还开着（在本 using 块内），
-                            // File.OpenRead 的默认共享(Read)与现存写句柄冲突 → 直接 IOException
-                            using (FileStream zchk = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                            {
-                                int b1 = zchk.ReadByte(), b2 = zchk.ReadByte();
-                                if (b1 != 'P' || b2 != 'K')
-                                    throw new IOException("下载内容不是有效的 zip 压缩包（源返回了错误数据），将换下一源重试");
-                            }
-                        }
-                    }
+                    bool bypassProxy = (attempt > 0);
+                    try { if (File.Exists(part)) File.Delete(part); } catch { }
                     if (G.DlCancel) throw new DownloadCancelledException();
-                    if (File.Exists(dest)) File.Replace(part, dest, null);
-                    else File.Move(part, dest);
+                    bool bypassedProactively;
+                    HttpWebRequest req = CreateHttpRequest(url, bypassProxy, out bypassedProactively);
+                    if (bypassedProactively) rep(tag + "检测到系统代理不可达，已自动绕过代理直连...");
+                    req.UserAgent = ua ?? "DDBOT-Manager";
+                    req.AllowAutoRedirect = true;
+                    req.Timeout = 30000;
+                    req.ReadWriteTimeout = 120000;
+                    ApplyRequestHeaders(req, headers, token);
+                    try
+                    {
+                        using (var cancelWatch = new System.Threading.Timer(delegate(object state)
+                        {
+                            if (G.DlCancel) { try { req.Abort(); } catch { } }
+                        }, null, 0, 200))
+                        {
+                            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                            using (Stream rs = resp.GetResponseStream())
+                            using (FileStream fs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.Read))
+                            {
+                                long total = resp.ContentLength;
+                                byte[] buf = new byte[262144];
+                                long read = 0; long lastRep = 0; long lastBytes = 0; long lastMs = 0;
+                                var sw = System.Diagnostics.Stopwatch.StartNew();
+                                int n;
+                                while ((n = rs.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    if (G.DlCancel) throw new DownloadCancelledException();
+                                    fs.Write(buf, 0, n);
+                                    read += n;
+                                    if (sw.ElapsedMilliseconds - lastRep >= 500)
+                                    {
+                                        lastRep = sw.ElapsedMilliseconds;
+                                        // 进度面板更新（带速度与剩余时间——教程里看不到日志，只能靠它）
+                                        long dt = lastMs == 0 ? 0 : sw.ElapsedMilliseconds - lastMs;
+                                        double speed = dt > 0 ? (read - lastBytes) / 1048576.0 / (dt / 1000.0) : 0;
+                                        int eta = (speed > 0.01 && total > read) ? (int)((total - read) / 1048576.0 / speed) : -1;
+                                        G.DlProgress(dlTag, read, total, speed, eta);
+                                        if (total > 0)
+                                            rep(string.Format("{0}进度 {1}% ({2}/{3} MB)", tag, (int)(read * 100 / total), Math.Round(read / 1048576.0, 1), Math.Round(total / 1048576.0, 1)));
+                                        else
+                                            rep(string.Format("{0}已下载 {1} MB...", tag, Math.Round(read / 1048576.0, 1)));
+                                        lastBytes = read; lastMs = sw.ElapsedMilliseconds;
+                                    }
+                                }
+                                G.DlProgress(dlTag, read, total > 0 ? total : read, 0, 0);
+                                if (total >= 0 && read != total) throw new IOException("下载内容不完整，已删除半截文件");
+                                // 🔴 空响应守卫（用户实测：gh-proxy.net 返回 200 空体 → 0 MB"下载完成"→
+                                // 空 zip 进缓存 → 安装报"找不到中央目录结尾记录"）。旧校验依赖 Content-Length
+                                // （total>=0），镜像不给长度时 0 字节也算成功 → 这里按内容兜底
+                                if (read == 0) throw new IOException("下载内容为空（0 字节）——下载源返回异常，将换下一源重试");
+                                if (dest.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    // 先刷盘再校验魔数，避免小包(<4KB)滞留在 FileStream 缓冲区导致误读 EOF
+                                    fs.Flush();
+                                    // 🔴 FileShare.ReadWrite：此刻写入流 fs 还开着（在本 using 块内），
+                                    // File.OpenRead 的默认共享(Read)与现存写句柄冲突 → 直接 IOException
+                                    using (FileStream zchk = new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                                    {
+                                        int b1 = zchk.ReadByte(), b2 = zchk.ReadByte();
+                                        if (b1 != 'P' || b2 != 'K')
+                                            throw new IOException("下载内容不是有效的 zip 压缩包（源返回了错误数据），将换下一源重试");
+                                    }
+                                }
+                            }
+                            if (G.DlCancel) throw new DownloadCancelledException();
+                            if (File.Exists(dest)) File.Replace(part, dest, null);
+                            else File.Move(part, dest);
+                        }
+                        break;
+                    }
+                    catch (WebException wex)
+                    {
+                        string deadKey;
+                        if (attempt == 0 && !G.DlCancel && ShouldBypassProxyAndRetry(wex, req, out deadKey))
+                        {
+                            RecordReactiveProxyFallback(deadKey);
+                            rep(tag + "系统代理不可达，已自动绕过代理直连重试...");
+                            continue;
+                        }
+                        throw;
+                    }
                 }
             }
             catch
@@ -153,31 +379,42 @@ namespace DDBOTManager
         public static string HttpGet(string url, Dictionary<string, string> headers, int timeoutMs, out int statusCode)
         {
             statusCode = 0;
-            try
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.UserAgent = "DDBOT-Manager";
-                req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
-                ApplyRequestHeaders(req, headers, null);
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                HttpWebRequest req = null;
+                try
                 {
-                    statusCode = (int)resp.StatusCode;
-                    using (var rs = resp.GetResponseStream())
-                    using (var ms = new MemoryStream())
+                    req = CreateHttpRequest(url, attempt > 0);
+                    req.UserAgent = "DDBOT-Manager";
+                    req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
+                    ApplyRequestHeaders(req, headers, null);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     {
-                        byte[] buf = new byte[65536]; int n;
-                        while ((n = rs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
-                        return Encoding.UTF8.GetString(ms.ToArray());
+                        statusCode = (int)resp.StatusCode;
+                        using (var rs = resp.GetResponseStream())
+                        using (var ms = new MemoryStream())
+                        {
+                            byte[] buf = new byte[65536]; int n;
+                            while ((n = rs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                            return Encoding.UTF8.GetString(ms.ToArray());
+                        }
                     }
                 }
+                catch (WebException wex)
+                {
+                    string deadKey;
+                    if (attempt == 0 && ShouldBypassProxyAndRetry(wex, req, out deadKey))
+                    {
+                        RecordReactiveProxyFallback(deadKey);
+                        continue;
+                    }
+                    HttpWebResponse er = wex.Response as HttpWebResponse;
+                    if (er != null) { statusCode = (int)er.StatusCode; try { using (var rs = er.GetResponseStream()) using (var sr = new StreamReader(rs)) return sr.ReadToEnd(); } catch { } }
+                    return null;
+                }
+                catch { return null; }
             }
-            catch (WebException wex)
-            {
-                HttpWebResponse er = wex.Response as HttpWebResponse;
-                if (er != null) { statusCode = (int)er.StatusCode; try { using (var rs = er.GetResponseStream()) using (var sr = new StreamReader(rs)) return sr.ReadToEnd(); } catch { } }
-                return null;
-            }
-            catch { return null; }
+            return null;
         }
 
         /// 二进制 GET（二维码 PNG 等）：HttpGet 会把 body 按 UTF-8 解成 string，图片会被损坏，
@@ -185,32 +422,43 @@ namespace DDBOTManager
         public static byte[] HttpGetBytes(string url, Dictionary<string, string> headers, int timeoutMs, out int statusCode, out string errText)
         {
             statusCode = 0; errText = null;
-            try
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.UserAgent = "DDBOT-Manager";
-                req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
-                ApplyRequestHeaders(req, headers, null);
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                HttpWebRequest req = null;
+                try
                 {
-                    statusCode = (int)resp.StatusCode;
-                    using (var rs = resp.GetResponseStream())
-                    using (var ms = new MemoryStream())
+                    req = CreateHttpRequest(url, attempt > 0);
+                    req.UserAgent = "DDBOT-Manager";
+                    req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
+                    ApplyRequestHeaders(req, headers, null);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     {
-                        byte[] buf = new byte[65536]; int n;
-                        while ((n = rs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
-                        return ms.ToArray();
+                        statusCode = (int)resp.StatusCode;
+                        using (var rs = resp.GetResponseStream())
+                        using (var ms = new MemoryStream())
+                        {
+                            byte[] buf = new byte[65536]; int n;
+                            while ((n = rs.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                            return ms.ToArray();
+                        }
                     }
                 }
+                catch (WebException wex)
+                {
+                    string deadKey;
+                    if (attempt == 0 && ShouldBypassProxyAndRetry(wex, req, out deadKey))
+                    {
+                        RecordReactiveProxyFallback(deadKey);
+                        continue;
+                    }
+                    HttpWebResponse er = wex.Response as HttpWebResponse;
+                    if (er != null) statusCode = (int)er.StatusCode;
+                    errText = wex.Message;
+                    return null;
+                }
+                catch (Exception ex) { errText = ex.Message; return null; }
             }
-            catch (WebException wex)
-            {
-                HttpWebResponse er = wex.Response as HttpWebResponse;
-                if (er != null) statusCode = (int)er.StatusCode;
-                errText = wex.Message;
-                return null;
-            }
-            catch (Exception ex) { errText = ex.Message; return null; }
+            return null;
         }
 
         /// 只取响应头（HEAD）：GitHub 用 Link 头里的 rel="last" 给出**分页总页数**，
@@ -218,22 +466,70 @@ namespace DDBOTManager
         public static bool FetchHeaders(string url, string token, int timeoutMs, out Dictionary<string, string> respHeaders)
         {
             respHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            try
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.UserAgent = "DDBOT-Manager";
-                req.Method = "HEAD";
-                req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
-                req.AllowAutoRedirect = true;
-                ApplyRequestHeaders(req, null, token);
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                HttpWebRequest req = null;
+                try
                 {
-                    foreach (string key in resp.Headers.AllKeys)
-                        respHeaders[key] = resp.Headers[key];
+                    req = CreateHttpRequest(url, attempt > 0);
+                    req.UserAgent = "DDBOT-Manager";
+                    req.Method = "HEAD";
+                    req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
+                    req.AllowAutoRedirect = true;
+                    ApplyRequestHeaders(req, null, token);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        foreach (string key in resp.Headers.AllKeys)
+                            respHeaders[key] = resp.Headers[key];
+                        return true;
+                    }
+                }
+                catch (WebException wex)
+                {
+                    string deadKey;
+                    if (attempt == 0 && ShouldBypassProxyAndRetry(wex, req, out deadKey))
+                    {
+                        RecordReactiveProxyFallback(deadKey);
+                        continue;
+                    }
+                    return false;
+                }
+                catch { return false; }
+            }
+            return false;
+        }
+
+        /// 小范围 Range GET 探测直链是否被明确 404 下线（同样具备死代理自动绕过能力）。
+        public static bool ProbeRangeReachable(string url, int timeoutMs)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                HttpWebRequest req = null;
+                try
+                {
+                    req = CreateHttpRequest(url, attempt > 0);
+                    req.Method = "GET";
+                    req.AddRange(0, 2047);
+                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+                    req.Timeout = timeoutMs;
+                    req.ReadWriteTimeout = timeoutMs;
+                    using (var resp = (HttpWebResponse)req.GetResponse()) { return true; }
+                }
+                catch (WebException wex)
+                {
+                    string deadKey;
+                    if (attempt == 0 && ShouldBypassProxyAndRetry(wex, req, out deadKey))
+                    {
+                        RecordReactiveProxyFallback(deadKey);
+                        continue;
+                    }
+                    HttpWebResponse er = wex.Response as HttpWebResponse;
+                    if (er != null && (int)er.StatusCode == 404) return false;
                     return true;
                 }
+                catch { return true; }
             }
-            catch { return false; }
+            return true;
         }
 
         /// 从 Link 头解析 rel="last" 的页码（失败返回 -1）
@@ -1367,6 +1663,7 @@ namespace DDBOTManager
                     if (pngBytes != null && pngBytes.Length > 0)
                     {
                         HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                        req.Proxy = null;
                         req.Method = "POST";
                         req.ContentType = "image/png";
                         req.ContentLength = pngBytes.Length;
@@ -1538,32 +1835,43 @@ namespace DDBOTManager
         public static string HttpPostForm(string url, string body, out int statusCode)
         {
             statusCode = 0;
-            try
+            byte[] data = Encoding.UTF8.GetBytes(body);
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "POST";
-                req.UserAgent = "DDBOT-Manager";
-                req.ContentType = "application/x-www-form-urlencoded";
-                req.Accept = "application/json";
-                req.Timeout = 20000; req.ReadWriteTimeout = 20000;
-                byte[] data = Encoding.UTF8.GetBytes(body);
-                req.ContentLength = data.Length;
-                using (Stream rs = req.GetRequestStream()) rs.Write(data, 0, data.Length);
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                HttpWebRequest req = null;
+                try
                 {
-                    statusCode = (int)resp.StatusCode;
-                    using (var rs = resp.GetResponseStream())
-                    using (var sr = new StreamReader(rs, Encoding.UTF8))
-                        return sr.ReadToEnd();
+                    req = CreateHttpRequest(url, attempt > 0);
+                    req.Method = "POST";
+                    req.UserAgent = "DDBOT-Manager";
+                    req.ContentType = "application/x-www-form-urlencoded";
+                    req.Accept = "application/json";
+                    req.Timeout = 20000; req.ReadWriteTimeout = 20000;
+                    req.ContentLength = data.Length;
+                    using (Stream rs = req.GetRequestStream()) rs.Write(data, 0, data.Length);
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        statusCode = (int)resp.StatusCode;
+                        using (var rs = resp.GetResponseStream())
+                        using (var sr = new StreamReader(rs, Encoding.UTF8))
+                            return sr.ReadToEnd();
+                    }
                 }
+                catch (WebException wex)
+                {
+                    string deadKey;
+                    if (attempt == 0 && ShouldBypassProxyAndRetry(wex, req, out deadKey))
+                    {
+                        RecordReactiveProxyFallback(deadKey);
+                        continue;
+                    }
+                    HttpWebResponse er = wex.Response as HttpWebResponse;
+                    if (er != null) { statusCode = (int)er.StatusCode; try { using (var rs = er.GetResponseStream()) using (var sr = new StreamReader(rs)) return sr.ReadToEnd(); } catch { } }
+                    return null;
+                }
+                catch { return null; }
             }
-            catch (WebException wex)
-            {
-                HttpWebResponse er = wex.Response as HttpWebResponse;
-                if (er != null) { statusCode = (int)er.StatusCode; try { using (var rs = er.GetResponseStream()) using (var sr = new StreamReader(rs)) return sr.ReadToEnd(); } catch { } }
-                return null;
-            }
-            catch { return null; }
+            return null;
         }
     }
 }

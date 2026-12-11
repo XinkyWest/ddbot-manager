@@ -38,6 +38,9 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-021", "R74 控制面 /api/selfupdate 鉴权、状态查询与静默应用防重入闭环", AdminCtrlSelfUpdateApiLoop);
             Run("AUTO-ADM-022", "R74 控制面自更新已是最新与 force=1 强制重装及 CLI 转发语义", AdminCtrlSelfUpdateForceAndCliForward);
             Run("AUTO-ADM-023", "R74 命令行无实例 RunAutoUpdateSync 静默检查、落盘脚本与失败返回码", AdminCliRunAutoUpdateSync);
+            Run("AUTO-ADM-024", "系统代理不可达时 HttpGet/HttpGetBytes/FetchHeaders/HttpPostForm 自动绕过代理回退直连", AdminDeadProxyFallbackHttp);
+            Run("AUTO-ADM-025", "系统代理不可达时 FastDownload 自动绕过代理直连完成下载且 HTTP 错误不误触发回退", AdminDeadProxyFallbackFastDownload);
+            Run("AUTO-ADM-026", "R75 主动代理探活、Windows方案表解析、SystemProxyActive 死代理识别与冷却复用", AdminSystemProxyProactiveHeal);
         }
 
         private static void ResetDdbotLogStatics()
@@ -1240,6 +1243,217 @@ namespace DDBOTManagerTests
             {
                 try { if (File.Exists(ps1)) File.Delete(ps1); } catch { }
                 SelfUpdate.ResetForTest();
+            }
+        }
+
+        private sealed class FixedDeadProxyForTest : IWebProxy
+        {
+            private readonly Uri proxyUri;
+            public ICredentials Credentials { get; set; }
+            public FixedDeadProxyForTest(int deadPort) { proxyUri = new Uri("http://127.0.0.1:" + deadPort + "/"); }
+            public Uri GetProxy(Uri destination) { return proxyUri; }
+            public bool IsBypassed(Uri host) { return false; }
+        }
+
+        private static void AdminDeadProxyFallbackHttp()
+        {
+            string dir = Fixture("adm-dead-proxy-http");
+            Reset(dir);
+            int livePort = CtrlFreePort();
+            int deadPort = CtrlFreePort();
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + livePort + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); } catch { break; }
+                    try
+                    {
+                        string path = ctx.Request.Url.AbsolutePath;
+                        if (path == "/text")
+                        {
+                            byte[] b = Encoding.UTF8.GetBytes("{\"ok\":true}");
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.ContentLength64 = b.Length;
+                            ctx.Response.OutputStream.Write(b, 0, b.Length);
+                        }
+                        else if (path == "/bytes")
+                        {
+                            byte[] b = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.ContentLength64 = b.Length;
+                            ctx.Response.OutputStream.Write(b, 0, b.Length);
+                        }
+                        else if (path == "/head")
+                        {
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.Headers["X-Test-Head"] = "yes";
+                        }
+                        else if (path == "/post")
+                        {
+                            string posted = "";
+                            using (var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) posted = sr.ReadToEnd();
+                            byte[] b = Encoding.UTF8.GetBytes("echo:" + posted);
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.ContentLength64 = b.Length;
+                            ctx.Response.OutputStream.Write(b, 0, b.Length);
+                        }
+                        else if (path == "/404")
+                        {
+                            byte[] b = Encoding.UTF8.GetBytes("not-found");
+                            ctx.Response.StatusCode = 404;
+                            ctx.Response.ContentLength64 = b.Length;
+                            ctx.Response.OutputStream.Write(b, 0, b.Length);
+                        }
+                        ctx.Response.OutputStream.Close();
+                    }
+                    catch { try { ctx.Response.Abort(); } catch { } }
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                Net.ResetProxyStateForTest();
+                Net.ProxyOverrideForTest = new FixedDeadProxyForTest(deadPort);
+                Net.ProxySkipProactiveProbeForTest = true;   // 先验证被动 WebException 回退，且首轮失败后自动记住死代理
+
+                int code;
+                string body = Net.HttpGet("http://127.0.0.1:" + livePort + "/text", null, 5000, out code);
+                Assert(code == 200 && body == "{\"ok\":true}", "死代理下 HttpGet 应自动回退直连成功，实际 code=" + code + " body=" + body);
+                Assert(Net.ProxyReactiveFallbackCountForTest == 1, "首次撞死代理应触发 1 次被动回退并记入冷却缓存，实际：" + Net.ProxyReactiveFallbackCountForTest);
+
+                string err;
+                byte[] bin = Net.HttpGetBytes("http://127.0.0.1:" + livePort + "/bytes", null, 5000, out code, out err);
+                Assert(code == 200 && bin != null && bin.Length == 4 && bin[0] == 0x89, "死代理下 HttpGetBytes 应命中冷却缓存直接绕过代理成功");
+
+                Dictionary<string, string> rh;
+                bool headOk = Net.FetchHeaders("http://127.0.0.1:" + livePort + "/head", "", 5000, out rh);
+                Assert(headOk && rh.ContainsKey("X-Test-Head") && rh["X-Test-Head"] == "yes", "死代理下 FetchHeaders 应命中冷却缓存直接绕过代理成功");
+
+                string postResp = Net.HttpPostForm("http://127.0.0.1:" + livePort + "/post", "a=1&b=2", out code);
+                Assert(code == 200 && postResp == "echo:a=1&b=2", "死代理下 HttpPostForm 应命中冷却缓存直接绕过代理成功，实际：" + postResp);
+                Assert(Net.ProxyFallbackCountForTest == 4 && Net.ProxyProactiveBypassCountForTest == 3,
+                    "后续 3 次应命中死代理缓存直接主动绕过（总=4, 主动=3, 被动=1），实际：总=" + Net.ProxyFallbackCountForTest + " 主动=" + Net.ProxyProactiveBypassCountForTest);
+
+                // 无代理时收到真实 404 不得触发代理回退
+                Net.ResetProxyStateForTest();
+                string nf = Net.HttpGet("http://127.0.0.1:" + livePort + "/404", null, 5000, out code);
+                Assert(code == 404 && nf == "not-found", "真实 404 应直接返回状态码 404");
+                Assert(Net.ProxyFallbackCountForTest == 0, "真实 HTTP 404 不得误触发代理回退");
+            }
+            finally
+            {
+                Net.ResetProxyStateForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminDeadProxyFallbackFastDownload()
+        {
+            string dir = Fixture("adm-dead-proxy-dl");
+            Reset(dir);
+            int livePort = CtrlFreePort();
+            int deadPort = CtrlFreePort();
+            byte[] payload = Encoding.UTF8.GetBytes("PK\x03\x04dummy-zip-payload-for-proxy-fallback");
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + livePort + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); } catch { break; }
+                    try
+                    {
+                        if (ctx.Request.Url.AbsolutePath == "/pkg.zip")
+                        {
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.ContentLength64 = payload.Length;
+                            ctx.Response.OutputStream.Write(payload, 0, payload.Length);
+                        }
+                        else
+                        {
+                            ctx.Response.StatusCode = 404;
+                        }
+                        ctx.Response.OutputStream.Close();
+                    }
+                    catch { try { ctx.Response.Abort(); } catch { } }
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                // 1. 主动探活：检测到本机回环死代理，首轮直接绕过代理下载，0 次被动重试
+                Net.ResetProxyStateForTest();
+                Net.ProxyOverrideForTest = new FixedDeadProxyForTest(deadPort);
+                string dest = Path.Combine(dir, "pkg.zip");
+                var logs = new List<string>();
+                Net.FastDownload("http://127.0.0.1:" + livePort + "/pkg.zip", dest, "DDBOT-Test", null, "", delegate(string m) { logs.Add(m); }, "测试包");
+                Assert(File.Exists(dest), "死代理下 FastDownload 应主动绕过代理直连并落盘目标文件");
+                byte[] got = File.ReadAllBytes(dest);
+                Assert(got.Length == payload.Length && got[0] == 'P' && got[1] == 'K', "下载内容必须完整一致");
+                Assert(Net.ProxyProactiveBypassCountForTest == 1 && Net.ProxyReactiveFallbackCountForTest == 0,
+                    "回环死代理应主动探活直接绕过，实际主动=" + Net.ProxyProactiveBypassCountForTest + " 被动=" + Net.ProxyReactiveFallbackCountForTest);
+                Assert(logs.Exists(delegate(string m) { return m.Contains("自动绕过代理直连"); }), "进度日志应记录自动绕过代理直连");
+
+                // 2. 真实 HTTP 404 应正常抛 WebException 且不误增回退计数
+                Net.ResetProxyStateForTest();
+                bool threw = false;
+                try { Net.FastDownload("http://127.0.0.1:" + livePort + "/missing.zip", Path.Combine(dir, "missing.zip"), "DDBOT-Test", null, "", null, "测试包"); }
+                catch (WebException) { threw = true; }
+                Assert(threw && Net.ProxyFallbackCountForTest == 0, "404 下载失败应正常抛出且不触发代理回退");
+            }
+            finally
+            {
+                Net.ResetProxyStateForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminSystemProxyProactiveHeal()
+        {
+            string dir = Fixture("adm-sys-proxy-heal");
+            Reset(dir);
+            try
+            {
+                Util.ResetSystemProxyCacheForTest();
+                Net.ResetProxyStateForTest();
+
+                // 1. 解析 Windows IE 多协议方案表与简单格式
+                string h; int p;
+                Assert(Util.ParseProxyServerEndpoint("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892", out h, out p)
+                    && h == "127.0.0.1" && p == 7891, "方案表应优先解析 https 端点，实际：" + h + ":" + p);
+                Assert(Util.ParseProxyServerEndpoint("127.0.0.1:10809", out h, out p)
+                    && h == "127.0.0.1" && p == 10809, "简单 host:port 格式应正确解析");
+                Assert(!Util.ParseProxyServerEndpoint("", out h, out p), "空串应返回 false");
+
+                // 2. 注册表开了系统代理但端口不可达 -> SystemProxyActive 必须返回 false 并把该代理记入死代理缓存
+                Util.SystemProxyServerOverrideForTest = delegate() { return "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890"; };
+                Util.TcpProbeOverrideForTest = delegate(string host, int port) { return false; };
+                Assert(!Util.SystemProxyActive(), "残留死代理时 SystemProxyActive 必须返回 false（避免把死直连排在镜像前面）");
+                Assert(Net.IsProxyMarkedDead("127.0.0.1:7890"), "发现死代理后必须同步标记到 Net 死代理缓存");
+                var cands = Versions.BuildDownloadCandidates("https://gh-proxy.com/", Util.SystemProxyActive());
+                Assert(cands[0] == "https://gh-proxy.com/", "死代理下下载候选仍应镜像优先，实际首位：" + cands[0]);
+
+                // 3. 代理端口恢复存活 -> 重置缓存后 SystemProxyActive 返回 true 且清除死代理标记
+                Util.ResetSystemProxyCacheForTest();
+                Util.SystemProxyServerOverrideForTest = delegate() { return "127.0.0.1:7890"; };
+                Util.TcpProbeOverrideForTest = delegate(string host, int port) { return host == "127.0.0.1" && port == 7890; };
+                Assert(Util.SystemProxyActive(), "活代理时 SystemProxyActive 应返回 true");
+                Assert(!Net.IsProxyMarkedDead("127.0.0.1:7890"), "活代理应清除死代理标记");
+            }
+            finally
+            {
+                Util.ResetSystemProxyCacheForTest();
+                Net.ResetProxyStateForTest();
             }
         }
     }
