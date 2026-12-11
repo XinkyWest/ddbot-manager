@@ -177,3 +177,9 @@
   - `src/Util.cs`（`NapCatApi`）：新增 `everAvailable`（连通过 WebUI 即置 `true`，`webui.json` 缺失时清零）；`Available == false` 且 `everAvailable == true`（重启/瞬断期间）时 `OnlineAny()` / `ScannedAny()` 保守返回 `false`，不再回落历史日志误报上线。
   - `src/Main.cs`（`TickNapCatSession`）：新增 `DdbotAdminApi.OneBotOnline == false` 拦阻与 60 秒防重复发信冷却 `lastQqOnlineNotifyAt`。
 - **验证与发布**：版本号升至 `73.0.0.0`，新增 `AUTO-ADM-018..020`（定向 `AUTO-ADM`/`QRN`/`SES`/`OL`/`R31` 全绿）；经 GitHub Actions 编译测试发布 `r73-20261211` 并同步升级线上服务器。
+
+## 2026-12-11 R74：管理器无人值守自更新（HTTP 控制面 API + 命令行触发）
+- **后台静默自更新状态机（`src/SelfUpdate.cs`）**：版本号升至 `74.0.0.0`；`Result` 新增 `AutoApply` 标志，新增只读状态快照 `StatusSnap`（`idle`/`checking`/`downloading`/`applying`/`up_to_date`/`failed`）；新增 `StartAutoUpdate(bool force)`、`RunAutoUpdateSync(bool force)` 与 `TriggerRunningInstance(bool force, bool wait)`，复用 `busy` 原子锁与 `applying` 状态防重入，支持 `force=1` 同版本强制重装。
+- **本机控制面自更新接口（`src/Net.cs`）**：沿用回环 `127.0.0.1` + `X-DDM-Token` 请求头鉴权，新增 `POST /api/selfupdate`（支持 `?force=1`，重入返回 `code=409`）与 `GET /api/selfupdate/status`；`GET /api/status` 的 `manager` 对象补充 `localR` 与 `version` 字段便于远程脚本核验升级结果。
+- **静默应用、端口释放与命令行入口（`src/Main.cs`）**：`Program.Main(string[] args)` 支持 `--self-update`（可组合 `--force`/`--wait`），检测到已运行实例时直接转发至本机控制面，无实例时同步执行检查下载并拉起替换脚本；`HandleSelfUpdateResult` 在 `AutoApply=true` 时跳过 `MessageBox` 直接调用 `LaunchUpdater`（保留备份与 3 秒存活检测自动回滚）并 `SafeExit()`；`SafeExit()` 补齐 `Net.CtrlStop()` 立即释放控制端口。
+- **验证与发布**：新增 `AUTO-ADM-021..023`；本机全量回归 `TOTAL=267 PASS=267 FAIL=0`；推送 `main` 并打 tag `r74-20261211` 触发 GitHub Actions 编译发布，同步部署至 `lhins-5q49tl4b`。

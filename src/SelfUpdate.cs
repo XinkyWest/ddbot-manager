@@ -3,10 +3,12 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 // R66：管理器自更新（用户 2026-12-07 需求）
 //   ① 主界面「退出管理器」上方一个「检查更新」按钮；查到仓库新 release → 是/否弹窗；
@@ -15,8 +17,8 @@ using System.Threading;
 //   ④ 失败一律静默：只写日志，不弹窗、不阻塞 UI；所有网络都在后台线程（radio：绝不碰 UI 线程）。
 // R66.1（2026-12-08，用户「为什么还叫 beta」）：程序改名 DDBOTManager.exe + 版本资源去 Beta（66.0.0.0）；
 //   旧名 DDBOTManagerBeta.exe 走迁移（改名保留 *_prev-<ts>.exe，不删用户旧程序）。
-[assembly: System.Reflection.AssemblyVersion("73.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("73.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("74.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("74.0.0.0")]
 [assembly: System.Reflection.AssemblyTitle("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyProduct("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyDescription("DDBOT / NapCat 保活与掉线通知管理器")]
@@ -38,6 +40,7 @@ namespace DDBOTManager
         {
             public string Stage = "";          // offer=待询问 / ready=已下载校验通过 / none=已最新 / skip=7天门禁跳过 / fail=失败(只日志)
             public bool Manual;
+            public bool AutoApply;             // R74：API/CLI 触发的无人值守自更新（跳过 MessageBox 直接替换重启）
             public int LocalR;
             public int RemoteR;
             public string Tag = "";
@@ -51,9 +54,76 @@ namespace DDBOTManager
             public string Err = "";
         }
 
+        /// <summary>R74：自更新只读状态快照（供 HTTP 控制面 /api/selfupdate/status 轮询）。</summary>
+        public class StatusSnap
+        {
+            public string State = "idle";      // idle / checking / downloading / applying / up_to_date / failed
+            public bool Busy;
+            public int LocalR;
+            public int RemoteR;
+            public string Tag = "";
+            public string ReleaseName = "";
+            public string Err = "";
+            public string UpdatedAt = "";
+        }
+
         static int busy;   // 0=空闲 1=检查/下载中（防重复入口）
+        static readonly object StatusLock = new object();
+        static StatusSnap lastStatus = new StatusSnap();
+        // 测试注入点（生产恒为 null，用于回归验证无人值守自更新与控制面编排，不触碰外网）
+        internal static Func<bool, bool, Result> CheckOverrideForTest = null;
+        internal static Func<Result, Result> DownloadOverrideForTest = null;
 
         public static bool Busy { get { return Thread.VolatileRead(ref busy) != 0; } }
+
+        static void SetStatus(string state, int remoteR, string tag, string releaseName, string err)
+        {
+            lock (StatusLock)
+            {
+                lastStatus.State = state ?? "idle";
+                lastStatus.LocalR = LocalR();
+                lastStatus.RemoteR = remoteR;
+                lastStatus.Tag = tag ?? "";
+                lastStatus.ReleaseName = releaseName ?? "";
+                lastStatus.Err = err ?? "";
+                lastStatus.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+        }
+
+        public static StatusSnap GetStatus()
+        {
+            lock (StatusLock)
+            {
+                StatusSnap s = new StatusSnap();
+                s.State = lastStatus.State;
+                s.Busy = Busy || s.State == "applying";
+                s.LocalR = LocalR();
+                s.RemoteR = lastStatus.RemoteR;
+                s.Tag = lastStatus.Tag;
+                s.ReleaseName = lastStatus.ReleaseName;
+                s.Err = lastStatus.Err;
+                s.UpdatedAt = lastStatus.UpdatedAt;
+                return s;
+            }
+        }
+
+        public static void MarkApplyFailed(string err)
+        {
+            lock (StatusLock)
+            {
+                lastStatus.State = "failed";
+                lastStatus.Err = err ?? "更新脚本启动失败";
+                lastStatus.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            }
+        }
+
+        internal static void ResetForTest()
+        {
+            CheckOverrideForTest = null;
+            DownloadOverrideForTest = null;
+            Interlocked.Exchange(ref busy, 0);
+            lock (StatusLock) { lastStatus = new StatusSnap(); }
+        }
 
         public static string Repo()
         {
@@ -163,6 +233,20 @@ namespace DDBOTManager
         /// <summary>同步执行一次检查（探针与 StartCheck 共用；返回结果，其中 Stage 说明结局）。</summary>
         public static Result DoCheck(bool manual, bool force = false)
         {
+            return DoCheckCore(manual, force, false);
+        }
+
+        internal static Result DoCheckCore(bool manual, bool force, bool allowSameVersion)
+        {
+            if (CheckOverrideForTest != null)
+            {
+                Result ov = CheckOverrideForTest(manual, force) ?? new Result { Stage = "fail", Err = "test check returned null" };
+                if (ov.LocalR <= 0) ov.LocalR = LocalR();
+                if (allowSameVersion && ov.Stage == "none" && !string.IsNullOrEmpty(ov.Url))
+                    ov.Stage = "offer";
+                return ov;
+            }
+
             Result r = new Result();
             r.Manual = manual;
             r.LocalR = LocalR();
@@ -263,6 +347,12 @@ namespace DDBOTManager
                 why = "退化为资产大小比较（远端 " + r.AssetSize + " B vs 本地 " + ls + " B）";
             }
 
+            if (!newer && allowSameVersion && r.Url != "")
+            {
+                newer = true;
+                why += "，强制重装";
+            }
+
             // 只有真正查通才刷新检查时间（失败不消耗 7 天窗口）
             G.CfgSet("LastManagerUpdateCheck", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             try { Util.SaveCfg(); } catch (Exception ex) { G.Log("【更新】写入检查时间失败：" + ex.Message); }
@@ -299,23 +389,42 @@ namespace DDBOTManager
             });
         }
 
-        static void FailDownload(Result r, string why)
+        static Result FailDownload(Result r, string why, bool postResult)
         {
             Result f = new Result();
-            f.Stage = "fail"; f.Manual = r.Manual; f.LocalR = r.LocalR; f.RemoteR = r.RemoteR;
-            f.Tag = r.Tag; f.Err = why;
+            f.Stage = "fail"; f.Manual = r.Manual; f.AutoApply = r.AutoApply; f.LocalR = r.LocalR; f.RemoteR = r.RemoteR;
+            f.Tag = r.Tag; f.ReleaseName = r.ReleaseName; f.Err = why;
             G.Log("【更新】下载失败（已静默）：" + why);
-            PostResult(f);
+            if (postResult) PostResult(f);
+            return f;
+        }
+
+        static void FailDownload(Result r, string why)
+        {
+            FailDownload(r, why, true);
         }
 
         /// <summary>下载到同目录 DDBOTManager.new.exe 并校验 size+sha256；成功把 Stage 置 ready 投递给 UI。</summary>
         public static void DoDownload(Result r)
         {
+            DoDownloadCore(r, r != null && r.AutoApply, true);
+        }
+
+        internal static Result DoDownloadCore(Result r, bool autoApply, bool postResult)
+        {
+            if (r == null) return null;
+            if (DownloadOverrideForTest != null)
+            {
+                Result ov = DownloadOverrideForTest(r);
+                if (ov == null) return FailDownload(r, "下载失败", postResult);
+                ov.AutoApply = autoApply;
+                if (postResult) PostResult(ov);
+                return ov;
+            }
             string dir = Path.GetDirectoryName(ExePath());
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
             {
-                FailDownload(r, "取不到程序所在目录");
-                return;
+                return FailDownload(r, "取不到程序所在目录", postResult);
             }
             string tmp = Path.Combine(dir, AssetName.Replace(".exe", ".new.exe"));
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
@@ -373,8 +482,7 @@ namespace DDBOTManager
             if (!ok)
             {
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                FailDownload(r, "全部下载渠道失败（" + lastErr + "）");
-                return;
+                return FailDownload(r, "全部下载渠道失败（" + lastErr + "）", postResult);
             }
 
             // 双闸校验：size 一致 + sha256 一致（远端没给 digest 时只校验 size，日志如实说明）
@@ -382,15 +490,13 @@ namespace DDBOTManager
             if (r.AssetSize > 0 && got != r.AssetSize)
             {
                 try { File.Delete(tmp); } catch { }
-                FailDownload(r, "大小校验失败（期望 " + r.AssetSize + " B，实际 " + got + " B）");
-                return;
+                return FailDownload(r, "大小校验失败（期望 " + r.AssetSize + " B，实际 " + got + " B）", postResult);
             }
             string sha = Sha256File(tmp);
             if (r.AssetDigest != "" && !string.Equals(sha, r.AssetDigest, StringComparison.OrdinalIgnoreCase))
             {
                 try { File.Delete(tmp); } catch { }
-                FailDownload(r, "sha256 校验失败（期望 " + r.AssetDigest + "，实际 " + sha + "）");
-                return;
+                return FailDownload(r, "sha256 校验失败（期望 " + r.AssetDigest + "，实际 " + sha + "）", postResult);
             }
 
             G.Log("【更新】下载完成并校验通过：大小 " + got + " B，sha256 " +
@@ -398,9 +504,276 @@ namespace DDBOTManager
                      (r.AssetDigest == "" ? "（远端无 digest，仅校验大小）" : "（与远端 digest 一致）"));
 
             Result ready = new Result();
-            ready.Stage = "ready"; ready.Manual = r.Manual; ready.LocalR = r.LocalR; ready.RemoteR = r.RemoteR;
-            ready.Tag = r.Tag; ready.AssetSize = got; ready.AssetDigest = sha; ready.LocalPath = tmp;
-            PostResult(ready);
+            ready.Stage = "ready"; ready.Manual = r.Manual; ready.AutoApply = autoApply; ready.LocalR = r.LocalR; ready.RemoteR = r.RemoteR;
+            ready.Tag = r.Tag; ready.ReleaseName = r.ReleaseName; ready.AssetSize = got; ready.AssetDigest = sha; ready.LocalPath = tmp;
+            if (postResult) PostResult(ready);
+            return ready;
+        }
+
+        // ====== R74：无人值守自更新（HTTP 控制面 POST /api/selfupdate 触发）======
+        public static bool StartAutoUpdate(bool force = false)
+        {
+            lock (StatusLock)
+            {
+                if (lastStatus.State == "applying")
+                {
+                    G.Log("【更新】当前正处于应用更新阶段，拒绝重复自动更新请求");
+                    return false;
+                }
+            }
+            if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
+            {
+                G.Log("【更新】上一个检查/下载还在进行，拒绝本次自动更新请求");
+                return false;
+            }
+            SetStatus("checking", 0, "", "", "");
+            bool f = force;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    G.Log("【更新】开始执行无人值守自更新" + (f ? "（强制模式）" : ""));
+                    Result chk = DoCheckCore(true, true, f);
+                    if (chk == null)
+                    {
+                        SetStatus("failed", 0, "", "", "检查结果为空");
+                        return;
+                    }
+                    if (chk.Stage == "none")
+                    {
+                        SetStatus("up_to_date", chk.RemoteR, chk.Tag, chk.ReleaseName, "");
+                        return;
+                    }
+                    if (chk.Stage != "offer")
+                    {
+                        SetStatus("failed", chk.RemoteR, chk.Tag, chk.ReleaseName,
+                            string.IsNullOrEmpty(chk.Err) ? ("检查未发现可安装版本：" + chk.Stage) : chk.Err);
+                        return;
+                    }
+                    chk.AutoApply = true;
+                    SetStatus("downloading", chk.RemoteR, chk.Tag, chk.ReleaseName, "");
+                    Result dl = DoDownloadCore(chk, true, false);
+                    if (dl == null || dl.Stage != "ready")
+                    {
+                        SetStatus("failed", chk.RemoteR, chk.Tag, chk.ReleaseName,
+                            (dl != null && !string.IsNullOrEmpty(dl.Err)) ? dl.Err : "下载或校验失败");
+                        return;
+                    }
+                    SetStatus("applying", dl.RemoteR, dl.Tag, dl.ReleaseName, "");
+                    PostResult(dl);
+                }
+                catch (Exception ex)
+                {
+                    G.Log("【更新】无人值守自更新异常：" + ex.Message);
+                    SetStatus("failed", 0, "", "", ex.Message);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref busy, 0);
+                }
+            });
+            return true;
+        }
+
+        // ====== R74：命令行无运行实例时的同步自更新（DDBOTManager.exe --self-update）======
+        public static int RunAutoUpdateSync(bool force)
+        {
+            if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
+            {
+                G.Log("【更新】CLI 自更新失败：已有更新任务在执行");
+                return 4;
+            }
+            SetStatus("checking", 0, "", "", "");
+            try
+            {
+                G.Log("【更新】CLI 模式开始自更新" + (force ? "（强制模式）" : ""));
+                Result chk = DoCheckCore(true, true, force);
+                if (chk == null)
+                {
+                    SetStatus("failed", 0, "", "", "检查结果为空");
+                    return 1;
+                }
+                if (chk.Stage == "none")
+                {
+                    SetStatus("up_to_date", chk.RemoteR, chk.Tag, chk.ReleaseName, "");
+                    return 0;
+                }
+                if (chk.Stage != "offer")
+                {
+                    SetStatus("failed", chk.RemoteR, chk.Tag, chk.ReleaseName, chk.Err);
+                    return 1;
+                }
+                chk.AutoApply = true;
+                SetStatus("downloading", chk.RemoteR, chk.Tag, chk.ReleaseName, "");
+                Result dl = DoDownloadCore(chk, true, false);
+                if (dl == null || dl.Stage != "ready")
+                {
+                    SetStatus("failed", chk.RemoteR, chk.Tag, chk.ReleaseName, dl != null ? dl.Err : "下载失败");
+                    return 1;
+                }
+                SetStatus("applying", dl.RemoteR, dl.Tag, dl.ReleaseName, "");
+                if (!LaunchUpdater(dl.LocalPath))
+                {
+                    MarkApplyFailed("更新脚本启动失败");
+                    return 1;
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                G.Log("【更新】CLI 自更新异常：" + ex.Message);
+                SetStatus("failed", 0, "", "", ex.Message);
+                return 1;
+            }
+            finally
+            {
+                Interlocked.Exchange(ref busy, 0);
+            }
+        }
+
+        // ====== R74：命令行转发至运行中实例的 HTTP 控制面 ======
+        public static int TriggerRunningInstance(bool force, bool wait)
+        {
+            if (G.CfgGet("CtrlEnabled") != "1")
+            {
+                G.Log("【更新】CLI 转发失败：控制接口未启用（CtrlEnabled≠1）");
+                return 2;
+            }
+            int port;
+            if (!int.TryParse(G.CfgGet("CtrlPort"), out port) || port < 1 || port > 65535) port = 8788;
+            string token = (G.CfgGet("CtrlToken") ?? "").Trim();
+            return TriggerControlApi(port, token, force, wait, 90);
+        }
+
+        private static string CtrlHttpRequest(string url, string method, string token, int timeoutMs, out int httpStatus)
+        {
+            httpStatus = 0;
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = method;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.AllowAutoRedirect = false;
+            req.Proxy = null;
+            if (!string.IsNullOrEmpty(token)) req.Headers["X-DDM-Token"] = token;
+            if (method == "POST") req.ContentLength = 0;
+            try
+            {
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    httpStatus = (int)resp.StatusCode;
+                    return sr.ReadToEnd();
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse resp = ex.Response as HttpWebResponse;
+                if (resp == null) return null;
+                using (resp)
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    httpStatus = (int)resp.StatusCode;
+                    return sr.ReadToEnd();
+                }
+            }
+        }
+
+        private static Dictionary<string, object> ParseJsonDict(string body)
+        {
+            if (string.IsNullOrEmpty(body)) return null;
+            try { return new JavaScriptSerializer().DeserializeObject(body) as Dictionary<string, object>; }
+            catch { return null; }
+        }
+
+        internal static int TriggerControlApi(int port, string token, bool force, bool wait, int timeoutSec)
+        {
+            if (string.IsNullOrEmpty(token))
+            {
+                G.Log("【更新】CLI 转发失败：未配置 CtrlToken");
+                return 2;
+            }
+            string baseUrl = "http://127.0.0.1:" + port;
+            int oldPid = 0;
+            if (wait)
+            {
+                int stCode;
+                string stBody = CtrlHttpRequest(baseUrl + "/api/status", "GET", token, 5000, out stCode);
+                Dictionary<string, object> stDict = ParseJsonDict(stBody);
+                Dictionary<string, object> data = stDict != null && stDict.ContainsKey("data") ? stDict["data"] as Dictionary<string, object> : null;
+                Dictionary<string, object> mgr = data != null && data.ContainsKey("manager") ? data["manager"] as Dictionary<string, object> : null;
+                if (mgr != null) oldPid = (int)Long(mgr, "pid");
+            }
+
+            int postStatus;
+            string postUrl = baseUrl + "/api/selfupdate" + (force ? "?force=1" : "");
+            string postBody = CtrlHttpRequest(postUrl, "POST", token, 10000, out postStatus);
+            if (postBody == null)
+            {
+                G.Log("【更新】CLI 转发失败：无法连接本机控制接口 " + baseUrl);
+                return 1;
+            }
+            Dictionary<string, object> root = ParseJsonDict(postBody);
+            int code = root != null ? (int)Long(root, "code") : -1;
+            if (postStatus == 403 || code == 403)
+            {
+                G.Log("【更新】CLI 转发被拒绝（403：令牌不匹配）");
+                return 2;
+            }
+            if (code == 409)
+            {
+                G.Log("【更新】运行中实例已有自更新任务在执行（409 busy）");
+                return 4;
+            }
+            if (postStatus != 200 || code != 0)
+            {
+                G.Log("【更新】运行中实例返回异常（HTTP " + postStatus + "，code=" + code + "）");
+                return 1;
+            }
+            G.Log("【更新】已通过本机控制接口触发运行中实例自更新");
+            if (!wait) return 0;
+
+            DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSec > 0 ? timeoutSec : 90);
+            while (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(500);
+                int sCode;
+                string sBody = CtrlHttpRequest(baseUrl + "/api/selfupdate/status", "GET", token, 3000, out sCode);
+                if (sCode == 200 && sBody != null)
+                {
+                    Dictionary<string, object> sd = ParseJsonDict(sBody);
+                    Dictionary<string, object> data = sd != null && sd.ContainsKey("data") ? sd["data"] as Dictionary<string, object> : null;
+                    string state = Str(data, "state");
+                    if (state == "up_to_date")
+                    {
+                        G.Log("【更新】运行中实例已是最新版本");
+                        return 0;
+                    }
+                    if (state == "failed")
+                    {
+                        G.Log("【更新】运行中实例自更新失败：" + Str(data, "error"));
+                        return 1;
+                    }
+                }
+                if (oldPid > 0)
+                {
+                    int pCode;
+                    string pBody = CtrlHttpRequest(baseUrl + "/api/status", "GET", token, 3000, out pCode);
+                    if (pCode == 200 && pBody != null)
+                    {
+                        Dictionary<string, object> pd = ParseJsonDict(pBody);
+                        Dictionary<string, object> data = pd != null && pd.ContainsKey("data") ? pd["data"] as Dictionary<string, object> : null;
+                        Dictionary<string, object> mgr = data != null && data.ContainsKey("manager") ? data["manager"] as Dictionary<string, object> : null;
+                        int newPid = (int)Long(mgr, "pid");
+                        if (newPid > 0 && newPid != oldPid)
+                        {
+                            G.Log("【更新】运行中实例已完成替换重启（新 PID " + newPid + "，版本 " + Str(mgr, "version") + "）");
+                            return 0;
+                        }
+                    }
+                }
+            }
+            G.Log("【更新】等待运行中实例自更新超时");
+            return 3;
         }
 
         static string Sha256File(string p)

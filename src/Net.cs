@@ -922,6 +922,18 @@ namespace DDBOTManager
                 CtrlWriteJson(ctx, 200, CtrlNotifyTestJson());
                 return;
             }
+            if (path == "/api/selfupdate")
+            {
+                if (method != "POST") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlWriteJson(ctx, 200, CtrlSelfUpdateJson(q));
+                return;
+            }
+            if (path == "/api/selfupdate/status")
+            {
+                if (method != "GET") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                CtrlWriteJson(ctx, 200, "{\"code\":0,\"data\":" + CtrlSelfUpdateStatusJson() + "}");
+                return;
+            }
             CtrlWriteJson(ctx, 404, "{\"code\":404,\"data\":null,\"message\":\"not found\"}");
         }
 
@@ -946,7 +958,10 @@ namespace DDBOTManager
             int pid = 0, sess = 0;
             try { pid = Process.GetCurrentProcess().Id; } catch { }
             try { sess = Process.GetCurrentProcess().SessionId; } catch { }
-            sb.Append(",\"manager\":{\"pid\":").Append(pid).Append(",\"sessionId\":").Append(sess).Append('}');
+            sb.Append(",\"manager\":{\"pid\":").Append(pid)
+              .Append(",\"sessionId\":").Append(sess)
+              .Append(",\"localR\":").Append(SelfUpdate.LocalR())
+              .Append(",\"version\":\"").Append(J(SelfUpdate.LocalDisplay())).Append("\"}");
 
             // QQ 进程
             int[] qq = new int[0];
@@ -1047,6 +1062,40 @@ namespace DDBOTManager
             catch (Exception ex) { G.Log("[ctrl] notify/test 异常: " + ex.Message); return "{\"code\":500,\"data\":null,\"message\":\"notify dispatch failed\"}"; }
             G.Log("[ctrl] POST /api/notify/test -> 已投递后台发送");
             return "{\"code\":0,\"data\":{\"queued\":true},\"message\":\"queued\"}";
+        }
+
+        private static string CtrlSelfUpdateJson(NameValueCollection q)
+        {
+            string fs = q != null ? (q["force"] ?? "") : "";
+            bool force = fs == "1" || string.Equals(fs, "true", StringComparison.OrdinalIgnoreCase);
+            bool started = SelfUpdate.StartAutoUpdate(force);
+            G.Log("[ctrl] POST /api/selfupdate" + (force ? "?force=1" : "") + " -> " + (started ? "started" : "busy"));
+            if (!started)
+            {
+                SelfUpdate.StatusSnap st = SelfUpdate.GetStatus();
+                return "{\"code\":409,\"data\":{\"accepted\":false,\"state\":\"" + J(st.State) + "\"},\"message\":\"busy\"}";
+            }
+            return "{\"code\":0,\"data\":{\"accepted\":true,\"force\":" + (force ? "true" : "false")
+                + ",\"localR\":" + SelfUpdate.LocalR() + ",\"version\":\"" + J(SelfUpdate.LocalDisplay())
+                + "\"},\"message\":\"started\"}";
+        }
+
+        private static string CtrlSelfUpdateStatusJson()
+        {
+            SelfUpdate.StatusSnap st = SelfUpdate.GetStatus();
+            StringBuilder sb = new StringBuilder(256);
+            sb.Append('{');
+            sb.Append("\"state\":\"").Append(J(st.State)).Append('"');
+            sb.Append(",\"busy\":").Append(st.Busy ? "true" : "false");
+            sb.Append(",\"localR\":").Append(st.LocalR);
+            sb.Append(",\"version\":\"").Append(J(SelfUpdate.LocalDisplay())).Append('"');
+            sb.Append(",\"remoteR\":").Append(st.RemoteR);
+            sb.Append(",\"tag\":\"").Append(J(st.Tag)).Append('"');
+            sb.Append(",\"releaseName\":\"").Append(J(st.ReleaseName)).Append('"');
+            sb.Append(",\"error\":\"").Append(J(st.Err)).Append('"');
+            sb.Append(",\"updatedAt\":\"").Append(J(st.UpdatedAt)).Append('"');
+            sb.Append('}');
+            return sb.ToString();
         }
 
         // 截图：整屏 CopyFromScreen -> JPEG -> base64（?q= 夹紧 [1,100]）

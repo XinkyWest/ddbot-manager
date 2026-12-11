@@ -50,9 +50,33 @@ namespace DDBOTManager
         }
 
         [STAThread]
-        static void Main()
+        static int Main(string[] args)
         {
             ApplyTaskbarIdentity();
+            // 🔴 csc 编译的 exe 不带 TargetFrameworkAttribute 时，.NET 默认安全协议是
+            //    Ssl3|Tls（不含 Tls12）——GitHub/镜像 CDN 全部要求 TLS1.2+，必须显式开启
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol =
+                    System.Net.SecurityProtocolType.Tls12 | System.Net.SecurityProtocolType.Tls11 |
+                    System.Net.SecurityProtocolType.Tls;
+                System.Net.ServicePointManager.DefaultConnectionLimit = 16;
+            }
+            catch { }
+
+            bool cliSelfUpdate = false;
+            bool cliForce = false;
+            bool cliWait = false;
+            if (args != null)
+            {
+                foreach (string a in args)
+                {
+                    if (string.Equals(a, "--self-update", StringComparison.OrdinalIgnoreCase)) cliSelfUpdate = true;
+                    else if (string.Equals(a, "--force", StringComparison.OrdinalIgnoreCase)) cliForce = true;
+                    else if (string.Equals(a, "--wait", StringComparison.OrdinalIgnoreCase)) cliWait = true;
+                }
+            }
+
             bool createdNew;
             // 🔴 单实例用命名 Mutex；Global 被拒的环境回退 Local（审查 LOW）
             Mutex m = null;
@@ -60,12 +84,40 @@ namespace DDBOTManager
             catch
             {
                 try { m = new Mutex(true, "Local\\DDBOTManagerBeta_SingleInstance", out createdNew); }
-                catch (Exception ex) { MessageBox.Show("单实例互斥创建失败: " + ex.Message, "错误"); return; }
+                catch (Exception ex)
+                {
+                    if (!cliSelfUpdate) MessageBox.Show("单实例互斥创建失败: " + ex.Message, "错误");
+                    return 1;
+                }
             }
             if (!createdNew)
             {
-                try { if (!m.WaitOne(500, false)) { WakeExistingInstance(); return; } createdNew = true; }
-                catch (AbandonedMutexException) { }
+                try
+                {
+                    if (!m.WaitOne(500, false))
+                    {
+                        if (cliSelfUpdate)
+                        {
+                            Util.Init();
+                            Util.ReadIni();
+                            return SelfUpdate.TriggerRunningInstance(cliForce, cliWait);
+                        }
+                        WakeExistingInstance();
+                        return 0;
+                    }
+                    createdNew = true;
+                }
+                catch (AbandonedMutexException) { createdNew = true; }
+            }
+            if (cliSelfUpdate)
+            {
+                try
+                {
+                    Util.Init();
+                    Util.ReadIni();
+                    return SelfUpdate.RunAutoUpdateSync(cliForce);
+                }
+                finally { if (createdNew) { try { m.ReleaseMutex(); } catch { } } }
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -84,18 +136,9 @@ namespace DDBOTManager
                         DateTime.Now.ToString("HH:mm:ss") + " [Unhandled] " + e.ExceptionObject + "\r\n");
                 } catch { }
             };
-            // 🔴 csc 编译的 exe 不带 TargetFrameworkAttribute 时，.NET 默认安全协议是
-            //    Ssl3|Tls（不含 Tls12）——GitHub/镜像 CDN 全部要求 TLS1.2+，必须显式开启
-            try
-            {
-                System.Net.ServicePointManager.SecurityProtocol =
-                    System.Net.SecurityProtocolType.Tls12 | System.Net.SecurityProtocolType.Tls11 |
-                    System.Net.SecurityProtocolType.Tls;
-                System.Net.ServicePointManager.DefaultConnectionLimit = 16;
-            }
-            catch { }
             try { Application.Run(new MainForm()); }
             finally { if (createdNew) { try { m.ReleaseMutex(); } catch { } } }
+            return 0;
         }
     }
 
@@ -1038,6 +1081,7 @@ namespace DDBOTManager
         private void SafeExit()
         {
             try { CloseDeviceCodeWindow(); } catch { }
+            try { Net.CtrlStop(); } catch { }
             try { Net.RelayStop(); }
             catch { }
             Net.StopOfflineWS();
@@ -1289,7 +1333,7 @@ namespace DDBOTManager
                         G.Log("新版本已下载并通过校验：" + r.LocalPath +
                               (string.IsNullOrEmpty(r.AssetDigest) ? "（远端未提供 sha256，仅校验大小）" : ""));
                         bool go = true;
-                        if (r.Manual)
+                        if (r.Manual && !r.AutoApply)
                         {
                             go = MessageBox.Show("新版本已下载完成并通过校验。\n将退出管理器、替换程序并重新启动，是否继续？",
                                 "准备更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
@@ -1297,11 +1341,14 @@ namespace DDBOTManager
                         if (!go) { G.Log("用户取消安装新版本，已保留下载文件：" + r.LocalPath); return; }
                         if (SelfUpdate.LaunchUpdater(r.LocalPath))
                         {
-                            G.Log("更新脚本已启动，管理器退出后由脚本替换程序并重启");
+                            G.Log(r.AutoApply
+                                ? "静默自更新脚本已启动，管理器退出后将自动替换并重启"
+                                : "更新脚本已启动，管理器退出后由脚本替换程序并重启");
                             SafeExit();
                         }
                         else
                         {
+                            if (r.AutoApply) SelfUpdate.MarkApplyFailed("更新脚本启动失败");
                             G.Log("更新脚本启动失败，已保留新文件（可手动替换）：" + r.LocalPath);
                         }
                     }

@@ -35,6 +35,9 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-018", "R73 DDBOT日志wsclient断连与重启边界识别防历史误判", AdminWsClientOfflineLogBoundary);
             Run("AUTO-ADM-019", "R73 NapCat曾连通WebUI期间重启不可达禁止回落历史日志发假上线邮件", AdminNapCatEverAvailableGuard);
             Run("AUTO-ADM-020", "R73 TickNapCatSession上线通知60秒防重与Admin离线拦截", AdminOnlineNotifyCooldownAndGuard);
+            Run("AUTO-ADM-021", "R74 控制面 /api/selfupdate 鉴权、状态查询与静默应用防重入闭环", AdminCtrlSelfUpdateApiLoop);
+            Run("AUTO-ADM-022", "R74 控制面自更新已是最新与 force=1 强制重装及 CLI 转发语义", AdminCtrlSelfUpdateForceAndCliForward);
+            Run("AUTO-ADM-023", "R74 命令行无实例 RunAutoUpdateSync 静默检查、落盘脚本与失败返回码", AdminCliRunAutoUpdateSync);
         }
 
         private static void ResetDdbotLogStatics()
@@ -1001,6 +1004,242 @@ namespace DDBOTManagerTests
                 Net.NotifyCaptureForTest = null;
                 NapCatApi.ResetStateForTest();
                 DdbotAdminApi.ResetForTest();
+            }
+        }
+
+        private static string RealCtrlHttp(int port, string path, string method, string token)
+        {
+            HttpWebRequest r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
+            r.Method = method;
+            r.Timeout = 5000;
+            r.AllowAutoRedirect = false;
+            r.Proxy = null;
+            if (token != null) r.Headers["X-DDM-Token"] = token;
+            if (method == "POST") r.ContentLength = 0;
+            try
+            {
+                using (HttpWebResponse resp = (HttpWebResponse)r.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    return ((int)resp.StatusCode) + "|" + sr.ReadToEnd();
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse resp = ex.Response as HttpWebResponse;
+                if (resp == null) throw;
+                using (resp)
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    return ((int)resp.StatusCode) + "|" + sr.ReadToEnd();
+            }
+        }
+
+        private static void AdminCtrlSelfUpdateApiLoop()
+        {
+            string dir = Fixture("adm-ctrl-selfupdate");
+            Reset(dir);
+            int port = CtrlFreePort();
+            string tok = "r74-selfupdate-test-token-01";
+            G.CfgSet("CtrlEnabled", "1");
+            G.CfgSet("CtrlPort", port.ToString());
+            G.CfgSet("CtrlToken", tok);
+            G.CfgSet("ManagerLocalR", "74");
+            SelfUpdate.ResetForTest();
+            lock (G.ResLock) { G.PendingSelfUpdate = null; }
+            try
+            {
+                Assert(Net.CtrlStart(), "真实控制面必须能成功启动");
+
+                // 1. 鉴权与方法守卫
+                Assert(RealCtrlHttp(port, "/api/selfupdate", "POST", null).StartsWith("403|"), "无 token 必须 403");
+                Assert(RealCtrlHttp(port, "/api/selfupdate?token=" + tok, "POST", null).StartsWith("403|"), "查询串 token 必须 403");
+                Assert(RealCtrlHttp(port, "/api/selfupdate/status", "GET", "wrong-token-123456").StartsWith("403|"), "错 token 必须 403");
+                Assert(RealCtrlHttp(port, "/api/selfupdate", "GET", tok).StartsWith("405|"), "GET /api/selfupdate 必须 405");
+                Assert(RealCtrlHttp(port, "/api/selfupdate/status", "POST", tok).StartsWith("405|"), "POST /api/selfupdate/status 必须 405");
+
+                // 2. /api/status 包含管理器版本号
+                string st = RealCtrlHttp(port, "/api/status", "GET", tok);
+                Assert(st.StartsWith("200|") && st.Contains("\"localR\":74") && st.Contains("\"version\":\"R74\""),
+                    "/api/status 必须返回管理器版本号，实际：" + st);
+
+                // 3. 触发静默自更新 -> 后台走 check+download -> 投递 AutoApply=true 的 ready 结果
+                string fakeNew = Path.Combine(dir, "DDBOTManager.new.exe");
+                File.WriteAllText(fakeNew, "fake-bin");
+                SelfUpdate.CheckOverrideForTest = delegate(bool manual, bool force)
+                {
+                    return new SelfUpdate.Result
+                    {
+                        Stage = "offer",
+                        Manual = manual,
+                        LocalR = 74,
+                        RemoteR = 75,
+                        Tag = "r75-20261211",
+                        ReleaseName = "R75 Test",
+                        Url = "https://example.invalid/DDBOTManager.exe",
+                        AssetSize = 8
+                    };
+                };
+                SelfUpdate.DownloadOverrideForTest = delegate(SelfUpdate.Result r)
+                {
+                    return new SelfUpdate.Result
+                    {
+                        Stage = "ready",
+                        Manual = r.Manual,
+                        LocalR = r.LocalR,
+                        RemoteR = r.RemoteR,
+                        Tag = r.Tag,
+                        ReleaseName = r.ReleaseName,
+                        LocalPath = fakeNew,
+                        AssetSize = 8
+                    };
+                };
+
+                string trig = RealCtrlHttp(port, "/api/selfupdate", "POST", tok);
+                Assert(trig.StartsWith("200|") && trig.Contains("\"code\":0") && trig.Contains("\"accepted\":true"),
+                    "POST /api/selfupdate 应受理并返回 code=0，实际：" + trig);
+
+                // 等待后台线程完成进入 applying
+                string suSt = "";
+                for (int i = 0; i < 40; i++)
+                {
+                    suSt = RealCtrlHttp(port, "/api/selfupdate/status", "GET", tok);
+                    if (suSt.Contains("\"state\":\"applying\"")) break;
+                    Thread.Sleep(50);
+                }
+                Assert(suSt.Contains("\"state\":\"applying\"") && suSt.Contains("\"remoteR\":75") && suSt.Contains("\"tag\":\"r75-20261211\""),
+                    "自更新状态应推进至 applying，实际：" + suSt);
+
+                SelfUpdate.Result pending;
+                lock (G.ResLock) { pending = G.PendingSelfUpdate; G.PendingSelfUpdate = null; }
+                Assert(pending != null && pending.Stage == "ready" && pending.AutoApply,
+                    "必须向 UI 投递 Stage=ready 且 AutoApply=true 的静默应用结果");
+
+                // applying 阶段再次触发必须返回 409 busy
+                string dup = RealCtrlHttp(port, "/api/selfupdate", "POST", tok);
+                Assert(dup.StartsWith("200|") && dup.Contains("\"code\":409") && dup.Contains("\"busy\""),
+                    "applying 期间重复触发必须返回 code=409 busy，实际：" + dup);
+            }
+            finally
+            {
+                Net.CtrlStop();
+                SelfUpdate.ResetForTest();
+                lock (G.ResLock) { G.PendingSelfUpdate = null; }
+            }
+        }
+
+        private static void AdminCtrlSelfUpdateForceAndCliForward()
+        {
+            string dir = Fixture("adm-ctrl-selfupdate-force");
+            Reset(dir);
+            int port = CtrlFreePort();
+            string tok = "r74-selfupdate-test-token-02";
+            G.CfgSet("CtrlEnabled", "1");
+            G.CfgSet("CtrlPort", port.ToString());
+            G.CfgSet("CtrlToken", tok);
+            G.CfgSet("ManagerLocalR", "74");
+            SelfUpdate.ResetForTest();
+            lock (G.ResLock) { G.PendingSelfUpdate = null; }
+            try
+            {
+                Assert(Net.CtrlStart(), "控制面应启动");
+                string fakeNew = Path.Combine(dir, "DDBOTManager.new.exe");
+                File.WriteAllText(fakeNew, "fake-bin");
+                SelfUpdate.CheckOverrideForTest = delegate(bool manual, bool force)
+                {
+                    return new SelfUpdate.Result
+                    {
+                        Stage = "none",
+                        Manual = manual,
+                        LocalR = 74,
+                        RemoteR = 74,
+                        Tag = "r74-20261211",
+                        Url = "https://example.invalid/DDBOTManager.exe",
+                        AssetSize = 8
+                    };
+                };
+                SelfUpdate.DownloadOverrideForTest = delegate(SelfUpdate.Result r)
+                {
+                    return new SelfUpdate.Result
+                    {
+                        Stage = "ready",
+                        Manual = r.Manual,
+                        LocalR = r.LocalR,
+                        RemoteR = r.RemoteR,
+                        Tag = r.Tag,
+                        LocalPath = fakeNew,
+                        AssetSize = 8
+                    };
+                };
+
+                // 不带 force：CLI 转发带 wait 应观测到 up_to_date 并返回 0，且不投递 PendingSelfUpdate
+                int rc = SelfUpdate.TriggerControlApi(port, tok, false, true, 10);
+                Assert(rc == 0, "已是最新时 TriggerControlApi(wait=true) 应返回 0，实际：" + rc);
+                Assert(SelfUpdate.GetStatus().State == "up_to_date", "状态应为 up_to_date，实际：" + SelfUpdate.GetStatus().State);
+                lock (G.ResLock) { Assert(G.PendingSelfUpdate == null, "已是最新不得投递安装任务"); }
+
+                // 带 force=true：同版本也应进入下载并应用
+                int rcForce = SelfUpdate.TriggerControlApi(port, tok, true, false, 10);
+                Assert(rcForce == 0, "force=1 转发应返回 0，实际：" + rcForce);
+                for (int i = 0; i < 40; i++)
+                {
+                    if (SelfUpdate.GetStatus().State == "applying") break;
+                    Thread.Sleep(50);
+                }
+                Assert(SelfUpdate.GetStatus().State == "applying", "force=1 应推进至 applying，实际：" + SelfUpdate.GetStatus().State);
+
+                // applying 期间 CLI 转发应收到 409 并返回退出码 4
+                int rcBusy = SelfUpdate.TriggerControlApi(port, tok, false, false, 10);
+                Assert(rcBusy == 4, "409 busy 时 CLI 转发应返回退出码 4，实际：" + rcBusy);
+            }
+            finally
+            {
+                Net.CtrlStop();
+                SelfUpdate.ResetForTest();
+                lock (G.ResLock) { G.PendingSelfUpdate = null; }
+            }
+        }
+
+        private static void AdminCliRunAutoUpdateSync()
+        {
+            string dir = Fixture("adm-cli-selfupdate-sync");
+            Reset(dir);
+            SelfUpdate.ResetForTest();
+            string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            string ps1 = Path.Combine(exeDir, "selfupdate_apply.ps1");
+            try
+            {
+                // 1. 已是最新 -> 返回 0，不生成替换脚本
+                if (File.Exists(ps1)) File.Delete(ps1);
+                SelfUpdate.CheckOverrideForTest = delegate(bool m, bool f)
+                {
+                    return new SelfUpdate.Result { Stage = "none", LocalR = 74, RemoteR = 74, Tag = "r74" };
+                };
+                Assert(SelfUpdate.RunAutoUpdateSync(false) == 0, "无更新时 RunAutoUpdateSync 应返回 0");
+                Assert(!File.Exists(ps1), "无更新不得生成替换脚本");
+
+                // 2. 有新版本 -> 下载并生成 selfupdate_apply.ps1（测试模式抑制拉起），返回 0
+                string fakeNew = Path.Combine(dir, "DDBOTManager.new.exe");
+                File.WriteAllText(fakeNew, "fake-bin");
+                SelfUpdate.CheckOverrideForTest = delegate(bool m, bool f)
+                {
+                    return new SelfUpdate.Result { Stage = "offer", LocalR = 74, RemoteR = 75, Tag = "r75", Url = "https://example.invalid/DDBOTManager.exe" };
+                };
+                SelfUpdate.DownloadOverrideForTest = delegate(SelfUpdate.Result r)
+                {
+                    return new SelfUpdate.Result { Stage = "ready", LocalR = 74, RemoteR = 75, Tag = "r75", LocalPath = fakeNew };
+                };
+                Assert(SelfUpdate.RunAutoUpdateSync(false) == 0, "有更新且落盘脚本成功应返回 0");
+                Assert(File.Exists(ps1), "应生成 selfupdate_apply.ps1");
+
+                // 3. 检查失败 -> 返回 1
+                SelfUpdate.CheckOverrideForTest = delegate(bool m, bool f)
+                {
+                    return new SelfUpdate.Result { Stage = "fail", Err = "mock network fail" };
+                };
+                Assert(SelfUpdate.RunAutoUpdateSync(false) == 1, "检查失败应返回 1");
+            }
+            finally
+            {
+                try { if (File.Exists(ps1)) File.Delete(ps1); } catch { }
+                SelfUpdate.ResetForTest();
             }
         }
     }
