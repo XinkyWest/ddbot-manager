@@ -1917,12 +1917,12 @@ namespace DDBOTManager
             // 本机 HTTP 控制接口（DDM-P01）。CtrlToken 默认空串 = 首启由 Net.CtrlEnsureToken()
             // 生成 32 位随机串并写回；此处**绝不可**放默认值，否则永远生成不了令牌。
             new string[]{"CtrlToken", ""}, new string[]{"CtrlPort", "8788"}, new string[]{"CtrlEnabled", "1"},
-            // R66：管理器自更新。ManagerRepo=管理器自己的 release 仓库；LastManagerUpdateCheck=上次成功检查时间
-            // （7 天门禁用）；ManagerLocalR=本地版本号覆盖（空=取程序集版本，诊断/测试用）；
+            // R66：管理器自更新。ManagerRepo=管理器自己的 release 仓库；LastManagerUpdateCheck=上次成功检查时间；
+            // ManagerUpdateIntervalDays=自动检查间隔天数（默认 7，范围 1~90）；ManagerLocalR=本地版本号覆盖（诊断/测试用）；
             // ManagerAutoUpdateCheck=启动后自动检查（1 开 / 0 关，默认开）
             new string[]{"ManagerRepo", "XinkyWest/ddbot-manager"},
             new string[]{"LastManagerUpdateCheck", ""}, new string[]{"ManagerLocalR", ""},
-            new string[]{"ManagerAutoUpdateCheck", "1"}
+            new string[]{"ManagerAutoUpdateCheck", "1"}, new string[]{"ManagerUpdateIntervalDays", "7"}
         };
     }
 
@@ -2518,18 +2518,57 @@ namespace DDBOTManager
     public static class NapCatApi
     {
         private const int ST_UNKNOWN = -1, ST_OFFLINE = 0, ST_SCANNED = 1, ST_ONLINE = 2;
+        internal const int ProbeTimeoutMs = 30000;
+        internal const int OnlineUnreachableGraceSec = 30;
         private static int state = ST_UNKNOWN;
         private static string phase = "";
         private static string lastErr = "";
         private static DateTime lastAt = DateTime.MinValue;
         private static volatile bool busy = false;
         private static int failStreak = 0;   // 连续不可达次数（退避用：低配机上别频繁打无效请求）
+        private static DateTime? onlineUnreachableSince = null;
         private static bool everAvailable = false;
         private static string cred = null;
         private static DateTime credAt = DateTime.MinValue;
+        internal static Func<DateTime> NowOverrideForTest = null;
+
+        private static DateTime Now() { return NowOverrideForTest != null ? NowOverrideForTest() : DateTime.Now; }
 
         internal static bool EverAvailable { get { return everAvailable; } set { everAvailable = value; } }
-        internal static void ResetStateForTest() { state = ST_UNKNOWN; everAvailable = false; failStreak = 0; }
+        internal static void SetStateForTest(int st, bool everAvail)
+        {
+            state = st;
+            everAvailable = everAvail;
+            failStreak = 0;
+            onlineUnreachableSince = null;
+        }
+        internal static void ResetStateForTest()
+        {
+            state = ST_UNKNOWN;
+            everAvailable = false;
+            failStreak = 0;
+            onlineUnreachableSince = null;
+            NowOverrideForTest = null;
+        }
+
+        /// 已在线时遇到 WebUI 超时/连接异常：放宽 30 秒宽限期（且至少连续失败 2 次），
+        /// 期间保持 ST_ONLINE 不因服务器短暂卡顿误判掉线或误触发重启/假上线通知。
+        /// 只有接口明确返回 isLogin=false 才会立即转 ST_OFFLINE。
+        internal static void HandleProbeFailure(string err)
+        {
+            DateTime now = Now();
+            failStreak++;
+            lastErr = err;
+            if (state == ST_ONLINE)
+            {
+                if (onlineUnreachableSince == null) onlineUnreachableSince = now;
+                double elapsed = (now - onlineUnreachableSince.Value).TotalSeconds;
+                if (elapsed < OnlineUnreachableGraceSec || failStreak < 2)
+                    return;
+            }
+            state = ST_UNKNOWN;
+            onlineUnreachableSince = null;
+        }
 
         public static int State { get { return state; } }
         public static string Phase { get { return phase; } }
@@ -2589,7 +2628,7 @@ namespace DDBOTManager
             if (!PrepareAuth(out baseUrl, out c, out err)) return err;
             try
             {
-                string resp = PostJson(baseUrl + "/api/QQLogin/RefreshQRcode", "{}", c, 15000);
+                string resp = PostJson(baseUrl + "/api/QQLogin/RefreshQRcode", "{}", c, ProbeTimeoutMs);
                 if (string.IsNullOrEmpty(resp)) return "刷新接口无响应";
                 var d = JsonNode(resp, "data") as Dictionary<string, object>;
                 if (d == null)
@@ -2672,7 +2711,7 @@ namespace DDBOTManager
                 {
                     try
                     {
-                        string resp = PostJson(baseUrl + "/api/QQLogin/GetQQLoginInfo", "{}", c);
+                        string resp = PostJson(baseUrl + "/api/QQLogin/GetQQLoginInfo", "{}", c, ProbeTimeoutMs);
                         var d = JsonNode(resp, "data") as Dictionary<string, object>;
                         if (d != null && GetBool(d, "online"))
                         {
@@ -2734,7 +2773,7 @@ namespace DDBOTManager
             if (cred == null || (DateTime.Now - credAt).TotalMinutes > 50)
             {
                 string hash = Sha256Hex(token + ".napcat");
-                string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null);
+                string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null, ProbeTimeoutMs);
                 string nc = JsonPath(lr, "data", "Credential");
                 if (string.IsNullOrEmpty(nc)) { err = "WebUI 登录失败（可能已开启 2FA）"; return false; }
                 cred = nc; credAt = DateTime.Now;
@@ -2789,22 +2828,21 @@ namespace DDBOTManager
                 if (cred == null || (DateTime.Now - credAt).TotalMinutes > 50)
                 {
                     string hash = Sha256Hex(token + ".napcat");
-                    string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null);
+                    string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null, ProbeTimeoutMs);
                     string c = JsonPath(lr, "data", "Credential");
                     if (string.IsNullOrEmpty(c))
                     {
                         string msg = JsonPath(lr, "message", null);
-                        state = ST_UNKNOWN;
-                        lastErr = "WebUI 登录失败" + (string.IsNullOrEmpty(msg) ? "（可能已开启 2FA）" : "：" + msg);
+                        HandleProbeFailure("WebUI 登录失败" + (string.IsNullOrEmpty(msg) ? "（可能已开启 2FA）" : "：" + msg));
                         return;
                     }
                     cred = c; credAt = DateTime.Now;
                 }
 
-                string sr = PostJson(baseUrl + "/api/QQLogin/CheckLoginStatus", "{}", cred);
+                string sr = PostJson(baseUrl + "/api/QQLogin/CheckLoginStatus", "{}", cred, ProbeTimeoutMs);
                 object dataObj = JsonNode(sr, "data");
                 var data = dataObj as Dictionary<string, object>;
-                if (data == null) { state = ST_UNKNOWN; lastErr = "CheckLoginStatus 返回异常"; return; }
+                if (data == null) { HandleProbeFailure("CheckLoginStatus 返回异常"); return; }
 
                 phase = GetStr(data, "loginPhase");
                 bool isLogin = GetBool(data, "isLogin");
@@ -2812,15 +2850,13 @@ namespace DDBOTManager
                 bool scanned = GetBool(data, "qrLoginAccepted");
                 string loginError = GetStr(data, "loginError");
 
-                if (isLogin && coreReady) { state = ST_ONLINE; everAvailable = true; lastErr = ""; failStreak = 0; }
-                else if (scanned) { state = ST_SCANNED; everAvailable = true; lastErr = ""; failStreak = 0; }
-                else { state = ST_OFFLINE; everAvailable = true; lastErr = loginError; failStreak = 0; }
+                if (isLogin && coreReady) { state = ST_ONLINE; everAvailable = true; lastErr = ""; failStreak = 0; onlineUnreachableSince = null; }
+                else if (scanned) { state = ST_SCANNED; everAvailable = true; lastErr = ""; failStreak = 0; onlineUnreachableSince = null; }
+                else { state = ST_OFFLINE; everAvailable = true; lastErr = loginError; failStreak = 0; onlineUnreachableSince = null; }
             }
             catch (Exception ex)
             {
-                state = ST_UNKNOWN;
-                lastErr = "NapCat WebUI 不可达（" + Util.L10N(ex.Message) + "）";
-                failStreak++;
+                HandleProbeFailure("NapCat WebUI 不可达（" + Util.L10N(ex.Message) + "）");
             }
         }
 
@@ -3795,6 +3831,10 @@ public static int CountBackups(string component)
         private static int _sysProxyCacheVal = -1;
         private static long _sysProxyCacheTicks = 0;
         private static int _sysProxyLastLogged = -1;
+        private static System.Net.IWebProxy _sysProxyInstance = null;
+        private static string _sysProxyKey = "";
+        private static bool _sysProxyWasDead = false;
+        internal static int SystemProxyProbeCountForTest = 0;
         // 测试注入点（生产恒为 null）：控制代理配置与 TCP 探活，不触碰真实注册表/外网
         internal static Func<string> SystemProxyServerOverrideForTest = null;
         internal static Func<string, int, bool> TcpProbeOverrideForTest = null;
@@ -3806,7 +3846,11 @@ public static int CountBackups(string component)
                 _sysProxyCacheVal = -1;
                 _sysProxyCacheTicks = 0;
                 _sysProxyLastLogged = -1;
+                _sysProxyInstance = null;
+                _sysProxyKey = "";
+                _sysProxyWasDead = false;
             }
+            SystemProxyProbeCountForTest = 0;
             SystemProxyServerOverrideForTest = null;
             TcpProbeOverrideForTest = null;
         }
@@ -3861,10 +3905,13 @@ public static int CountBackups(string component)
                 using (var tcp = new System.Net.Sockets.TcpClient())
                 {
                     IAsyncResult ar = tcp.BeginConnect(host, port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false))
+                    using (WaitHandle wh = ar.AsyncWaitHandle)
                     {
-                        try { tcp.Close(); } catch { }
-                        return false;
+                        if (!wh.WaitOne(timeoutMs, false))
+                        {
+                            try { tcp.Close(); } catch { }
+                            return false;
+                        }
                     }
                     tcp.EndConnect(ar);
                     return true;
@@ -3873,19 +3920,26 @@ public static int CountBackups(string component)
             catch { return false; }
         }
 
-        /// 检测 Windows 系统代理（HKCU Internet Settings），并实测代理端口是否真正存活。
-        /// R75：若注册表开启了系统代理但目标端口不可达（典型场景：代理软件退出残留 127.0.0.1:7890），
-        ///   主动标记死代理并让 Net 层自动绕过代理直连，同时此处返回 false 保持镜像优先下载顺序。
-        ///   结果带 15 秒短期缓存，开关代理后无需重启管理器即可动态生效。
-        public static bool SystemProxyActive()
+        private static void RefreshSystemProxySnapshotIfStale()
+        {
+            RefreshSystemProxySnapshot(false);
+        }
+
+        private static void RefreshSystemProxySnapshot(bool force)
         {
             long now = DateTime.UtcNow.Ticks;
-            lock (_sysProxyLock)
+            if (!force)
             {
-                if (_sysProxyCacheVal >= 0 && now - _sysProxyCacheTicks < TimeSpan.FromSeconds(15).Ticks)
-                    return _sysProxyCacheVal == 1;
+                lock (_sysProxyLock)
+                {
+                    if (_sysProxyCacheVal >= 0 && now - _sysProxyCacheTicks < TimeSpan.FromSeconds(15).Ticks)
+                        return;
+                }
             }
+            Interlocked.Increment(ref SystemProxyProbeCountForTest);
+
             string server = "";
+            string autoConfigUrl = "";
             if (SystemProxyServerOverrideForTest != null)
             {
                 server = (SystemProxyServerOverrideForTest() ?? "").Trim();
@@ -3901,20 +3955,26 @@ public static int CountBackups(string component)
                             object en = k.GetValue("ProxyEnable");
                             if (en is int && (int)en == 1)
                                 server = (k.GetValue("ProxyServer") as string ?? "").Trim();
+                            autoConfigUrl = (k.GetValue("AutoConfigURL") as string ?? "").Trim();
                         }
                     }
                 }
-                catch { server = ""; }
+                catch { server = ""; autoConfigUrl = ""; }
             }
 
             bool active = false;
+            bool wasDead = false;
             string deadKey = "";
+            string key = "";
+            System.Net.IWebProxy effProxy = null;
+
             if (server.Length > 0)
             {
                 string host;
                 int port;
                 if (ParseProxyServerEndpoint(server, out host, out port))
                 {
+                    key = host + ":" + port;
                     bool isLocal = host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
                         || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
                         || host.Equals("::1", StringComparison.OrdinalIgnoreCase)
@@ -3922,19 +3982,28 @@ public static int CountBackups(string component)
                     if (IsTcpEndpointReachable(host, port, isLocal ? 350 : 1000))
                     {
                         active = true;
-                        Net.ClearProxyDeadIfMatches(host + ":" + port);
+                        string uriHost = host.IndexOf(':') >= 0 && !host.StartsWith("[") ? ("[" + host + "]") : host;
+                        effProxy = new System.Net.WebProxy(new Uri("http://" + uriHost + ":" + port + "/"), true);
+                        Net.ClearProxyDeadIfMatches(key);
                     }
                     else
                     {
                         active = false;
-                        deadKey = host + ":" + port;
+                        wasDead = true;
+                        deadKey = key;
+                        effProxy = null;
                         Net.MarkProxyDead(deadKey);
                     }
                 }
                 else
                 {
                     active = true;
+                    effProxy = System.Net.WebRequest.DefaultWebProxy;
                 }
+            }
+            else if (autoConfigUrl.Length > 0)
+            {
+                effProxy = System.Net.WebRequest.DefaultWebProxy;
             }
 
             bool shouldLogActive = false;
@@ -3942,6 +4011,9 @@ public static int CountBackups(string component)
             {
                 _sysProxyCacheVal = active ? 1 : 0;
                 _sysProxyCacheTicks = DateTime.UtcNow.Ticks;
+                _sysProxyInstance = effProxy;
+                _sysProxyKey = key;
+                _sysProxyWasDead = wasDead;
                 if (active && _sysProxyLastLogged != 1)
                 {
                     _sysProxyLastLogged = 1;
@@ -3952,8 +4024,50 @@ public static int CountBackups(string component)
                     _sysProxyLastLogged = 0;
                 }
             }
-            if (shouldLogActive) G.Log("检测到系统代理已开启且可达：下载直连优先（直连经代理访问 GitHub 通常更快），镜像降为后备");
-            return active;
+            if (shouldLogActive) G.Log("检测到系统代理已开启且可达：下载直连优先，镜像降为后备");
+        }
+
+        /// 获取当前实时有效的系统代理（15 秒刷新；无代理或残留死代理时返回 null）。
+        /// 摆脱 .NET 4.x WebRequest.DefaultWebProxy 锁死进程启动快照的限制，运行期开关/换端口无需重启。
+        internal static System.Net.IWebProxy GetEffectiveSystemProxy(out string proxyKey, out bool deadBypassed)
+        {
+            RefreshSystemProxySnapshotIfStale();
+            lock (_sysProxyLock)
+            {
+                proxyKey = _sysProxyKey;
+                deadBypassed = _sysProxyWasDead;
+                return _sysProxyInstance;
+            }
+        }
+
+        /// 强制立即实时检测并处理系统代理（跳过 15 秒缓存）：
+        /// 供「镜像=自动」测速与手动测速前调用，确保先排查残留死代理或新开代理，再测延迟选源。
+        internal static bool ProbeSystemProxyNow(out string proxyKey, out bool deadBypassed)
+        {
+            RefreshSystemProxySnapshot(true);
+            lock (_sysProxyLock)
+            {
+                proxyKey = _sysProxyKey;
+                deadBypassed = _sysProxyWasDead;
+                return _sysProxyCacheVal == 1;
+            }
+        }
+
+        /// 当前宿主机是否处于“系统代理开启但端口不可达”的残留死代理状态（供无头浏览器等子进程决定是否附 --no-proxy-server）。
+        internal static bool IsSystemProxyDeadNow()
+        {
+            RefreshSystemProxySnapshotIfStale();
+            lock (_sysProxyLock) { return _sysProxyWasDead; }
+        }
+
+        /// 检测 Windows 系统代理（HKCU Internet Settings），并实测代理端口是否真正存活。
+        /// R75：若注册表开启了系统代理但目标端口不可达（典型场景：代理软件退出残留 127.0.0.1:7890），
+        ///   主动标记死代理并让 Net 层自动绕过代理直连，同时此处返回 false 保持镜像优先下载顺序。
+        ///   结果带 15 秒短期缓存，开关代理后无需重启管理器即可动态生效。
+        public static bool SystemProxyActive()
+        {
+            RefreshSystemProxySnapshotIfStale();
+            lock (_sysProxyLock) { return _sysProxyCacheVal == 1; }
         }
 
         public static bool TestFileUsable(string path)

@@ -17,8 +17,8 @@ using System.Web.Script.Serialization;
 //   ④ 失败一律静默：只写日志，不弹窗、不阻塞 UI；所有网络都在后台线程（radio：绝不碰 UI 线程）。
 // R66.1（2026-12-08，用户「为什么还叫 beta」）：程序改名 DDBOTManager.exe + 版本资源去 Beta（66.0.0.0）；
 //   旧名 DDBOTManagerBeta.exe 走迁移（改名保留 *_prev-<ts>.exe，不删用户旧程序）。
-[assembly: System.Reflection.AssemblyVersion("75.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("75.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("76.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("76.0.0.0")]
 [assembly: System.Reflection.AssemblyTitle("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyProduct("DDBOT 管理器")]
 [assembly: System.Reflection.AssemblyDescription("DDBOT / NapCat 保活与掉线通知管理器")]
@@ -28,7 +28,19 @@ namespace DDBOTManager
     internal static class SelfUpdate
     {
         public const int CheckIntervalDays = 7;
+        public const int MinCheckIntervalDays = 1;
+        public const int MaxCheckIntervalDays = 90;
         public const string AssetName = "DDBOTManager.exe";
+
+        /// <summary>自动检查更新的间隔天数（从 ini ManagerUpdateIntervalDays 读取，非法回落 7，范围 1~90）。</summary>
+        public static int GetCheckIntervalDays()
+        {
+            int d;
+            if (int.TryParse((G.CfgGet("ManagerUpdateIntervalDays") ?? "").Trim(), out d)
+                && d >= MinCheckIntervalDays && d <= MaxCheckIntervalDays)
+                return d;
+            return CheckIntervalDays;
+        }
         // 旧名资产兜底：远端仓库历史上传的是 DDBOTManagerBeta.exe，改名过渡期两种都认
         public const string LegacyAssetName = "DDBOTManagerBeta.exe";
         public const string DefaultRepo = "XinkyWest/ddbot-manager";
@@ -75,6 +87,11 @@ namespace DDBOTManager
         internal static Func<Result, Result> DownloadOverrideForTest = null;
 
         public static bool Busy { get { return Thread.VolatileRead(ref busy) != 0; } }
+
+        internal static bool IsApplying()
+        {
+            lock (StatusLock) { return lastStatus.State == "applying"; }
+        }
 
         static void SetStatus(string state, int remoteR, string tag, string releaseName, string err)
         {
@@ -203,12 +220,24 @@ namespace DDBOTManager
 
         static void PostResult(Result r)
         {
-            lock (G.ResLock) { G.PendingSelfUpdate = r; }
+            lock (G.ResLock)
+            {
+                // 保护待应用的无人值守 ready 结果不被普通检查覆盖导致 SafeExit 丢失
+                if (G.PendingSelfUpdate != null && G.PendingSelfUpdate.Stage == "ready"
+                    && G.PendingSelfUpdate.AutoApply && (r == null || !r.AutoApply))
+                    return;
+                G.PendingSelfUpdate = r;
+            }
         }
 
-        // ====== 入口：手动(true) / 自动(false)。手动不受 7 天门禁限制 ======
+        // ====== 入口：手动(true) / 自动(false)。手动不受自动检查间隔限制 ======
         public static void StartCheck(bool manual, bool force = false)
         {
+            if (IsApplying())
+            {
+                G.Log("【更新】当前正在应用更新，忽略本次" + (manual ? "手动" : "自动") + "检查");
+                return;
+            }
             if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
             {
                 G.Log("【更新】上一个检查/下载还在进行，忽略本次" + (manual ? "手动" : "自动") + "请求");
@@ -252,16 +281,16 @@ namespace DDBOTManager
             r.LocalR = LocalR();
             r.AssetName = AssetName;
 
-            // 7 天门禁（只约束自动检查；R66.2：登录成功后的定向重查用 force 放行，且门禁命中不再单独刷一行日志）
+            // 自动检查间隔门禁（默认 7 天，可在版本更新页自定义 1~90 天）
             if (!manual && !force)
             {
                 DateTime last;
                 if (TryGetLastCheck(out last))
                 {
                     double days = (DateTime.Now - last).TotalDays;
-                    if (days < CheckIntervalDays)
+                    if (days < GetCheckIntervalDays())
                     {
-                        r.Stage = "skip";   // R66.2：门禁命中静默（曾刷「距今 0.0 天」噪音），不再记日志
+                        r.Stage = "skip";
                         return r;
                     }
                 }
@@ -281,7 +310,9 @@ namespace DDBOTManager
             }
 
             // 解析 releases（JavaScriptSerializer 对数组返回 ArrayList，必须按 IEnumerable 走）
+            // 仅纳入包含有效 .exe 资产的 release，避免 CI 刚建 tag 未上传完资产的空壳版本阻断更新
             Dictionary<string, object> best = null;
+            Dictionary<string, object> bestAsset = null;
             int bestR = -1;
             object root = null;
             try { root = new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(body); }
@@ -295,15 +326,17 @@ namespace DDBOTManager
                     Dictionary<string, object> d = it as Dictionary<string, object>;
                     if (d == null) continue;
                     if (Flag(d, "draft") || Flag(d, "prerelease")) continue;   // 草稿与预发布不参与自更新
+                    Dictionary<string, object> matchedAsset = FindReleaseExeAsset(d);
+                    if (matchedAsset == null) continue;   // 跳过无 exe 资产的空壳 release
                     int rr = ParseR(Str(d, "tag_name"));
                     if (rr == 0) rr = ParseR(Str(d, "name"));
-                    if (best == null || rr > bestR) { best = d; bestR = rr; }
+                    if (best == null || rr > bestR) { best = d; bestAsset = matchedAsset; bestR = rr; }
                 }
             }
-            if (best == null)
+            if (best == null || bestAsset == null)
             {
                 r.Stage = "fail";
-                r.Err = "仓库没有可用 release（0 条或全部草稿/预发布）";
+                r.Err = "仓库没有可用安装包（无正式版或未上传 " + AssetName + "）";
                 G.Log("【更新】" + r.Err);
                 return r;
             }
@@ -311,26 +344,11 @@ namespace DDBOTManager
             r.Tag = Str(best, "tag_name");
             r.ReleaseName = Str(best, "name");
             r.RemoteR = ParseR(r.Tag); if (r.RemoteR == 0) r.RemoteR = ParseR(r.ReleaseName);
-
-            object ao = best.ContainsKey("assets") ? best["assets"] : null;
-            IEnumerable assets = ao as IEnumerable;
-            if (assets != null && !(ao is string))
-            {
-                foreach (object a in assets)
-                {
-                    Dictionary<string, object> ad = a as Dictionary<string, object>;
-                    if (ad == null) continue;
-                    string an = Str(ad, "name");
-                    if (!string.Equals(an, AssetName, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(an, LegacyAssetName, StringComparison.OrdinalIgnoreCase)) continue;
-                    r.AssetSize = Long(ad, "size");
-                    r.AssetDigest = NormDigest(Str(ad, "digest"));
-                    r.AssetId = Str(ad, "id");
-                    r.AssetName = Str(ad, "name");
-                    r.Url = Str(ad, "browser_download_url");
-                    break;
-                }
-            }
+            r.AssetSize = Long(bestAsset, "size");
+            r.AssetDigest = NormDigest(Str(bestAsset, "digest"));
+            r.AssetId = Str(bestAsset, "id");
+            r.AssetName = Str(bestAsset, "name");
+            r.Url = Str(bestAsset, "browser_download_url");
 
             // 新版本判定：优先 R 号比较；任一端取不到 R 号时退化为「资产 size 与本地 exe size 比对」
             bool newer;
@@ -372,10 +390,75 @@ namespace DDBOTManager
             return r;
         }
 
+        private static Dictionary<string, object> FindReleaseExeAsset(Dictionary<string, object> releaseDict)
+        {
+            if (releaseDict == null) return null;
+            object ao = releaseDict.ContainsKey("assets") ? releaseDict["assets"] : null;
+            IEnumerable assets = ao as IEnumerable;
+            if (assets == null || ao is string) return null;
+            foreach (object a in assets)
+            {
+                Dictionary<string, object> ad = a as Dictionary<string, object>;
+                if (ad == null) continue;
+                string an = Str(ad, "name");
+                if (!string.Equals(an, AssetName, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(an, LegacyAssetName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrEmpty(Str(ad, "browser_download_url"))) continue;
+                return ad;
+            }
+            return null;
+        }
+
+        /// <summary>单渠道下载 + 三闸校验（大小 + sha256 + 64位PE）；失败自动清理脏文件以便继续下一候选源。</summary>
+        internal static bool TryDownloadAndVerifyChannel(string url, string dest, Dictionary<string, string> headers,
+            string token, Result r, Action<string> progressLog, out long gotSize, out string gotSha, out string err)
+        {
+            gotSize = 0;
+            gotSha = "";
+            err = "";
+            try { if (File.Exists(dest)) File.Delete(dest); } catch { }
+            try
+            {
+                Net.FastDownload(url, dest, "DDBOT-Manager/" + LocalDisplay(), headers, token, progressLog, "管理器");
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(dest)) File.Delete(dest); } catch { }
+                err = ex.Message;
+                return false;
+            }
+            try { gotSize = new FileInfo(dest).Length; } catch { gotSize = 0; }
+            if (r.AssetSize > 0 && gotSize != r.AssetSize)
+            {
+                try { File.Delete(dest); } catch { }
+                err = "大小校验失败（期望 " + r.AssetSize + " B，实际 " + gotSize + " B）";
+                return false;
+            }
+            gotSha = Sha256File(dest);
+            if (!string.IsNullOrEmpty(r.AssetDigest) && !string.Equals(gotSha, r.AssetDigest, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(dest); } catch { }
+                err = "sha256 校验失败（期望 " + r.AssetDigest + "，实际 " + gotSha + "）";
+                return false;
+            }
+            if (!G.SuppressProcessLaunch && !Util.IsValidWin64Exe(dest))
+            {
+                try { File.Delete(dest); } catch { }
+                err = "下载文件不是有效的 64 位程序（疑似源返回错误页）";
+                return false;
+            }
+            return true;
+        }
+
         // ====== 用户选“是” → 后台下载 + 校验 ======
         public static void StartDownload(Result r)
         {
             if (r == null) return;
+            if (IsApplying())
+            {
+                G.Log("【更新】当前正在应用更新，忽略重复下载请求");
+                return;
+            }
             if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
             {
                 G.Log("【更新】有其它下载/检查在进行，取消本次更新下载");
@@ -447,28 +530,37 @@ namespace DDBOTManager
             };
             G.Log("【更新】开始下载 " + r.Tag + " → " + tmp);
             bool ok = false;
+            long got = 0;
+            string sha = "";
             string lastErr = "";
 
-            // 渠道①：GitHub API 资产端点（api.github.com 本机可达；带 Accept: octet-stream，token 会作为 Bearer 带上）
+            // 渠道①：GitHub API 资产端点（单渠道内完成下载+大小+sha256+PE校验，脏包不短路后备镜像）
             if (r.AssetId != "")
             {
-                try
+                Dictionary<string, string> hdr = new Dictionary<string, string>();
+                hdr["Accept"] = "application/octet-stream";
+                string chErr;
+                if (TryDownloadAndVerifyChannel(
+                    "https://api.github.com/repos/" + Repo() + "/releases/assets/" + r.AssetId,
+                    tmp, hdr, G.CfgGet("GithubToken"), r, progressLog, out got, out sha, out chErr))
                 {
-                    Dictionary<string, string> hdr = new Dictionary<string, string>();
-                    hdr["Accept"] = "application/octet-stream";
-                    Net.FastDownload("https://api.github.com/repos/" + Repo() + "/releases/assets/" + r.AssetId,
-                                     tmp, "DDBOT-Manager/" + LocalDisplay(), hdr, G.CfgGet("GithubToken"),
-                                     progressLog, "管理器");
                     ok = true;
                 }
-                catch (Exception ex) { lastErr = "API 资产下载失败：" + ex.Message; G.Log("【更新】" + lastErr); }
+                else
+                {
+                    lastErr = "API 资产渠道失败：" + chErr;
+                    G.Log("【更新】" + lastErr);
+                }
             }
 
-            // 渠道②：多镜像顺序兜底 + 直连回退（配置镜像 → 测速预设镜像 → 直连，避免单镜像故障卡死自更新）
+            // 渠道②：多镜像顺序兜底 + 直连回退（若镜像为 auto，先实时检查代理并测速选源，再逐源下载校验）
             if (!ok && r.Url != "")
             {
+                if (string.Equals((G.CfgGet("GithubMirror") ?? "").Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+                    ConfigForm.EnsureAutoMirrorPicked();
                 string cfgMir = G.CfgGet("GithubMirror");
-                if (string.IsNullOrEmpty(cfgMir) || !cfgMir.StartsWith("http")) cfgMir = DefaultDlMirror;
+                if (string.Equals(cfgMir, "auto", StringComparison.OrdinalIgnoreCase) || (!string.IsNullOrEmpty(cfgMir) && !cfgMir.StartsWith("http")))
+                    cfgMir = DefaultDlMirror;
                 List<string> cands = Versions.BuildDownloadCandidates(cfgMir, Util.SystemProxyActive());
                 int maxTry = Math.Min(5, cands.Count);
                 for (int i = 0; i < maxTry && !ok; i++)
@@ -476,14 +568,17 @@ namespace DDBOTManager
                     string m = cands[i];
                     string dlUrl = string.IsNullOrEmpty(m) ? r.Url : (m.TrimEnd('/') + "/" + r.Url);
                     string srcName = string.IsNullOrEmpty(m) ? "直连" : m;
-                    try
+                    G.Log("【更新】镜像渠道尝试 " + (i + 1) + "/" + maxTry + "：" + srcName);
+                    string chErr;
+                    if (TryDownloadAndVerifyChannel(dlUrl, tmp, null, "", r, progressLog, out got, out sha, out chErr))
                     {
-                        G.Log("【更新】镜像渠道尝试 " + (i + 1) + "/" + maxTry + "：" + srcName);
-                        Net.FastDownload(dlUrl, tmp, "DDBOT-Manager/" + LocalDisplay(), null, "",
-                                         progressLog, "管理器");
                         ok = true;
                     }
-                    catch (Exception ex) { lastErr = srcName + " 失败：" + ex.Message; G.Log("【更新】" + lastErr); }
+                    else
+                    {
+                        lastErr = srcName + " 失败：" + chErr;
+                        G.Log("【更新】" + lastErr);
+                    }
                 }
             }
 
@@ -491,20 +586,6 @@ namespace DDBOTManager
             {
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                 return FailDownload(r, "全部下载渠道失败（" + lastErr + "）", postResult);
-            }
-
-            // 双闸校验：size 一致 + sha256 一致（远端没给 digest 时只校验 size，日志如实说明）
-            long got = 0; try { got = new FileInfo(tmp).Length; } catch { }
-            if (r.AssetSize > 0 && got != r.AssetSize)
-            {
-                try { File.Delete(tmp); } catch { }
-                return FailDownload(r, "大小校验失败（期望 " + r.AssetSize + " B，实际 " + got + " B）", postResult);
-            }
-            string sha = Sha256File(tmp);
-            if (r.AssetDigest != "" && !string.Equals(sha, r.AssetDigest, StringComparison.OrdinalIgnoreCase))
-            {
-                try { File.Delete(tmp); } catch { }
-                return FailDownload(r, "sha256 校验失败（期望 " + r.AssetDigest + "，实际 " + sha + "）", postResult);
             }
 
             G.Log("【更新】下载完成并校验通过：大小 " + got + " B，sha256 " +
@@ -586,6 +667,11 @@ namespace DDBOTManager
         // ====== R74：命令行无运行实例时的同步自更新（DDBOTManager.exe --self-update）======
         public static int RunAutoUpdateSync(bool force)
         {
+            if (IsApplying())
+            {
+                G.Log("【更新】CLI 自更新失败：当前正在应用更新");
+                return 4;
+            }
             if (Interlocked.CompareExchange(ref busy, 1, 0) != 0)
             {
                 G.Log("【更新】CLI 自更新失败：已有更新任务在执行");

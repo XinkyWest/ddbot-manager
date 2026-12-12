@@ -158,18 +158,18 @@ namespace DDBOTManager
                 f.TopMost = false;
                 f.MinimizeBox = false; f.MaximizeBox = false;
                 f.Shown += delegate { try { f.BringToFront(); f.Activate(); } catch { } };
-                f.Font = new Font("Microsoft Sans Serif", 10);
+                f.Font = new Font("Microsoft YaHei UI", 9.5f);
                 Label l = new Label();
-                l.Text = "你是否为第一次使用 DDBOT 管理器？";
+                l.Text = "第一次使用 DDBOT 管理器吗？";
                 l.Location = new Point(20, 16); l.Size = new Size(320, 24);
                 f.Controls.Add(l);
                 Button yes = new Button();
-                yes.Text = "是"; yes.Size = new Size(110, 32); yes.Location = new Point(20, 52);
+                yes.Text = "是，开始引导"; yes.Size = new Size(116, 32); yes.Location = new Point(20, 52);
                 yes.BackColor = MainForm.Accent; yes.ForeColor = Color.White;
                 Button no = new Button();
-                no.Text = "否"; no.Size = new Size(110, 32); no.Location = new Point(150, 52);
+                no.Text = "否，我自己配"; no.Size = new Size(116, 32); no.Location = new Point(144, 52);
                 Button txt = new Button();
-                txt.Text = "切换到文字描述版"; txt.Size = new Size(240, 36); txt.Location = new Point(20, 96);
+                txt.Text = "看文字版部署教程"; txt.Size = new Size(240, 34); txt.Location = new Point(20, 96);
                 DialogResult res = DialogResult.Cancel;
                 yes.Click += delegate { res = DialogResult.Yes; f.Close(); };
                 no.Click += delegate { res = DialogResult.No; f.Close(); };
@@ -779,9 +779,9 @@ namespace DDBOTManager
                                 ShowGuide(
                                     "新手教程",
                                     "第 7 步：登录 B 站账号（最后一步）\r\n\r\n" +
-                                    "1. 打开 设置→机器人订阅→B站，点【配置】\r\n" +
+                                    "1. 在「机器人订阅」页找到 B 站，点【登录 / 账号管理】→ 扫码登录\r\n" +
                                     "2. 用手机 B 站 App 扫码（推荐小号）\r\n\r\n" +
-                                    "教程会自动检测：配置写入后自动重启 DDBOT 生成二维码；\r\n扫码成功后会弹出认主指引（私聊机器人 /whosyourdaddy）。");
+                                    "扫完会自动重启 DDBOT，登录成功后会提示你怎么设管理员。");
                         }
                         break;
                 }
@@ -1252,7 +1252,7 @@ namespace DDBOTManager
             f.StartPosition = FormStartPosition.CenterScreen;
             f.TopMost = false;
             f.MinimizeBox = false; f.MaximizeBox = false;
-            f.Font = new Font("Microsoft Sans Serif", 9.5f);
+            f.Font = new Font("Microsoft YaHei UI", 9.2f);
             // 🔴 高度按文本实测（用户截图：固定 136px 把最后一行裁掉）——不同步骤正文行数不同
             int textH = TextRenderer.MeasureText(body, f.Font, new Size(396, int.MaxValue), TextFormatFlags.WordBreak).Height;
             Label l = new Label();

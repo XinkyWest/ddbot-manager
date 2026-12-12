@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -41,6 +42,10 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-024", "系统代理不可达时 HttpGet/HttpGetBytes/FetchHeaders/HttpPostForm 自动绕过代理回退直连", AdminDeadProxyFallbackHttp);
             Run("AUTO-ADM-025", "系统代理不可达时 FastDownload 自动绕过代理直连完成下载且 HTTP 错误不误触发回退", AdminDeadProxyFallbackFastDownload);
             Run("AUTO-ADM-026", "R75 主动代理探活、Windows方案表解析、SystemProxyActive 死代理识别与冷却复用", AdminSystemProxyProactiveHeal);
+            Run("AUTO-ADM-027", "运行期动态系统代理刷新与自动镜像先检代理再测速选源闭环", AdminLiveProxyAndAutoMirrorOrder);
+            Run("AUTO-ADM-028", "自更新单渠道三闸校验不短路、空壳 Release 过滤与 applying 态防覆盖", AdminSelfUpdateHardeningAudit);
+            Run("AUTO-ADM-029", "自定义自动检查更新天数加减/输入持久化与版本更新页排版像素对齐校验", AdminUpdateIntervalStepperAndLayout);
+            Run("AUTO-ADM-030", "NapCat WebUI 30秒探测超时与瞬断宽限防抖及上线通知真掉线确认闭环", AdminNapCat30sGraceAndOnlineNotifyGuard);
         }
 
         private static void ResetDdbotLogStatics()
@@ -1232,7 +1237,8 @@ namespace DDBOTManagerTests
                 Assert(SelfUpdate.RunAutoUpdateSync(false) == 0, "有更新且落盘脚本成功应返回 0");
                 Assert(File.Exists(ps1), "应生成 selfupdate_apply.ps1");
 
-                // 3. 检查失败 -> 返回 1
+                // 3. 新一轮 CLI 检查失败 -> 返回 1（先重置上一轮 applying 状态模拟独立进程调用）
+                SelfUpdate.ResetForTest();
                 SelfUpdate.CheckOverrideForTest = delegate(bool m, bool f)
                 {
                     return new SelfUpdate.Result { Stage = "fail", Err = "mock network fail" };
@@ -1454,6 +1460,312 @@ namespace DDBOTManagerTests
             {
                 Util.ResetSystemProxyCacheForTest();
                 Net.ResetProxyStateForTest();
+            }
+        }
+
+        private static void AdminLiveProxyAndAutoMirrorOrder()
+        {
+            string dir = Fixture("adm-live-proxy-auto-mirror");
+            Reset(dir);
+            try
+            {
+                Util.ResetSystemProxyCacheForTest();
+                Net.ResetProxyStateForTest();
+                Net.MirrorSpeedTestOverrideForTest = null;
+
+                // 1. 运行期切换系统代理：从死代理 7890 -> 活代理 7897，CreateHttpRequest 必须实时切换（不锁死启动快照）
+                Util.SystemProxyServerOverrideForTest = delegate() { return "127.0.0.1:7890"; };
+                Util.TcpProbeOverrideForTest = delegate(string host, int port) { return false; };
+                bool bypassed;
+                HttpWebRequest r1 = Net.CreateHttpRequest("https://example.invalid/a", false, out bypassed);
+                Assert(bypassed && r1.Proxy == null, "死代理状态下 CreateHttpRequest 必须主动绕过并返回 Proxy=null");
+
+                // 模拟运行期用户切换代理软件端口到 7897 且存活，ProbeSystemProxyNow 立即生效
+                Util.SystemProxyServerOverrideForTest = delegate() { return "127.0.0.1:7897"; };
+                Util.TcpProbeOverrideForTest = delegate(string host, int port) { return host == "127.0.0.1" && port == 7897; };
+                string pk; bool pdead;
+                Assert(Util.ProbeSystemProxyNow(out pk, out pdead) && !pdead && pk == "127.0.0.1:7897",
+                    "ProbeSystemProxyNow 必须立即感知新端口 7897 存活，实际：" + pk + " dead=" + pdead);
+                HttpWebRequest r2 = Net.CreateHttpRequest("https://example.invalid/b", false, out bypassed);
+                Assert(!bypassed && r2.Proxy != null && r2.Proxy.GetProxy(new Uri("https://example.invalid/b")).Port == 7897,
+                    "运行期切到活代理 7897 后 CreateHttpRequest 必须立刻使用 7897，不锁死旧快照");
+
+                // 2. 镜像设为 auto 时，EnsureAutoMirrorPicked 必须先实时探活处理死代理，再测延迟选最快源
+                Util.SystemProxyServerOverrideForTest = delegate() { return "http=127.0.0.1:7890;https=127.0.0.1:7890"; };
+                Util.TcpProbeOverrideForTest = delegate(string host, int port) { return false; };
+                G.CfgSet("GithubMirror", "auto");
+                Util.SaveCfg();
+
+                bool proxyDeadBeforeSpeedTest = false;
+                bool includedDirectTarget = false;
+                Net.MirrorSpeedTestOverrideForTest = delegate(List<string> targets)
+                {
+                    proxyDeadBeforeSpeedTest = Net.IsProxyMarkedDead("127.0.0.1:7890") && Util.IsSystemProxyDeadNow();
+                    includedDirectTarget = targets != null && targets.Contains("");
+                    var res = new Dictionary<string, int>();
+                    foreach (string t in targets) res[t] = -1;
+                    res["https://ghfast.top/"] = 120;
+                    res["https://gh-proxy.com/"] = 450;
+                    return res;
+                };
+                ConfigForm.EnsureAutoMirrorPicked();
+                Assert(proxyDeadBeforeSpeedTest, "镜像=auto 时必须在测速前先完成系统代理检查并标记死代理");
+                Assert(includedDirectTarget, "自动测速目标必须同时包含直连(\"\")与预设镜像");
+                Assert(G.CfgGet("GithubMirror") == "https://ghfast.top/", "应自动选择并保存延迟最低的镜像，实际：" + G.CfgGet("GithubMirror"));
+
+                // 3. 活代理下直连延迟最低时，应保存直连("")而非写坏配置
+                Util.SystemProxyServerOverrideForTest = delegate() { return "127.0.0.1:7897"; };
+                Util.TcpProbeOverrideForTest = delegate(string host, int port) { return port == 7897; };
+                G.CfgSet("GithubMirror", "auto");
+                Net.MirrorSpeedTestOverrideForTest = delegate(List<string> targets)
+                {
+                    var res = new Dictionary<string, int>();
+                    foreach (string t in targets) res[t] = 500;
+                    res[""] = 85;
+                    return res;
+                };
+                ConfigForm.EnsureAutoMirrorPicked();
+                Assert(G.CfgGet("GithubMirror") == "", "直连延迟最低时应自动选为直连(\"\")，实际：" + G.CfgGet("GithubMirror"));
+            }
+            finally
+            {
+                Net.MirrorSpeedTestOverrideForTest = null;
+                Util.ResetSystemProxyCacheForTest();
+                Net.ResetProxyStateForTest();
+            }
+        }
+
+        private static void AdminSelfUpdateHardeningAudit()
+        {
+            string dir = Fixture("adm-selfupd-harden");
+            Reset(dir);
+            int port = CtrlFreePort();
+            byte[] goodPayload = Encoding.UTF8.GetBytes("GOOD_RELEASE_BINARY_PAYLOAD_1234567890");
+            string goodSha;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(goodPayload);
+                StringBuilder sb = new StringBuilder(h.Length * 2);
+                foreach (byte b in h) sb.Append(b.ToString("x2"));
+                goodSha = sb.ToString();
+            }
+            byte[] badHtml = Encoding.UTF8.GetBytes("<html>blocked by mirror</html>");
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); } catch { break; }
+                    try
+                    {
+                        byte[] b = ctx.Request.Url.AbsolutePath == "/bad" ? badHtml : goodPayload;
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentLength64 = b.Length;
+                        ctx.Response.OutputStream.Write(b, 0, b.Length);
+                        ctx.Response.OutputStream.Close();
+                    }
+                    catch { try { ctx.Response.Abort(); } catch { } }
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                SelfUpdate.ResetForTest();
+                G.SuppressProcessLaunch = true;
+                string tmp = Path.Combine(dir, "dl.new.exe");
+                var r = new SelfUpdate.Result { Tag = "r76", AssetSize = goodPayload.Length, AssetDigest = goodSha };
+
+                // 1. 脏镜像返回 HTTP 200 HTML -> TryDownloadAndVerifyChannel 必须返回 false 并删掉脏文件（不短路后备源）
+                long gotSize; string gotSha, err;
+                bool okBad = SelfUpdate.TryDownloadAndVerifyChannel("http://127.0.0.1:" + port + "/bad", tmp, null, "", r, null, out gotSize, out gotSha, out err);
+                Assert(!okBad && !File.Exists(tmp) && err.Contains("大小校验失败"), "脏包必须单渠道内拦截并删除临时文件，实际：" + err);
+
+                // 2. 正常源 -> 三闸校验通过并落盘
+                bool okGood = SelfUpdate.TryDownloadAndVerifyChannel("http://127.0.0.1:" + port + "/good", tmp, null, "", r, null, out gotSize, out gotSha, out err);
+                Assert(okGood && File.Exists(tmp) && gotSize == goodPayload.Length && gotSha == goodSha, "正常源应通过大小与 sha256 校验，实际：" + err);
+
+                // 3. applying 状态保护：StartCheck/RunAutoUpdateSync 拒入，且 PostResult 不允许普通结果覆盖待应用的 AutoApply ready
+                Type suType = typeof(SelfUpdate);
+                suType.GetMethod("SetStatus", BindingFlags.NonPublic | BindingFlags.Static)
+                    .Invoke(null, new object[] { "applying", 76, "r76", "r76", "" });
+                Assert(SelfUpdate.IsApplying(), "applying 状态识别应为 true");
+                Assert(SelfUpdate.RunAutoUpdateSync(false) == 4, "applying 态下 RunAutoUpdateSync 必须返回 4 (busy)");
+
+                var readyAuto = new SelfUpdate.Result { Stage = "ready", AutoApply = true, RemoteR = 76, Tag = "r76" };
+                var plainOffer = new SelfUpdate.Result { Stage = "offer", AutoApply = false, RemoteR = 76, Tag = "r76" };
+                MethodInfo postMi = suType.GetMethod("PostResult", BindingFlags.NonPublic | BindingFlags.Static);
+                lock (G.ResLock) { G.PendingSelfUpdate = null; }
+                postMi.Invoke(null, new object[] { readyAuto });
+                postMi.Invoke(null, new object[] { plainOffer });
+                lock (G.ResLock)
+                {
+                    Assert(G.PendingSelfUpdate == readyAuto, "普通检查结果不得覆盖待应用的 AutoApply ready 结果");
+                    G.PendingSelfUpdate = null;
+                }
+
+                // 4. 自动检查间隔天数合法范围与非法回落默认值 7
+                G.CfgSet("ManagerUpdateIntervalDays", "3");
+                Assert(SelfUpdate.GetCheckIntervalDays() == 3, "自定义 3 天应生效");
+                G.CfgSet("ManagerUpdateIntervalDays", "0");
+                Assert(SelfUpdate.GetCheckIntervalDays() == 7, "0 天非法应回落默认 7 天");
+                G.CfgSet("ManagerUpdateIntervalDays", "999");
+                Assert(SelfUpdate.GetCheckIntervalDays() == 7, "超上限应回落默认 7 天");
+                G.CfgSet("ManagerUpdateIntervalDays", "abc");
+                Assert(SelfUpdate.GetCheckIntervalDays() == 7, "非数字应回落默认 7 天");
+            }
+            finally
+            {
+                SelfUpdate.ResetForTest();
+                lock (G.ResLock) { G.PendingSelfUpdate = null; }
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminUpdateIntervalStepperAndLayout()
+        {
+            PrepareUi("adm-update-stepper-layout");
+            using (var form = new MainForm(true))
+            {
+                form.Show();
+                Application.DoEvents();
+                form.OpenSettingsPage("版本更新");
+                Application.DoEvents();
+
+                ConfigForm cfg = ConfigForm.Instance;
+                Assert(cfg != null, "ConfigForm 实例必须存在");
+                TabPage tp4 = cfg.tabs.SelectedTab;
+                Assert(tp4 != null && tp4.Text == "版本更新", "当前应处于版本更新页");
+
+                TextBox daysBox = UiTree(tp4).OfType<TextBox>().Single(t => t.Name == "UpdateIntervalDaysBox");
+                Button decBtn = UiTree(tp4).OfType<Button>().Single(b => b.Name == "BtnUpdateDaysDec");
+                Button incBtn = UiTree(tp4).OfType<Button>().Single(b => b.Name == "BtnUpdateDaysInc");
+
+                // 1. 默认 7 天，点 + 变 8、点 - 变 7，均实时落盘
+                Assert(daysBox.Text == "7" && SelfUpdate.GetCheckIntervalDays() == 7, "默认检查间隔应为 7 天，实际：" + daysBox.Text);
+                incBtn.PerformClick();
+                Assert(daysBox.Text == "8" && G.CfgGet("ManagerUpdateIntervalDays") == "8", "点 + 应加 1 天并保存");
+                decBtn.PerformClick();
+                Assert(daysBox.Text == "7" && G.CfgGet("ManagerUpdateIntervalDays") == "7", "点 - 应减 1 天并保存");
+
+                // 2. 支持自定义直接输入 + 边界截断（最小 1、最大 90）
+                daysBox.Text = "15";
+                typeof(ConfigForm).GetMethod("ParseAndCommitUpdateDays", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(cfg, new object[] { true });
+                Assert(daysBox.Text == "15" && SelfUpdate.GetCheckIntervalDays() == 15, "自定义输入 15 应保存生效");
+
+                daysBox.Text = "0";
+                typeof(ConfigForm).GetMethod("ParseAndCommitUpdateDays", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(cfg, new object[] { true });
+                Assert(daysBox.Text == "1" && SelfUpdate.GetCheckIntervalDays() == 1, "输入 0 应钳制到下限 1 天");
+                decBtn.PerformClick();
+                Assert(daysBox.Text == "1", "下限 1 天继续点 - 不得小于 1");
+
+                daysBox.Text = "120";
+                typeof(ConfigForm).GetMethod("ParseAndCommitUpdateDays", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(cfg, new object[] { true });
+                Assert(daysBox.Text == "90" && SelfUpdate.GetCheckIntervalDays() == 90, "输入 120 应钳制到上限 90 天");
+                incBtn.PerformClick();
+                Assert(daysBox.Text == "90", "上限 90 天继续点 + 不得超过 90");
+
+                // 3. 排版对齐校验：全页统一左齐 16 / 输入列 178 / 右齐 696（含结果框与下载进度面板），且输入框不塌缩成 15px
+                ComboBox mirrorCb = (ComboBox)typeof(ConfigForm).GetField("mirrorCombo", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(cfg);
+                Button speedBtn = tp4.Controls.OfType<Button>().Single(b => b.Text == "测速");
+                Button autoBtn = tp4.Controls.OfType<Button>().Single(b => b.Text == "自动选择");
+                TextBox verBox = (TextBox)typeof(ConfigForm).GetField("verLabel", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(cfg);
+                Control dlPan = (Control)typeof(ConfigForm).GetField("dlPanel", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(cfg);
+                Assert(mirrorCb.Left == 178 && decBtn.Left == 178, "镜像下拉与检查间隔行必须统一左对齐到 178px");
+                Assert(mirrorCb.Right + 6 <= speedBtn.Left && speedBtn.Right + 6 <= autoBtn.Left,
+                    "镜像下拉、测速、自动选择按钮之间必须有清晰间距且无重叠");
+                Assert(autoBtn.Right == 696 && verBox.Left == 16 && verBox.Right == 696 && dlPan.Left == 16 && dlPan.Right == 696,
+                    "版本更新页各行、结果框与下载面板必须统一对齐 L=16..R=696，实际 autoR=" + autoBtn.Right + " verR=" + verBox.Right + " dlR=" + dlPan.Right);
+                Assert(daysBox.BorderStyle == BorderStyle.FixedSingle && daysBox.Height >= 20,
+                    "天数输入框必须带 FixedSingle 边框且高度 >=20px（不得塌缩成 15px），实际 H=" + daysBox.Height);
+                Assert(decBtn.Top - mirrorCb.Top == 32, "相邻表单行间距必须统一为 32px");
+            }
+            G.UiForm = null;
+        }
+
+        private static void AdminNapCat30sGraceAndOnlineNotifyGuard()
+        {
+            string dir = Fixture("adm-napcat-30s-grace");
+            Reset(dir);
+            DateTime fakeNow = new DateTime(2026, 12, 13, 0, 51, 0);
+            var sent = new List<string>();
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                NapCatApi.NowOverrideForTest = delegate { return fakeNow; };
+                MainForm.SessionNowForTest = delegate { return fakeNow; };
+                G.CfgSet("NativeOnlineNotify", "1");
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c) { sent.Add(t); };
+
+                // 1. 验证 30 秒超时与 30 秒瞬断宽限期常量
+                Assert(NapCatApi.ProbeTimeoutMs == 30000 && NapCatApi.OnlineUnreachableGraceSec == 30,
+                    "NapCat 探测超时与在线瞬断宽限期必须为 30 秒");
+
+                // 2. 已在线时遇到瞬时超时/不可达：30 秒宽限期内必须维持 ST_ONLINE，不误判离线
+                NapCatApi.SetStateForTest(2 /* ST_ONLINE */, true);
+                NapCatApi.HandleProbeFailure("超时 1");
+                Assert(NapCatApi.IsOnline && NapCatApi.OnlineAny(), "首次超时不得把已在线误判为离线");
+
+                fakeNow = fakeNow.AddSeconds(25);
+                NapCatApi.HandleProbeFailure("超时 2");
+                Assert(NapCatApi.IsOnline && NapCatApi.OnlineAny(), "25 秒内（<30s）连续超时仍应在宽限期内保持在线");
+
+                // 超过 30 秒且连续失败 >=2 次：才正式降级为 ST_UNKNOWN（离线）
+                fakeNow = fakeNow.AddSeconds(6); // 总计 31s
+                NapCatApi.HandleProbeFailure("超时 3");
+                Assert(!NapCatApi.IsOnline && !NapCatApi.OnlineAny(), "超过 30 秒宽限期仍不可达时应降级为离线");
+
+                // 3. TickNapCatSession：已在线状态下遇到 <30s 的 ST_UNKNOWN 瞬断再恢复，不得误发【上线通知】
+                bool online = true;
+                NapCatApi.ResetStateForTest();
+                NapCatApi.OnlineOverride = delegate { return online; };
+                using (var form = new MainForm(true))
+                {
+                    form.TickNapCatSession(); // 建立初始在线状态 lastQqOnlineState = true
+                    Assert(sent.Count == 0, "初始在线不得发上线通知");
+
+                    // 瞬断 20 秒后恢复（State 为 ST_UNKNOWN，无掉线事件）
+                    online = false;
+                    form.TickNapCatSession();
+                    fakeNow = fakeNow.AddSeconds(20);
+                    form.TickNapCatSession();
+                    online = true;
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 0, "30 秒内的未知态瞬断恢复绝不得误发【上线通知】，实际：" + sent.Count);
+
+                    // 真实持续离线 >= 30 秒后恢复：应发 1 封【上线通知】
+                    online = false;
+                    form.TickNapCatSession();
+                    fakeNow = fakeNow.AddSeconds(31);
+                    form.TickNapCatSession();
+                    online = true;
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 1, "持续离线满 30 秒后恢复应发出 1 封【上线通知】，实际：" + sent.Count);
+
+                    // 180 秒冷却期内再次真掉线（31s）再恢复：仍应被冷却拦截，不重复发第 2 封
+                    fakeNow = fakeNow.AddSeconds(60);
+                    online = false;
+                    form.TickNapCatSession();
+                    fakeNow = fakeNow.AddSeconds(31);
+                    form.TickNapCatSession();
+                    online = true;
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 1, "180 秒冷却期内不得连发第 2 封【上线通知】，实际：" + sent.Count);
+                }
+            }
+            finally
+            {
+                NapCatApi.OnlineOverride = null;
+                NapCatApi.ResetStateForTest();
+                MainForm.SessionNowForTest = null;
+                Net.NotifyCaptureForTest = null;
+                DdbotAdminApi.ResetForTest();
             }
         }
     }

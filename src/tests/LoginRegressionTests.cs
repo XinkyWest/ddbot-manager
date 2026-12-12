@@ -103,8 +103,15 @@ namespace DDBOTManagerTests
                     Assert(form.ClientRectangle.Contains(c.Bounds), "设置页控件越界");
                 using (var bmp = new System.Drawing.Bitmap(form.ClientSize.Width, form.ClientSize.Height))
                 {
-                    using (var graphics = System.Drawing.Graphics.FromImage(bmp))
-                        graphics.CopyFromScreen(form.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, form.ClientSize);
+                    try
+                    {
+                        using (var graphics = System.Drawing.Graphics.FromImage(bmp))
+                            graphics.CopyFromScreen(form.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, form.ClientSize);
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        form.DrawToBitmap(bmp, new System.Drawing.Rectangle(System.Drawing.Point.Empty, form.ClientSize));
+                    }
                     bmp.Save(Path.Combine(root, section + "-settings.png"));
                 }
                 form.Hide();

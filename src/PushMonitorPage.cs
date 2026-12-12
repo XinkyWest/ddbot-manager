@@ -131,7 +131,6 @@ namespace DDBOTManager
             {
                 Location = new Point(14, 10),
                 Size = new Size(720, 52),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Font = new Font("Microsoft YaHei UI", 9f),
                 ForeColor = MainForm.Fg,
                 BackColor = MainForm.Card,
@@ -143,13 +142,21 @@ namespace DDBOTManager
             {
                 Location = new Point(14, 64),
                 Size = new Size(720, 22),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 Font = new Font("Microsoft YaHei UI", 8.8f),
                 ForeColor = MainForm.FgDim,
                 BackColor = MainForm.Card,
                 Text = "磁盘与日志：统计中..."
             };
             sumCard.Controls.Add(diskSummary);
+
+            Action layoutSumCard = delegate
+            {
+                int w = Math.Max(200, sumCard.ClientSize.Width - 28);
+                healthSummary.Width = w;
+                diskSummary.Width = w;
+            };
+            sumCard.SizeChanged += delegate { layoutSumCard(); };
+            layoutSumCard();
 
             Label autoRenewLbl = new Label
             {
@@ -216,42 +223,42 @@ namespace DDBOTManager
             Panel pushFilter = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = MainForm.Card };
             pushSubPanel.Controls.Add(pushFilter);
 
-            pushFilter.Controls.Add(MakeFilterLbl("平台", 10, 10));
-            pushSiteBox = MakeFilterCombo(46, 7, 110);
+            pushFilter.Controls.Add(MakeFilterLbl("平台", 14, 10));
+            pushSiteBox = MakeFilterCombo(50, 7, 110);
             pushSiteBox.Items.Add("全部平台");
             foreach (string p in AllPlatforms) pushSiteBox.Items.Add(p);
             pushSiteBox.SelectedIndex = 0;
             pushSiteBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
             pushFilter.Controls.Add(pushSiteBox);
 
-            pushFilter.Controls.Add(MakeFilterLbl("类型", 166, 10));
-            pushTypeBox = MakeFilterCombo(202, 7, 88);
+            pushFilter.Controls.Add(MakeFilterLbl("类型", 170, 10));
+            pushTypeBox = MakeFilterCombo(206, 7, 88);
             pushTypeBox.Items.Add("全部类型");
             pushTypeBox.Items.AddRange(new object[] { "live", "news" });
             pushTypeBox.SelectedIndex = 0;
             pushTypeBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
             pushFilter.Controls.Add(pushTypeBox);
 
-            pushFilter.Controls.Add(MakeFilterLbl("群号", 300, 10));
-            pushGroupBox = MakeFilterCombo(336, 7, 126);
+            pushFilter.Controls.Add(MakeFilterLbl("群号", 304, 10));
+            pushGroupBox = MakeFilterCombo(340, 7, 126);
             pushGroupBox.Items.Add("全部群号");
             pushGroupBox.SelectedIndex = 0;
             pushGroupBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
             pushFilter.Controls.Add(pushGroupBox);
 
-            pushFilter.Controls.Add(MakeFilterLbl("状态", 472, 10));
-            pushStatusBox = MakeFilterCombo(508, 7, 118);
-            pushStatusBox.Items.AddRange(new object[] { "全部状态", "仅成功 (sent)", "仅失败 (failed)", "仅跳过 (skipped)" });
+            pushFilter.Controls.Add(MakeFilterLbl("状态", 476, 10));
+            pushStatusBox = MakeFilterCombo(512, 7, 106);
+            pushStatusBox.Items.AddRange(new object[] { "全部状态", "仅成功", "仅失败", "仅跳过" });
             pushStatusBox.SelectedIndex = 0;
             pushStatusBox.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
             pushFilter.Controls.Add(pushStatusBox);
 
-            pushFilter.Controls.Add(MakeFilterLbl("搜索", 10, 41));
-            pushSearchBox = MakeFilterTextBox(46, 38, 286, "搜索主播 ID / 标题摘要 / 群号");
+            pushFilter.Controls.Add(MakeFilterLbl("搜索", 14, 41));
+            pushSearchBox = MakeFilterTextBox(50, 38, 286, "搜主播 ID / 标题 / 群号");
             pushSearchBox.TextChanged += delegate { if (!suppressFilterEvents) RenderPushes(); };
             pushFilter.Controls.Add(pushSearchBox);
 
-            Button btnPushReset = MakeBtn("重置筛选", 342, 37, 84);
+            Button btnPushReset = MakeBtn("重置筛选", 346, 37, 84);
             btnPushReset.Height = 25;
             btnPushReset.Font = new Font("Microsoft YaHei UI", 8.5f);
             btnPushReset.Click += delegate
@@ -318,23 +325,23 @@ namespace DDBOTManager
             Panel subFilter = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = MainForm.Card };
             subManagePanel.Controls.Add(subFilter);
 
-            subFilter.Controls.Add(MakeFilterLbl("平台", 10, 10));
-            subFilterSite = MakeFilterCombo(46, 7, 114);
+            subFilter.Controls.Add(MakeFilterLbl("平台", 14, 10));
+            subFilterSite = MakeFilterCombo(50, 7, 114);
             subFilterSite.Items.Add("全部平台");
             foreach (string p in AllPlatforms) subFilterSite.Items.Add(p);
             subFilterSite.SelectedIndex = 0;
             subFilterSite.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
             subFilter.Controls.Add(subFilterSite);
 
-            subFilter.Controls.Add(MakeFilterLbl("群号", 170, 10));
-            subFilterGroup = MakeFilterCombo(206, 7, 128);
+            subFilter.Controls.Add(MakeFilterLbl("群号", 174, 10));
+            subFilterGroup = MakeFilterCombo(210, 7, 128);
             subFilterGroup.Items.Add("全部群号");
             subFilterGroup.SelectedIndex = 0;
             subFilterGroup.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
             subFilter.Controls.Add(subFilterGroup);
 
-            subFilter.Controls.Add(MakeFilterLbl("类型", 344, 10));
-            subFilterType = MakeFilterCombo(380, 7, 96);
+            subFilter.Controls.Add(MakeFilterLbl("类型", 348, 10));
+            subFilterType = MakeFilterCombo(384, 7, 96);
             subFilterType.Items.AddRange(new object[] { "全部类型", "live", "news", "all" });
             subFilterType.SelectedIndex = 0;
             subFilterType.SelectedIndexChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
@@ -345,12 +352,12 @@ namespace DDBOTManager
             btnDelSub.Click += delegate { OnRemoveSelectedSub(); };
             subFilter.Controls.Add(btnDelSub);
 
-            subFilter.Controls.Add(MakeFilterLbl("搜索", 10, 41));
-            subSearchBox = MakeFilterTextBox(46, 38, 288, "输入主播名称 / UID / 群号，筛选同主播或同群全部订阅");
+            subFilter.Controls.Add(MakeFilterLbl("搜索", 14, 41));
+            subSearchBox = MakeFilterTextBox(50, 38, 286, "搜主播名 / UID / 群号");
             subSearchBox.TextChanged += delegate { if (!suppressFilterEvents) RenderSubs(); };
             subFilter.Controls.Add(subSearchBox);
 
-            Button btnSubReset = MakeBtn("重置筛选", 344, 37, 84);
+            Button btnSubReset = MakeBtn("重置筛选", 346, 37, 84);
             btnSubReset.Height = 25;
             btnSubReset.Font = new Font("Microsoft YaHei UI", 8.5f);
             btnSubReset.Click += delegate
@@ -396,7 +403,7 @@ namespace DDBOTManager
 
             addSiteBox = new ComboBox
             {
-                Location = new Point(10, 10), Width = 96, DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(14, 10), Width = 96, DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
             };
             foreach (string p in AllPlatforms) addSiteBox.Items.Add(p);
@@ -406,12 +413,12 @@ namespace DDBOTManager
 
             addBar.Controls.Add(new Label
             {
-                Text = "群号", Location = new Point(114, 13), AutoSize = true,
+                Text = "群号", Location = new Point(118, 13), AutoSize = true,
                 ForeColor = MainForm.FgDim, BackColor = MainForm.Deep, Font = new Font("Microsoft YaHei UI", 8.5f)
             });
             addGroupBox = new TextBox
             {
-                Location = new Point(146, 10), Width = 104,
+                Location = new Point(150, 10), Width = 104,
                 BackColor = MainForm.Card, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
             G.StyleDarkTextBox(addGroupBox);
@@ -419,12 +426,12 @@ namespace DDBOTManager
 
             addBar.Controls.Add(new Label
             {
-                Text = "ID", Location = new Point(258, 13), AutoSize = true,
+                Text = "ID", Location = new Point(262, 13), AutoSize = true,
                 ForeColor = MainForm.FgDim, BackColor = MainForm.Deep, Font = new Font("Microsoft YaHei UI", 8.5f)
             });
             addIdBox = new TextBox
             {
-                Location = new Point(278, 10), Width = 132,
+                Location = new Point(282, 10), Width = 132,
                 BackColor = MainForm.Card, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
             G.StyleDarkTextBox(addIdBox);
@@ -432,7 +439,7 @@ namespace DDBOTManager
 
             addTypeBox = new ComboBox
             {
-                Location = new Point(418, 10), Width = 78, DropDownStyle = ComboBoxStyle.DropDownList,
+                Location = new Point(422, 10), Width = 78, DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, FlatStyle = FlatStyle.Flat
             };
             addTypeBox.Items.AddRange(new object[] { "live", "news", "all" });
@@ -440,7 +447,7 @@ namespace DDBOTManager
             G.StyleDarkCombo(addTypeBox);
             addBar.Controls.Add(addTypeBox);
 
-            Button btnAddSub = MakeBtn("添加订阅", 506, 8, 92);
+            Button btnAddSub = MakeBtn("添加订阅", 510, 8, 92);
             btnAddSub.BackColor = MainForm.Accent;
             btnAddSub.ForeColor = Color.White;
             G.StyleRoundedButton(btnAddSub, 6);
@@ -693,7 +700,7 @@ namespace DDBOTManager
                         ? string.Format("OneBot WS：{0}   运行时长：{1}   {2}   {3}\r\n{4}",
                             ob == true ? "在线" : (ob == false ? "断开" : "未知"),
                             FormatUptime(up), biliInfo, weiboInfo, subsText)
-                        : string.Format("兼容模式：{0}\r\n{1}   {2}（如需实时推送流水、可视化订阅与热重载，请使用新版 DDBOT 并开启 admin.enable）",
+                        : string.Format("状态：{0}（升级新版 DDBOT 并开启 admin.enable 可看推送记录）\r\n{1}   {2}",
                             DdbotAdminApi.ModeText, biliInfo, weiboInfo);
 
                     string diskLine = string.Format("日志占用：{0}   备份目录：{1}   磁盘剩余：{2}",
@@ -928,7 +935,7 @@ namespace DDBOTManager
         private void OnCleanLogs()
         {
             if (MessageBox.Show(owner,
-                "确定清理超过 7 天的 .log 历史日志文件吗？\r\n（仅清理 DDBOT logs/qq-logs 与 NapCat logs 下的旧 .log，绝不碰配置与数据库）",
+                "确定清理 7 天前的 .log 历史日志吗？\r\n只删旧日志文件，不会碰配置和数据库。",
                 "清理过期日志", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
             int del; long freed;

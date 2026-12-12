@@ -128,16 +128,16 @@ namespace DDBOTManager
             MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             TopMost = false;
-            Font = new Font("Microsoft Sans Serif", 9);
+            Font = new Font("Microsoft YaHei UI", 9f);
             BackColor = MainForm.Card;
             ForeColor = MainForm.Fg;
 
             tip = new Label();
-            tip.Location = new Point(10, 8); tip.Size = new Size(400, 40);
+            tip.Location = new Point(14, 10); tip.Size = new Size(392, 40);
             tip.Text = tipText;
             tip.ForeColor = MainForm.Fg;
             tip.BackColor = MainForm.Card;
-            tip.Font = new Font("Microsoft Sans Serif", 9, FontStyle.Bold);
+            tip.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             Controls.Add(tip);
 
             pic = new PictureBox();
@@ -147,15 +147,15 @@ namespace DDBOTManager
             Controls.Add(pic);
 
             statusLbl = new Label();
-            statusLbl.Location = new Point(10, 402); statusLbl.Size = new Size(400, 22);
+            statusLbl.Location = new Point(14, 402); statusLbl.Size = new Size(392, 22);
             statusLbl.Text = "等待二维码…";
             statusLbl.ForeColor = MainForm.FgDim;
             statusLbl.BackColor = MainForm.Card;
             Controls.Add(statusLbl);
 
             Label hint = new Label();
-            hint.Location = new Point(10, 428); hint.Size = new Size(400, 34);
-            hint.Font = new Font("Microsoft Sans Serif", 8);
+            hint.Location = new Point(14, 428); hint.Size = new Size(392, 34);
+            hint.Font = new Font("Microsoft YaHei UI", 8.2f);
             hint.ForeColor = MainForm.FgDim;
             hint.BackColor = MainForm.Card;
             hint.Text = requireSettle
@@ -227,7 +227,7 @@ namespace DDBOTManager
                     statusLbl.ForeColor = age >= 120 ? MainForm.Danger : MainForm.FgDim;
                 }
             }
-            catch { statusLbl.Text = "读取二维码失败：" ; }
+            catch { statusLbl.Text = "读取二维码失败，稍后自动重试"; }
         }
 
         public void UpdateQrPath(string newPath)

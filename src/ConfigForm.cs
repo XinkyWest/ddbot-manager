@@ -38,6 +38,8 @@ namespace DDBOTManager
         private CheckBox qqIgnoreChk;
         private CheckBox ddVariantChk;
         private NumericUpDown ddCountNud, napCountNud, qqCountNud;
+        private TextBox updateDaysBox;
+        private Button btnUpdateDaysDec, btnUpdateDaysInc;
         private ToolTip uiTip;
         private CheckBox autoStartChk;
         private Button tokBtn;
@@ -89,7 +91,7 @@ namespace DDBOTManager
             TabPage tp5 = NewPage("机器人订阅");
             TabPage tp4 = NewPage("版本更新");
 
-            // ---- 页1：组件路径（路径输入 + 自动守护开关圆角卡片 + 一键迁移与快捷方式） ----
+            // ---- 页1：组件路径（统一 L=16..R=696，W=680，与下方守护卡片和其它设置页同宽） ----
             tp1.AutoScroll = true;
             int y1 = AddFields(tp1, new string[][] {
                 new string[]{"DDBotDir", "DDBOT 目录", "dir"},
@@ -99,11 +101,23 @@ namespace DDBOTManager
                 new string[]{"NapCatQQ", "NapCat QQ号", null},
                 new string[]{"DDScrUrls", "DD_Screen URLS", null}
             });
+            // 统一组件路径页输入行右边界到 696px（对齐下方守护卡片）
+            foreach (string pk in new string[] { "DDBotDir", "NapCatDir", "DDScrDir", "QrPngPath" })
+            {
+                TextBox ptb = fields[pk];
+                int oldR = ptb.Right;
+                ptb.Size = new Size(446, 24);
+                foreach (Control c in tp1.Controls)
+                    if (c is Button && Math.Abs(c.Top - ptb.Top) <= 2 && Math.Abs(c.Left - (oldR + 8)) <= 4)
+                        c.Left = ptb.Right + 8;
+            }
+            fields["NapCatQQ"].Size = new Size(518, 24);
+            fields["DDScrUrls"].Size = new Size(518, 24);
 
             Color cardInner = Color.FromArgb(40, 43, 49);
             Panel guardCard = new Panel
             {
-                Location = new Point(20, y1 + 4),
+                Location = new Point(16, y1 + 4),
                 Size = new Size(680, 128),
                 BackColor = cardInner,
                 Tag = "KeepCard"
@@ -113,24 +127,24 @@ namespace DDBOTManager
 
             Label guardHead = new Label
             {
-                Text = "自动守护与通知开关（点击椭圆按钮即时切换，无需再填 1 或 0）",
-                Location = new Point(14, 10),
-                Size = new Size(650, 20),
-                Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
+                Text = "自动守护与通知开关",
+                Location = new Point(16, 10),
+                Size = new Size(648, 20),
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = MainForm.AccentSoft,
                 BackColor = cardInner
             };
             guardCard.Controls.Add(guardHead);
 
-            AddToggleItem(guardCard, "NapCatAutoRestart", "NapCat 掉线自动拉起", false, 14, 38, cardInner);
-            AddToggleItem(guardCard, "DDBotAutoPull", "DDBOT 崩溃自动拉起", false, 348, 38, cardInner);
-            AddToggleItem(guardCard, "DDScrAutoPull", "DD_Screen 崩溃自动拉起", false, 14, 68, cardInner);
-            AddToggleItem(guardCard, "InjectOffline", "掉线时自动触发通知", false, 348, 68, cardInner);
+            AddToggleItem(guardCard, "NapCatAutoRestart", "NapCat 掉线自动拉起", false, 16, 38, cardInner);
+            AddToggleItem(guardCard, "DDBotAutoPull", "DDBOT 崩溃自动拉起", false, 350, 38, cardInner);
+            AddToggleItem(guardCard, "DDScrAutoPull", "DD_Screen 崩溃自动拉起", false, 16, 68, cardInner);
+            AddToggleItem(guardCard, "InjectOffline", "掉线时自动触发通知", false, 350, 68, cardInner);
 
             Label maxRecLbl = new Label
             {
                 Text = "连续自动重启上限",
-                Location = new Point(14, 99),
+                Location = new Point(16, 99),
                 Size = new Size(134, 22),
                 Font = new Font("Microsoft YaHei UI", 9f),
                 ForeColor = MainForm.Fg,
@@ -139,7 +153,7 @@ namespace DDBOTManager
             guardCard.Controls.Add(maxRecLbl);
             recoverMaxNud = new NumericUpDown
             {
-                Location = new Point(156, 97),
+                Location = new Point(158, 97),
                 Size = new Size(72, 22),
                 Minimum = 1,
                 Maximum = 50,
@@ -150,31 +164,31 @@ namespace DDBOTManager
             guardCard.Controls.Add(recoverMaxNud);
             Label maxRecTip = new Label
             {
-                Text = "次（连续重启失败达上限后自动暂停，避免死循环）",
-                Location = new Point(236, 100),
-                Size = new Size(420, 20),
+                Text = "次（连续失败达到次数后暂停重启，防止死循环）",
+                Location = new Point(238, 100),
+                Size = new Size(424, 20),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner
             };
             guardCard.Controls.Add(maxRecTip);
 
-            int btnY1 = guardCard.Bottom + 12;
-            Button bDetect = PageButton(tp1, 20, btnY1, 150, 32, "重新检测路径");
+            int btnY1 = guardCard.Bottom + 14;
+            Button bDetect = PageButton(tp1, 16, btnY1, 150, 32, "重新检测路径");
             ctrls["DetectBtn"] = bDetect;
             bDetect.Click += delegate { Util.ResolveAllPaths(); FillFields(); Onboarding.NotifyDetect(); };
             // R31：迁移按钮与"重新检测路径"同排，避免最小窗口再增高
-            Button bMigrate = PageButton(tp1, 178, btnY1, 150, 32, "迁移到主目录…");
+            Button bMigrate = PageButton(tp1, 174, btnY1, 150, 32, "迁移到主目录…");
             ctrls["MigrateBtn"] = bMigrate;
             bMigrate.Click += delegate { StartMigration(bMigrate); };
-            Label tip1 = PageLabel(tp1, 338, btnY1 - 2, 360, 36, "检测顺序：进程 → 目录 → 手动填写\n支持一键全自动关闭组件 → 迁移 → 重新拉起");
+            Label tip1 = PageLabel(tp1, 336, btnY1 - 2, 360, 36, "按「运行中进程 → 常见目录」自动查找。\n点迁移会自动关闭组件、移动文件并重新启动。");
             tip1.Font = new Font("Microsoft YaHei UI", 8.5f);
             tip1.ForeColor = MainForm.FgDim;
             string[] scNames = { "DDBOT", "NapCat", "DD_Screen" };
             for (int i = 0; i < 3; i++)
             {
                 string k = scNames[i];
-                Button sc = PageButton(tp1, 20 + i * 168, btnY1 + 40, 158, 30, k + " 桌面快捷方式");
+                Button sc = PageButton(tp1, 16 + i * 230, btnY1 + 42, 220, 30, k + " 桌面快捷方式");
                 sc.Font = new Font("Microsoft YaHei UI", 8.5f);
                 sc.Click += delegate {
                     Util.NewDesktopShortcut(k, fields["DDBotDir"].Text.Trim(), fields["NapCatDir"].Text.Trim(), fields["DDScrDir"].Text.Trim());
@@ -186,8 +200,8 @@ namespace DDBOTManager
             tp2.AutoScroll = true;
             Panel mailCard = new Panel
             {
-                Location = new Point(20, 14),
-                Size = new Size(680, 386),
+                Location = new Point(16, 14),
+                Size = new Size(680, 392),
                 BackColor = cardInner,
                 Tag = "KeepCard"
             };
@@ -196,7 +210,7 @@ namespace DDBOTManager
 
             mailCard.Controls.Add(new Label
             {
-                Text = "主通知：SMTP 邮件通道",
+                Text = "主通知：SMTP 邮件",
                 Location = new Point(16, 12),
                 Size = new Size(340, 22),
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
@@ -207,7 +221,7 @@ namespace DDBOTManager
             Button quickTestMail = new Button
             {
                 Text = "发测试邮件",
-                Location = new Point(558, 10),
+                Location = new Point(560, 10),
                 Size = new Size(104, 28),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 BackColor = MainForm.Deep,
@@ -226,7 +240,7 @@ namespace DDBOTManager
                 new string[]{"SmtpHost", "SMTP 服务器", null},
                 new string[]{"SmtpUser", "SMTP 账号", null},
                 new string[]{"SmtpPass", "SMTP 授权码", null},
-                new string[]{"SmtpPorts", "SMTP 端口容错", null},
+                new string[]{"SmtpPorts", "SMTP 端口顺序", null},
                 new string[]{"NotifyTo", "通知收件人", null}
             }, cardInner);
 
@@ -237,19 +251,19 @@ namespace DDBOTManager
             Label pwdChk = new Label
             {
                 Location = new Point(16, my + 66),
-                Size = new Size(646, 48),
-                Font = new Font("Microsoft YaHei UI", 8.3f),
+                Size = new Size(648, 54),
+                Font = new Font("Microsoft YaHei UI", 8.4f),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner,
-                Text = "提示：授权码以明文保存在同目录 ddbot-manager.ini，请勿分享；端口建议保留 465 在首位（示例 465,587,25）。\n开启「掉线邮件附带二维码」与「原生上下线通知」后，已无需再安装旧版 DDBOT 的 online/offline 模板。"
+                Text = "提示：授权码会明文存在 ddbot-manager.ini 里，不要发给别人。\n端口建议把 465 放第一位（例如 465,587,25）。\n开启上方开关后，不需要再安装旧版模板。"
             };
             mailCard.Controls.Add(pwdChk);
-            mailCard.Height = my + 122;
+            mailCard.Height = my + 128;
 
             Panel bakCard = new Panel
             {
-                Location = new Point(20, mailCard.Bottom + 12),
-                Size = new Size(680, 224),
+                Location = new Point(16, mailCard.Bottom + 14),
+                Size = new Size(680, 234),
                 BackColor = cardInner,
                 Tag = "KeepCard"
             };
@@ -258,9 +272,9 @@ namespace DDBOTManager
 
             bakCard.Controls.Add(new Label
             {
-                Text = "备用通道：LuckyCola（主邮件失败时自动兜底）",
+                Text = "备用通知：LuckyCola（主邮件发不出时自动改走这里）",
                 Location = new Point(16, 12),
-                Size = new Size(424, 22),
+                Size = new Size(440, 22),
                 Font = new Font("Microsoft YaHei UI", 9.8f, FontStyle.Bold),
                 ForeColor = MainForm.AccentSoft,
                 BackColor = cardInner
@@ -268,9 +282,9 @@ namespace DDBOTManager
 
             Button openColaBtn = new Button
             {
-                Text = "前往 LuckyCola 注册 / 获取 Key ↗",
-                Location = new Point(448, 9),
-                Size = new Size(216, 28),
+                Text = "打开 LuckyCola 官网 ↗",
+                Location = new Point(486, 9),
+                Size = new Size(178, 28),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 BackColor = MainForm.Accent,
                 ForeColor = Color.White
@@ -291,18 +305,18 @@ namespace DDBOTManager
             Label colaGuide = new Label
             {
                 Location = new Point(16, by2 + 2),
-                Size = new Size(648, 66),
-                Font = new Font("Microsoft YaHei UI", 8.3f),
+                Size = new Size(648, 72),
+                Font = new Font("Microsoft YaHei UI", 8.4f),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner,
-                Text = "获取与配置步骤：\n① 点击右上角紫色按钮打开 luckycola.com.cn 注册并登录 → ② 在个人中心/开发者页面复制 uid 与 appKey 填入上方（两项都填才会启用备用通道）→ ③ 掉线冷却格式如 15m / 30m / 1h，保存并同步后立即写入 notify.conf。"
+                Text = "配置步骤：\n1. 点右上角打开官网，注册并登录账号\n2. 在个人中心复制 UID 和 AppKey 填到上面（两项都填才会生效）\n3. 掉线冷却如 15m / 30m / 1h，点底部「保存并同步」后生效"
             };
             bakCard.Controls.Add(colaGuide);
-            bakCard.Height = by2 + 78;
+            bakCard.Height = by2 + 82;
 
             Panel tmplCard = new Panel
             {
-                Location = new Point(20, bakCard.Bottom + 12),
+                Location = new Point(16, bakCard.Bottom + 14),
                 Size = new Size(680, 96),
                 BackColor = cardInner,
                 Tag = "KeepCard"
@@ -312,9 +326,9 @@ namespace DDBOTManager
 
             tmplCard.Controls.Add(new Label
             {
-                Text = "旧版 DDBOT 模板工具（仅使用旧版模板机制时需安装）",
+                Text = "旧版模板工具（仅使用旧版 DDBOT 时需要）",
                 Location = new Point(16, 10),
-                Size = new Size(646, 20),
+                Size = new Size(648, 20),
                 Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner
@@ -334,68 +348,87 @@ namespace DDBOTManager
             tmplCard.Controls.Add(bOpenOn);
 
             tp2.AutoScrollMinSize = new Size(0, tmplCard.Bottom + 20);
-            tp2.SizeChanged += delegate
+            Action layoutTp2 = delegate
             {
                 try
                 {
-                    int cw = Math.Max(660, Math.Min(740, tp2.ClientSize.Width - 40));
+                    int cw = Math.Max(660, Math.Min(740, tp2.ClientSize.Width - 32));
                     mailCard.Width = cw;
                     bakCard.Width = cw;
                     tmplCard.Width = cw;
                     quickTestMail.Left = cw - quickTestMail.Width - 16;
                     openColaBtn.Left = cw - openColaBtn.Width - 16;
+                    int fieldW = Math.Max(290, cw - 178 - 16);
+                    foreach (string mk in new string[] { "MailFrom", "MailFromName", "SmtpHost", "SmtpUser", "SmtpPass", "SmtpPorts", "NotifyTo", "ColaUid", "ColaAppKey", "OfflineCoolMin" })
+                        if (fields.ContainsKey(mk)) fields[mk].Width = fieldW;
+                    pwdChk.Width = cw - 32;
+                    colaGuide.Width = cw - 32;
+                    int tbGap = 10;
+                    int tbW = (cw - 32 - tbGap * 3) / 4;
+                    Button[] tmplBtns = { bInstOff, bInstOn, bOpenOff, bOpenOn };
+                    int tx = 16;
+                    for (int ti = 0; ti < tmplBtns.Length; ti++)
+                    {
+                        int w = (ti == tmplBtns.Length - 1) ? (cw - 16 - tx) : tbW;
+                        tmplBtns[ti].Left = tx;
+                        tmplBtns[ti].Width = w;
+                        tx += w + tbGap;
+                    }
                 }
                 catch { }
             };
+            tp2.SizeChanged += delegate { layoutTp2(); };
+            layoutTp2();
 
             // ---- 页5：机器人订阅（WS 连接 + 各平台订阅 + 部署教程）----
             SubsPage.Build(tp5, this);
 
-            // ---- 页4：版本更新 ----
+            // ---- 页4：版本更新（全页统一 L=16、输入列 178、右齐 696 / W=680、行距 32px，与组件路径页同宽） ----
             int y4 = AddFields(tp4, new string[][] {
                 new string[]{"DDBotRepo", "DDBOT 仓库", null},
-                new string[]{"NapCatRepo", "NapCat 仓库", null},
+                new string[]{"NapCatRepo", "NapCat 仓库", null},
                 new string[]{"DDScrRepo", "DD_Screen 仓库", null},
-                new string[]{"QQRepo", "QQ 版本镜像仓库", null},
-                new string[]{"GithubToken", "GitHub Token(可选)", null}
+                new string[]{"QQRepo", "QQ 镜像仓库", null},
+                new string[]{"GithubToken", "GitHub Token (可选)", null}
             });
-            // 登录获取按钮挂 Token 行右侧（曾与镜像行自动选择重叠 56px——⑪）
+            foreach (string rk in new string[] { "DDBotRepo", "NapCatRepo", "DDScrRepo", "QQRepo" })
+                fields[rk].Size = new Size(518, 24);
             TextBox tokTb = fields["GithubToken"];
+            tokTb.Size = new Size(430, 24);
             tokBtn = new Button();
-            tokBtn.Location = new Point(tokTb.Right + 6, tokTb.Top - 1);
-            tokBtn.Size = new Size(68, 24);
+            tokBtn.Location = new Point(tokTb.Right + 8, tokTb.Top - 1);
+            tokBtn.Size = new Size(80, 24);
             tokBtn.Text = "登录获取";
             ctrls["TokenLoginBtn"] = tokBtn;
-            tokBtn.Font = new Font("Microsoft Sans Serif", 8);
+            tokBtn.Font = new Font("Microsoft YaHei UI", 8.5f);
             tokBtn.Click += delegate { OnTokenLoginClick(); };
             tp4.Controls.Add(tokBtn);
 
             // 安装主目录
-            Label ul = PageLabel(tp4, 20, y4, 145, 24, "安装主目录");
+            PageLabel(tp4, 16, y4 + 2, 156, 22, "安装主目录");
             upHomeDir = new TextBox();
-            upHomeDir.Location = new Point(170, y4); upHomeDir.Size = new Size(360, 24);
+            upHomeDir.Location = new Point(178, y4); upHomeDir.Size = new Size(446, 24);
             upHomeDir.Font = new Font("Consolas", 9);
             tp4.Controls.Add(upHomeDir);
             Button ubb = new Button();
-            ubb.Location = new Point(537, y4 - 1); ubb.Size = new Size(62, 24);
-            ubb.Text = "浏览..."; ubb.Font = new Font("Microsoft Sans Serif", 8);
+            ubb.Location = new Point(632, y4 - 1); ubb.Size = new Size(64, 24);
+            ubb.Text = "浏览..."; ubb.Font = new Font("Microsoft YaHei UI", 8.5f);
             ubb.Click += delegate {
                 using (FolderBrowserDialog fbd = new FolderBrowserDialog())
                 {
-                    fbd.Description = "选择或新建主目录文件夹（组件安装到其子目录）";
+                    fbd.Description = "选择或新建一个文件夹，下载的安装包和组件都会放在里面";
                     fbd.ShowNewFolderButton = true;
                     if (upHomeDir.Text.Length > 0 && Directory.Exists(upHomeDir.Text)) fbd.SelectedPath = upHomeDir.Text;
-                    // 🔴 嵌入模式下 this=子窗，owner 须顶层（模态才生效）
                     if (fbd.ShowDialog(FindForm() ?? (Control)this) == DialogResult.OK) upHomeDir.Text = fbd.SelectedPath;
                 }
             };
             tp4.Controls.Add(ubb);
-            y4 += 27;
+            y4 += 32;
 
             // GitHub 镜像（OwnerDraw 右侧标延迟）+ 测速 + 自动选择
-            PageLabel(tp4, 20, y4, 145, 24, "GitHub 镜像");
+            PageLabel(tp4, 16, y4 + 2, 156, 22, "GitHub 镜像");
             mirrorCombo = new ComboBox();
-            mirrorCombo.Location = new Point(170, y4); mirrorCombo.Size = new Size(276, 24);
+            mirrorCombo.Location = new Point(178, y4); mirrorCombo.Size = new Size(358, 24);
             mirrorCombo.DropDownStyle = ComboBoxStyle.DropDown;
             mirrorCombo.Font = new Font("Consolas", 9);
             mirrorCombo.DrawMode = DrawMode.OwnerDrawFixed;
@@ -408,50 +441,91 @@ namespace DDBOTManager
             foreach (string m in MirrorPresets) mirrorCombo.Items.Add(m);
             tp4.Controls.Add(mirrorCombo);
             Button msp = new Button();
-            msp.Location = new Point(437, y4 - 1); msp.Size = new Size(76, 24);
-            msp.Text = "测速"; msp.Font = new Font("Microsoft Sans Serif", 8);
+            msp.Location = new Point(544, y4); msp.Size = new Size(68, 24);
+            msp.Text = "测速"; msp.Font = new Font("Microsoft YaHei UI", 8.5f);
             msp.Click += delegate { RunMirrorSpeed(false); };
             tp4.Controls.Add(msp);
             Button mauto = new Button();
-            mauto.Location = new Point(517, y4 - 1); mauto.Size = new Size(76, 24);
-            mauto.Text = "自动选择"; mauto.Font = new Font("Microsoft Sans Serif", 8);
+            mauto.Location = new Point(620, y4); mauto.Size = new Size(76, 24);
+            mauto.Text = "自动选择"; mauto.Font = new Font("Microsoft YaHei UI", 8.5f);
             mauto.Click += delegate { RunMirrorSpeed(true); };
             tp4.Controls.Add(mauto);
-            y4 += 27;
+            y4 += 32;
+
+            // 管理器自动检查更新间隔（加减按钮 + 可直接输入，即时保存）
+            PageLabel(tp4, 16, y4 + 2, 156, 22, "自动检查更新");
+            btnUpdateDaysDec = PageButton(tp4, 178, y4, 28, 24, "-");
+            btnUpdateDaysDec.Name = "BtnUpdateDaysDec";
+            btnUpdateDaysDec.AccessibleName = "减少检查更新天数";
+            btnUpdateDaysDec.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            btnUpdateDaysDec.Click += delegate { StepUpdateDays(-1); };
+
+            updateDaysBox = new TextBox();
+            updateDaysBox.Name = "UpdateIntervalDaysBox";
+            updateDaysBox.AccessibleName = "自动检查更新天数";
+            updateDaysBox.Location = new Point(210, y4 + 1);
+            updateDaysBox.Size = new Size(48, 22);
+            updateDaysBox.Font = new Font("Consolas", 9.5f);
+            updateDaysBox.TextAlign = HorizontalAlignment.Center;
+            updateDaysBox.MaxLength = 3;
+            updateDaysBox.Text = SelfUpdate.GetCheckIntervalDays().ToString();
+            updateDaysBox.KeyPress += delegate(object s, KeyPressEventArgs e)
+            {
+                if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar)) e.Handled = true;
+            };
+            updateDaysBox.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    ParseAndCommitUpdateDays(true);
+                    e.SuppressKeyPress = true;
+                }
+            };
+            updateDaysBox.Leave += delegate { ParseAndCommitUpdateDays(true); };
+            tp4.Controls.Add(updateDaysBox);
+
+            btnUpdateDaysInc = PageButton(tp4, 262, y4, 28, 24, "+");
+            btnUpdateDaysInc.Name = "BtnUpdateDaysInc";
+            btnUpdateDaysInc.AccessibleName = "增加检查更新天数";
+            btnUpdateDaysInc.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            btnUpdateDaysInc.Click += delegate { StepUpdateDays(1); };
+
+            Label updateDaysTip = PageLabel(tp4, 298, y4 + 3, 398, 20, "天检查一次（可直接输入，1~90 天）");
+            updateDaysTip.Font = new Font("Microsoft YaHei UI", 8.5f);
+            updateDaysTip.ForeColor = MainForm.FgDim;
+            y4 += 32;
 
             // 检查更新行
-                Button bChk = PageButton(tp4, 20, y4, 150, 28, "检查更新");
-                ctrls["CheckUpdateBtn"] = bChk;
-                bChk.Click += delegate { Onboarding.NotifyCheckClicked(); Versions.StartUpdateCheck(); };
-            Label chkTip = PageLabel(tp4, 178, y4 + 4, 428, 22, "拉取最新版本，填充下方三个下拉（下拉里可直接输入筛选）");
-            chkTip.Font = new Font("Microsoft Sans Serif", 8);
-            y4 += 34;
+            Button bChk = PageButton(tp4, 16, y4, 156, 28, "检查更新");
+            ctrls["CheckUpdateBtn"] = bChk;
+            bChk.Click += delegate { Onboarding.NotifyCheckClicked(); Versions.StartUpdateCheck(); };
+            Label chkTip = PageLabel(tp4, 178, y4 + 5, 518, 20, "拉取最新版本号，下面三个下拉框支持直接打字筛选");
+            chkTip.Font = new Font("Microsoft YaHei UI", 8.5f);
+            chkTip.ForeColor = MainForm.FgDim;
+            y4 += 36;
 
-            // 检查更新结果（多行只读 + WordWrap + 手动宽度同步，bug 48）
+            // 检查更新结果（固定与整页同宽 680px，不再在宽屏下单独向右冲出 300px）
             verLabel = new TextBox();
-            verLabel.Location = new Point(10, y4); verLabel.Size = new Size(584, 88);
+            verLabel.Location = new Point(16, y4); verLabel.Size = new Size(680, 86);
             verLabel.Multiline = true; verLabel.ReadOnly = true;
             verLabel.ScrollBars = ScrollBars.Vertical;
             verLabel.WordWrap = true;
             verLabel.BorderStyle = BorderStyle.FixedSingle;
-            verLabel.BackColor = MainForm.Deep;   // #292B30（白块修正）
+            verLabel.BackColor = MainForm.Deep;
             verLabel.Font = new Font("Consolas", 9);
             verLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            verLabel.Text = "（尚未检查更新）";
+            verLabel.Text = "（点上方「检查更新」获取最新版本）";
             tp4.Controls.Add(verLabel);
             G.AttachDarkTextScrollBar(verLabel);
-            // 🔴 滚动条方案升级：SetWindowTheme("DarkMode_Explorer") 使系统滚动条暗色绘制
-            //（保留拖动交互）——此前"深色块遮盖"已撤销（盖住=用户无法拖动，用户实测反馈）
-            y4 += 92;   // 🔴 步进 ≥ 控件实际高度 88（曾写 68 盖住 DDBOT 版本行——bug 34）
+            y4 += 94;
 
-            // 三个版本下拉（OwnerDraw 右侧日期 + 输入模糊检索）
-            PageLabel(tp4, 20, y4, 145, 24, "DDBOT 版本");
-            ddVerCombo = NewVerCombo(tp4, y4, 224, "DDBotSel");
+            // 三个版本下拉（统一左边距 16、输入列 178、条数框 640..696、行距 32）
+            PageLabel(tp4, 16, y4 + 2, 156, 22, "DDBOT 版本");
+            ddVerCombo = NewVerCombo(tp4, y4, 292, "DDBotSel");
             ctrls["DdVerCombo"] = ddVerCombo;
-            // 变体复选框：条目不再带 CLI/CGO，装哪个变体由此决定（用户定版）
             ddVariantChk = new CheckBox();
-            ddVariantChk.Location = new Point(400, y4 + 1); ddVariantChk.Size = new Size(150, 22);   // 🔴 右移避开下拉箭头覆盖 Panel（原 385 的 glyph 被其盖住——用户实测）
-            ddVariantChk.Font = new Font("Microsoft Sans Serif", 8);
+            ddVariantChk.Location = new Point(478, y4 + 1); ddVariantChk.Size = new Size(154, 22);
+            ddVariantChk.Font = new Font("Microsoft YaHei UI", 8.5f);
             ddVariantChk.Checked = !G.CfgGet("DDBotVariant").Trim().Equals("cli", StringComparison.OrdinalIgnoreCase);
             UpdateVariantChkText();
             ddVariantChk.CheckedChanged += delegate {
@@ -461,30 +535,32 @@ namespace DDBOTManager
             };
             tp4.Controls.Add(ddVariantChk);
             ctrls["DdVariantChk"] = ddVariantChk;
-            ddCountNud = NewCountNud(tp4, 552, y4, "DDBOT 版本下拉显示条数（默认 5 = 稳定1 + 预览1 + CI 补余；最小 2）",
+            ddCountNud = NewCountNud(tp4, 640, y4, "下拉框最多显示的 DDBOT 版本数（默认 5，最少 2）",
                 Math.Max(2, 1), G.CfgGet("DDBotShowCount"));
-            y4 += 27;
-            PageLabel(tp4, 20, y4, 145, 24, "NapCat 版本");
-            napVerCombo = NewVerCombo(tp4, y4, 300, "NapCatSel");   // R63（#4888-2 ③）：376→300，右侧腾出 70px 给「手动更新」
+            y4 += 32;
+
+            PageLabel(tp4, 16, y4 + 2, 156, 22, "NapCat 版本");
+            napVerCombo = NewVerCombo(tp4, y4, 374, "NapCatSel");
             ctrls["NapVerCombo"] = napVerCombo;
-            Button napManBtn = PageButton(tp4, 476, y4, 70, 24, "手动更新");   // 476..546，与右侧条数框(552)不冲突
-            napManBtn.Font = new Font("Microsoft Sans Serif", 8);
+            Button napManBtn = PageButton(tp4, 560, y4, 72, 24, "手动更新");
+            napManBtn.Font = new Font("Microsoft YaHei UI", 8.5f);
             napManBtn.Click += delegate
             {
                 string src = ShowManualNapCatDialog();
                 if (src != null) Versions.StartNapCatManualUpdate(src);
             };
             ctrls["NapManBtn"] = napManBtn;
-            napCountNud = NewCountNud(tp4, 552, y4, "NapCat 版本下拉显示条数（默认 5，按日期取最近）",
+            napCountNud = NewCountNud(tp4, 640, y4, "下拉框最多显示的 NapCat 版本数（默认 5）",
                 1, G.CfgGet("NapCatShowCount"));
-            y4 += 27;
-            PageLabel(tp4, 20, y4, 145, 24, "QQ 版本");
-            qqCombo = NewVerCombo(tp4, y4, 280, "QQSel");
+            y4 += 32;
+
+            PageLabel(tp4, 16, y4 + 2, 156, 22, "QQ 版本");
+            qqCombo = NewVerCombo(tp4, y4, 362, "QQSel");
             qqIgnoreChk = new CheckBox();
-            qqIgnoreChk.Location = new Point(458, y4 + 2); qqIgnoreChk.Size = new Size(92, 22);   // 🔴 同上（QQ 下拉右端覆盖带 430..450）
-            qqIgnoreChk.Text = "忽略过滤";
-            qqIgnoreChk.Font = new Font("Microsoft Sans Serif", 8);
-            qqCountNud = NewCountNud(tp4, 552, y4, "QQ 版本下拉显示条数（默认 5；推荐直链置顶不占名额；勾选忽略过滤=看全部）",
+            qqIgnoreChk.Location = new Point(548, y4 + 1); qqIgnoreChk.Size = new Size(84, 22);
+            qqIgnoreChk.Text = "显示全部";
+            qqIgnoreChk.Font = new Font("Microsoft YaHei UI", 8.5f);
+            qqCountNud = NewCountNud(tp4, 640, y4, "下拉框最多显示的 QQ 版本数（默认 5）",
                 1, G.CfgGet("QQShowCount"));
             qqIgnoreChk.Click += delegate {
                 string keep = Versions.QQSel != null ? Versions.QQSel.Label : "";
@@ -493,10 +569,11 @@ namespace DDBOTManager
                 FillCombo(qqCombo, use, "QQSel", keep);
             };
             tp4.Controls.Add(qqIgnoreChk);
-            y4 += 27;
+            y4 += 32;
 
-            // 5 个安装按钮
+            // 5 个安装按钮（左齐 16、右齐 696、间距统一 8px，总宽 680px）
             string[] upNames = { "安装 DDBOT 更新", "回滚 DDBOT", "安装 NapCat 更新", "回滚 NapCat", "安装 QQ" };
+            int[] upWidths = { 142, 114, 148, 114, 130 };
             EventHandler[] upActs = {
                 delegate { Versions.StartDDBotInstall(); },
                 delegate { Versions.StartDDBotRollback(); },
@@ -504,36 +581,35 @@ namespace DDBOTManager
                 delegate { Versions.StartNapCatRollback(); },
                 delegate { Versions.StartQQInstall(); }
             };
+            int ubX = 16;
             for (int i = 0; i < 5; i++)
             {
-                Button ub = PageButton(tp4, 20 + i * 118, y4 + 6, 114, 30, upNames[i]);
-                ub.Font = new Font("Microsoft Sans Serif", 8);
-                // 🔴 D-05：安装期间按钮置灰并改文案，避免"点了没反应→重复点"；
-                //    结束（G.InstallInProgress 归 false）自动恢复，另设 15 分钟兜底防卡死。
+                int bw = upWidths[i];
+                Button ub = PageButton(tp4, ubX, y4 + 4, bw, 30, upNames[i]);
+                ubX += bw + 8;
+                ub.Font = new Font("Microsoft YaHei UI", 8.5f);
                 EventHandler act = upActs[i];
                 ub.Click += delegate { RunWithButtonBusy(ub, "安装中…", act); };
                 if (upNames[i] == "安装 DDBOT 更新") ctrls["InstallDDBotBtn"] = ub;
                 if (upNames[i] == "安装 NapCat 更新") ctrls["InstallNapCatBtn"] = ub;
             }
-            // 清除下载缓存 + 打开备份文件夹（用户定版：备份统一放备份文件夹，要能一键找到）
-            Button clrBtn = PageButton(tp4, 20, y4 + 42, 150, 26, "清除已下载内容");
-            clrBtn.Font = new Font("Microsoft Sans Serif", 8);
+            // 清除下载缓存 + 打开备份文件夹（左齐 16、右齐 696）
+            Button clrBtn = PageButton(tp4, 16, y4 + 44, 144, 28, "清除已下载内容");
+            clrBtn.Font = new Font("Microsoft YaHei UI", 8.5f);
             clrBtn.Click += delegate { ClearDownloads(); };
-            Button bakBtn = PageButton(tp4, 178, y4 + 42, 130, 26, "打开备份文件夹");
-            bakBtn.Font = new Font("Microsoft Sans Serif", 8);
+            Button bakBtn = PageButton(tp4, 168, y4 + 44, 144, 28, "打开备份文件夹");
+            bakBtn.Font = new Font("Microsoft YaHei UI", 8.5f);
             bakBtn.Click += delegate { OpenBackupFolder(); };
-            Label tip4 = PageLabel(tp4, 316, y4 + 42, 290, 48,
-                "安装包/压缩包在 主目录\\DDMdownload（可清理）；\n被替换的旧程序在 主目录\\DDMbackup（回滚用，自动保留最近几份）。");
-            tip4.Font = new Font("Microsoft Sans Serif", 8);
+            Label tip4 = PageLabel(tp4, 322, y4 + 41, 374, 38,
+                "安装包在 主目录\\DDMdownload（可随时清理）\n旧备份在 主目录\\DDMbackup（用于回滚）");
+            tip4.Font = new Font("Microsoft YaHei UI", 8.3f);
+            tip4.ForeColor = MainForm.FgDim;
 
-            // ---- 下载进度面板（用户需求：教程里看不到主页日志；并发多任务翻页） ----
-            // 占版本更新页底部空白区（y4+76 起，约 578）；无任务显示灰色提示，有任务画进度条
+            // ---- 下载进度面板（与整页同宽 680px，右齐 696） ----
             dlPanel = new DlPanel();
-            dlContentTop = tip4.Bottom + 8;
-            dlPanel.Location = new Point(20, dlContentTop);
-            dlPanel.Size = new Size(584, 60);
-            // 页尚未完成嵌入布局，Bottom/Right 锚距会按临时 TabPage 尺寸计算。
-            // 内容按顶端定位，最小窗口通过本页滚动访问完整进度区。
+            dlContentTop = tip4.Bottom + 10;
+            dlPanel.Location = new Point(16, dlContentTop);
+            dlPanel.Size = new Size(680, 60);
             dlPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             tp4.Controls.Add(dlPanel);
             tp4.AutoScroll = true;
@@ -556,7 +632,9 @@ namespace DDBOTManager
             hint.Location = new Point(182, 554); hint.Size = new Size(442, 34);
             hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             hint.Font = new Font("Microsoft YaHei UI", 8.5f);
-            hint.Text = "保存后立即生效：写入同目录 ddbot-manager.ini，\n并同步 DDBOT 的掉线通知配置";
+            hint.ForeColor = MainForm.FgDim;
+            hint.TextAlign = ContentAlignment.MiddleLeft;
+            hint.Text = "点保存后立刻生效，自动写入配置并同步给 DDBOT。";
             Controls.Add(hint);
 
             FormClosed += delegate { if (Instance == this) Instance = null; };
@@ -565,8 +643,8 @@ namespace DDBOTManager
                 if (Instance == this) Instance = null;
             };
             Shown += delegate {
-                // verLabel 宽度手动同步（不用 Right 锚——基准坑 bug 48）
-                try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
+                // verLabel 保持与整页右对齐 696（宽 680）
+                try { verLabel.Width = 680; } catch { }
                 SyncCovers();
                 // 重开时回填版本快照（下拉恢复不丢，bug 36 前身）
                 if (Versions.DDList.Count > 0)
@@ -578,7 +656,7 @@ namespace DDBOTManager
                 try { BeginInvoke(new Action(delegate { SyncCovers(); LayoutBubble(); Onboarding.UpdateShroud(); })); } catch { }
             };
             Resize += delegate {
-                try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
+                try { verLabel.Width = 680; } catch { }
                 SyncCovers();
                 // 🔴 Form.Resize 触发时 Anchor 子控件布局可能尚未完成——直接读坐标是旧值
                 //（用户实测：尾巴拉伸后错位、过一会才自己适应）。延迟一拍等布局落定再重算。
@@ -607,8 +685,8 @@ namespace DDBOTManager
             try
             {
                 LayoutDownloadPanel();
-                // verLabel 随页宽（嵌入模式下 Shown/Resize 未必触发——"文本被遮挡"根因）
-                try { verLabel.Width = Math.Max(300, verLabel.Parent.ClientSize.Width - 24); } catch { }
+                // verLabel 与版本更新页所有行保持同宽 680px（L=16..R=696），不出现宽屏单独探出
+                try { verLabel.Width = 680; } catch { }
                 if (verScrollCover != null && verLabel != null)
                 { verScrollCover.Location = new Point(verLabel.Right - 17, verLabel.Top); verScrollCover.Size = new Size(17, verLabel.Height); }
                 if (tabEdgeCovers != null && tabs != null)
@@ -631,9 +709,8 @@ namespace DDBOTManager
             dlLayoutBusy = true;
             try
             {
-                page.AutoScrollMinSize = new Size(0, dlContentTop + dlPanel.Height + 8);
-                dlPanel.SetBounds(20, dlContentTop + page.AutoScrollPosition.Y,
-                    Math.Max(120, page.ClientSize.Width - 40), dlPanel.Height);
+                page.AutoScrollMinSize = new Size(0, dlContentTop + dlPanel.Height + 12);
+                dlPanel.SetBounds(16, dlContentTop + page.AutoScrollPosition.Y, 680, dlPanel.Height);
             }
             finally { dlLayoutBusy = false; }
         }
@@ -691,18 +768,11 @@ namespace DDBOTManager
                 else if (c is TextBox)
                 {
                     TextBox tb = (TextBox)c;
-                    bool inCard = tb.Parent != null && ((tb.Parent.Tag as string) == "KeepCard");
                     tb.BackColor = deep;
                     tb.ForeColor = fg;
-                    if (inCard)
-                    {
-                        tb.BorderStyle = BorderStyle.FixedSingle;
-                        G.StyleDarkTextBox(tb);
-                    }
-                    else
-                    {
-                        tb.BorderStyle = BorderStyle.None;
-                    }
+                    // 全部输入与只读框统一 FixedSingle + 暗色描边，消除 BorderStyle.None 导致单行输入框塌缩成 15px 与按钮错位
+                    tb.BorderStyle = BorderStyle.FixedSingle;
+                    G.StyleDarkTextBox(tb);
                 }
                 else if (c is Button)
                 {
@@ -1201,11 +1271,47 @@ namespace DDBOTManager
                 box.Text = qq;
         }
 
+        private void StepUpdateDays(int delta)
+        {
+            int cur = SelfUpdate.GetCheckIntervalDays();
+            if (updateDaysBox != null)
+            {
+                int typed;
+                if (int.TryParse((updateDaysBox.Text ?? "").Trim(), out typed)) cur = typed;
+            }
+            CommitUpdateDays(cur + delta, true);
+        }
+
+        private void ParseAndCommitUpdateDays(bool saveIni)
+        {
+            int val = SelfUpdate.CheckIntervalDays;
+            if (updateDaysBox != null)
+            {
+                int parsed;
+                if (int.TryParse((updateDaysBox.Text ?? "").Trim(), out parsed)) val = parsed;
+            }
+            CommitUpdateDays(val, saveIni);
+        }
+
+        private void CommitUpdateDays(int val, bool saveIni)
+        {
+            if (val < SelfUpdate.MinCheckIntervalDays) val = SelfUpdate.MinCheckIntervalDays;
+            if (val > SelfUpdate.MaxCheckIntervalDays) val = SelfUpdate.MaxCheckIntervalDays;
+            if (updateDaysBox != null && !updateDaysBox.IsDisposed)
+            {
+                string s = val.ToString();
+                if (updateDaysBox.Text != s) updateDaysBox.Text = s;
+            }
+            G.CfgSet("ManagerUpdateIntervalDays", val.ToString());
+            if (saveIni) Util.SaveCfg();
+        }
+
         private void FillFields()
         {
             foreach (var kv in fields) kv.Value.Text = G.CfgGet(kv.Key);
             upHomeDir.Text = G.CfgGet("ManagerHome");
             if (autoStartChk != null) autoStartChk.Checked = G.CfgGet("AutoStart") == "1";
+            if (updateDaysBox != null) updateDaysBox.Text = SelfUpdate.GetCheckIntervalDays().ToString();
             SyncToggleWidgetsFromCfg();
             string m = G.CfgGet("GithubMirror");
             if (m == "auto") mirrorCombo.Text = "自动（测速延迟最低）";
@@ -1263,6 +1369,7 @@ namespace DDBOTManager
             else if (mt.Contains(".") && !mt.Contains(" ")) G.CfgSet("GithubMirror", "https://" + mt.TrimEnd('/') + "/");   // 域名形态补全 https 前缀
             else G.Log("镜像配置未识别（" + mt + "），保留原值 " + G.CfgGet("GithubMirror"));   // 🔴 不再静默改 auto 丢掉用户输入
             G.CfgSet("ManagerHome", upHomeDir.Text.Trim());
+            ParseAndCommitUpdateDays(false);
             bool iniChanged;
             if (!Util.SaveCfgWithStatus(out iniChanged)) return;
             G.Log(iniChanged ? "配置已保存到 " + G.IniPath : "配置内容相同，未改动 " + G.IniPath);
@@ -1417,7 +1524,7 @@ namespace DDBOTManager
         private ComboBox NewVerCombo(TabPage tp, int y, int w, string selVar)
         {
             ComboBox c = new ComboBox();
-            c.Location = new Point(170, y); c.Size = new Size(w, 24);   // x 对齐标签列（原 155 与标签右缘 165 重叠）
+            c.Location = new Point(178, y); c.Size = new Size(w, 24);
             c.DropDownStyle = ComboBoxStyle.DropDown;
             c.Font = new Font("Consolas", 9);
             // 🔴 OwnerDrawVariable + MeasureItem：描述过长时折行；并为右侧日期预留宽度（用户要求不遮挡日期）
@@ -1710,8 +1817,15 @@ namespace DDBOTManager
 
         public static void ApplyMirrorPick(string p)
         {
-            BestMirror = (p == "直连（不使用镜像）") ? "" : p;   // 非空串=已测出结果
-            if (Instance != null && !Instance.IsDisposed) Instance.mirrorCombo.Text = p;
+            bool isDirect = string.IsNullOrEmpty(p) || p == "直连（不使用镜像）";
+            BestMirror = isDirect ? "" : p;
+            if (Instance != null && !Instance.IsDisposed)
+            {
+                string disp = isDirect ? "直连（不使用镜像）" : p;
+                Instance.mirrorCombo.Text = disp;
+                int idx = Instance.mirrorCombo.Items.IndexOf(disp);
+                if (idx >= 0) Instance.mirrorCombo.SelectedIndex = idx;
+            }
         }
 
         /// 切到「机器人订阅」页（教程对话框的『去订阅页』按钮用）
@@ -1819,30 +1933,39 @@ namespace DDBOTManager
             return m;
         }
 
-        /// 「自动」镜像的实测选源（用户定版 2026-10-12）：**只在安装确认「是」之后**调用——
-        /// 并发实测全部预设（~6s），取最快源**直接写回镜像选择**（ini GithubMirror=源 +
-        /// 下拉显示同步），后续安装直接用、不重复检测。测试期间阻塞调用线程（安装流程内，
-        /// 此时尚未开始下载；调用方为后台线程或 UI 线程均可，UI 卡 ~6s 可接受？——否，
-        /// 🔴 必须在 Task.Run 内调用，见各安装入口）。
+        /// 「自动」镜像的实测选源：
+        /// 1）先强制实时检查并处理系统代理（残留死代理先绕过、活代理先确认可用）；
+        /// 2）代理处理完毕后，再把「直连 + 全部预设镜像」并发测延迟，选最快源写回配置并同步下拉。
         public static void EnsureAutoMirrorPicked()
         {
-            if (G.CfgGet("GithubMirror") != "auto") return;   // 已选定具体源/直连：不重复检测
-            G.Log("镜像为「自动」：正在实测各镜像延迟（并发，最多约 6 秒）…");
-            var res = Net.MirrorSpeedTestSync(new List<string>(MirrorPresets));
-            foreach (var kv in res) MirrorLatency[kv.Key] = kv.Value;   // 下拉标注 + 兜底排序共用
+            if (!string.Equals((G.CfgGet("GithubMirror") ?? "").Trim(), "auto", StringComparison.OrdinalIgnoreCase)) return;
+
+            string pKey;
+            bool pDead;
+            bool pActive = Util.ProbeSystemProxyNow(out pKey, out pDead);
+            if (pDead)
+                G.Log("自动选源：检测到残留代理 " + pKey + " 不可用，已自动绕过，开始测速选最快镜像…");
+            else if (pActive)
+                G.Log("自动选源：检测到系统代理 " + pKey + " 正常，开始对比直连与各镜像延迟…");
+            else
+                G.Log("自动选源：未开启系统代理，开始对比直连与各镜像延迟…");
+
+            List<string> targets = new List<string> { "" };
+            targets.AddRange(MirrorPresets);
+            var res = Net.MirrorSpeedTestSync(targets, true);
+            foreach (var kv in res) MirrorLatency[kv.Key] = kv.Value;
             string best = null; int bestMs = int.MaxValue;
             foreach (var kv in res)
                 if (kv.Value >= 0 && kv.Value < bestMs) { bestMs = kv.Value; best = kv.Key; }
             if (best == null)
             {
-                G.Log("  各镜像测速全部失败，保持「自动」（下载时多源兜底仍会尝试各镜像）");
+                G.Log("  所有下载源测速失败，暂时保持「自动」（下载时会自动逐个源重试）");
                 return;
             }
-            // 写回镜像选择（用户认可：直接更换选择，避免后续安装重复检测/auto 语义冲突）
             G.CfgSet("GithubMirror", best);
             Util.SaveCfg();
             BestMirror = best;
-            G.Log("  实测最快镜像：" + best + "（" + bestMs + "ms）——已写入镜像选择，本次及后续安装直接使用");
+            G.Log("  最快下载源：" + (best.Length == 0 ? "直连" : best) + "（" + bestMs + "ms），已自动保存并应用");
             ConfigForm f = Instance;
             if (f != null && !f.IsDisposed) f.SyncMirrorComboText();
         }
@@ -1854,9 +1977,20 @@ namespace DDBOTManager
             {
                 G.Ui(delegate
                 {
-                    string m = G.CfgGet("GithubMirror");
+                    string m = (G.CfgGet("GithubMirror") ?? "").Trim();
+                    string target = m.Length == 0 ? "直连（不使用镜像）"
+                        : (m.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "自动（测速延迟最低）" : m);
+                    bool matched = false;
                     foreach (object it in mirrorCombo.Items)
-                        if (it.ToString().TrimEnd('/') == m.TrimEnd('/')) { mirrorCombo.SelectedItem = it; break; }
+                    {
+                        if (it.ToString().TrimEnd('/') == target.TrimEnd('/'))
+                        {
+                            mirrorCombo.SelectedItem = it;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched) mirrorCombo.Text = target;
                 });
             }
             catch { }
@@ -1893,26 +2027,27 @@ namespace DDBOTManager
             using (Form dlg = new Form())
             {
                 dlg.Text = "NapCat 手动更新";
-                dlg.ClientSize = new Size(560, 262);
+                dlg.ClientSize = new Size(560, 236);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false; dlg.MinimizeBox = false; dlg.ShowInTaskbar = false;
                 dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.Font = new Font("Microsoft YaHei UI", 9f);
                 Label tip = new Label();
-                tip.Location = new Point(10, 10); tip.Size = new Size(540, 118);
-                tip.Font = new Font("Microsoft Sans Serif", 8);
-                tip.Text = "上游 NapCat 仓库（NapNeko/NapCatQQ）已清空停止维护，『检查更新』查不到任何版本，这里可手动指定安装包：\n"
-                    + "1) 填 URL：http/https 直链（.zip），程序自己下载；\n"
-                    + "2) 填本地路径：已下载好的 zip（如 NapCat.Shell.zip），程序直接取用、不联网。\n"
-                    + "安装流程与正常安装一致：校验 64 位主程序 → 关闭 NapCat → 备份 .bak → 解压 → 保留 config → 重启。";
+                tip.Location = new Point(16, 14); tip.Size = new Size(528, 102);
+                tip.Font = new Font("Microsoft YaHei UI", 8.8f);
+                tip.Text = "如果「检查更新」拉不到 NapCat，可以手动提供 zip 安装包：\n\n"
+                    + "1. 粘贴下载链接（http / https 结尾的 .zip），软件自动下载\n"
+                    + "2. 点右侧「选本地包...」选电脑里下好的 zip，直接安装不联网\n\n"
+                    + "安装会自动备份旧版并保留你的 config 配置。";
                 dlg.Controls.Add(tip);
                 TextBox tb = new TextBox();
-                tb.Location = new Point(10, 136); tb.Size = new Size(440, 22);
+                tb.Location = new Point(16, 128); tb.Size = new Size(424, 24);
                 tb.Font = new Font("Consolas", 9);
                 dlg.Controls.Add(tb);
                 Button browse = new Button();
-                browse.Location = new Point(456, 135); browse.Size = new Size(94, 24);
+                browse.Location = new Point(448, 127); browse.Size = new Size(96, 26);
                 browse.Text = "选本地包...";
-                browse.Font = new Font("Microsoft Sans Serif", 8);
+                browse.Font = new Font("Microsoft YaHei UI", 8.5f);
                 browse.Click += delegate
                 {
                     OpenFileDialog ofd = new OpenFileDialog();
@@ -1922,21 +2057,23 @@ namespace DDBOTManager
                 };
                 dlg.Controls.Add(browse);
                 Button ok = new Button();
-                ok.Location = new Point(10, 172); ok.Size = new Size(150, 30);
+                ok.Location = new Point(16, 174); ok.Size = new Size(136, 32);
                 ok.Text = "开始更新";
+                ok.BackColor = MainForm.Accent; ok.ForeColor = Color.White;
                 ok.Click += delegate
                 {
-                    if (tb.Text.Trim().Length == 0) { MessageBox.Show("请填 URL，或点『选本地包...』选一个 zip。", "提示"); return; }
+                    if (tb.Text.Trim().Length == 0) { MessageBox.Show("请先填下载链接，或点「选本地包...」选一个 zip 文件。", "提示"); return; }
                     dlg.Tag = tb.Text.Trim();
                     dlg.Close();
                 };
                 dlg.Controls.Add(ok);
                 Button cancel = new Button();
-                cancel.Location = new Point(166, 172); cancel.Size = new Size(80, 30);
+                cancel.Location = new Point(162, 174); cancel.Size = new Size(84, 32);
                 cancel.Text = "取消";
                 cancel.DialogResult = DialogResult.Cancel;
                 dlg.Controls.Add(cancel);
                 dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+                G.StyleDarkDialog(dlg);
                 if (owner != null) dlg.ShowDialog(owner); else dlg.ShowDialog();
                 if (dlg.Tag is string) result = (string)dlg.Tag;
             }
@@ -1949,54 +2086,63 @@ namespace DDBOTManager
             string result = null;
             using (Form dlg = new Form())
             {
-                dlg.Text = "GitHub 授权（首次使用需登录并创建应用）";
-                dlg.ClientSize = new Size(470, 300);
+                dlg.Text = "GitHub 授权设置";
+                dlg.ClientSize = new Size(500, 316);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false; dlg.MinimizeBox = false; dlg.ShowInTaskbar = false;
                 dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.Font = new Font("Microsoft YaHei UI", 9f);
                 Label tip = new Label();
-                tip.Location = new Point(10, 10); tip.Size = new Size(450, 150);
-                tip.Font = new Font("Microsoft Sans Serif", 8);
-                tip.Text = "「登录获取」需要浏览器登录 GitHub 做一次性授权（免费、无需审核，之后不再重复）：\n1. 点【打开 GitHub】——未登录会先跳到 GitHub 登录页，先登录 GitHub 账号（没有账号需先免费注册一个）\n2. 已创建过应用的：点 GitHub 右上角头像 → Settings → 左侧最下 Developer settings → OAuth Apps → 点你的应用名，在 Edit/General 页复制 Client ID\n3. 还没创建过的：在打开的创建页填 Application name（随意，如 DDBOTManager）、Homepage URL 填 https://github.com、Callback URL 填 https://github.com/login/device，点创建\n4. 进应用设置页勾选 Enable Device Flow 并保存，把页面显示的 Client ID 粘贴到下方";
+                tip.Location = new Point(16, 14); tip.Size = new Size(468, 152);
+                tip.Font = new Font("Microsoft YaHei UI", 8.6f);
+                tip.Text = "首次登录 GitHub 需要填一次 Client ID（免费，填完以后不用再设）：\n\n"
+                    + "1. 点下方「打开 GitHub」，登录你的 GitHub 账号\n"
+                    + "2. 新建应用：名称随便填，Homepage 填 https://github.com，\n"
+                    + "   Callback 填 https://github.com/login/device，然后点创建\n"
+                    + "3. 在应用页勾上「Enable Device Flow」并保存\n"
+                    + "4. 复制页面顶部的 Client ID 粘贴到下方输入框";
                 dlg.Controls.Add(tip);
-                int yv = 166;
+                int yv = 176;
                 if (errMsg != null && errMsg.Length > 0)
                 {
                     Label err = new Label();
-                    err.Location = new Point(10, yv); err.Size = new Size(450, 34);
-                    err.ForeColor = Color.Firebrick;
-                    err.Font = new Font("Microsoft Sans Serif", 8);
+                    err.Location = new Point(16, yv); err.Size = new Size(468, 34);
+                    err.ForeColor = MainForm.Danger;
+                    err.Font = new Font("Microsoft YaHei UI", 8.5f);
                     err.Text = errMsg;
                     dlg.Controls.Add(err);
                     yv += 40;
+                    dlg.ClientSize = new Size(500, 356);
                 }
                 TextBox tb = new TextBox();
-                tb.Location = new Point(10, yv); tb.Size = new Size(300, 22);
+                tb.Location = new Point(16, yv); tb.Size = new Size(344, 24);
                 tb.Font = new Font("Consolas", 9);
                 tb.Text = G.CfgGet("GithubClientId").Length > 0 ? G.CfgGet("GithubClientId") : Util.GetGithubClientId();
                 dlg.Controls.Add(tb);
                 Button reg = new Button();
-                reg.Location = new Point(316, yv - 1); reg.Size = new Size(114, 24);
+                reg.Location = new Point(368, yv - 1); reg.Size = new Size(116, 26);
                 reg.Text = "打开 GitHub";
-                reg.Font = new Font("Microsoft Sans Serif", 8);
+                reg.Font = new Font("Microsoft YaHei UI", 8.5f);
                 reg.Click += delegate { try { Process.Start("https://github.com/settings/applications/new"); } catch { } };
                 dlg.Controls.Add(reg);
                 Button ok = new Button();
-                ok.Location = new Point(10, yv + 34); ok.Size = new Size(150, 30);
+                ok.Location = new Point(16, yv + 40); ok.Size = new Size(136, 32);
                 ok.Text = "确定";
+                ok.BackColor = MainForm.Accent; ok.ForeColor = Color.White;
                 ok.Click += delegate
                 {
-                    if (tb.Text.Trim().Length == 0) { MessageBox.Show("请先粘贴 Client ID（创建应用后在页面顶部显示）。", "提示"); return; }
+                    if (tb.Text.Trim().Length == 0) { MessageBox.Show("请先粘贴 Client ID。", "提示"); return; }
                     dlg.Tag = tb.Text.Trim();
                     dlg.Close();
                 };
                 dlg.Controls.Add(ok);
                 Button cancel = new Button();
-                cancel.Location = new Point(166, yv + 34); cancel.Size = new Size(80, 30);
+                cancel.Location = new Point(162, yv + 40); cancel.Size = new Size(84, 32);
                 cancel.Text = "取消";
                 cancel.DialogResult = DialogResult.Cancel;
                 dlg.Controls.Add(cancel);
                 dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+                G.StyleDarkDialog(dlg);
                 if (owner != null) dlg.ShowDialog(owner); else dlg.ShowDialog();
                 if (dlg.Tag is string) result = (string)dlg.Tag;
             }

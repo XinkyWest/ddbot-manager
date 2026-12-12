@@ -49,7 +49,14 @@ namespace DDBOTManagerTests
                 }
                 using (var bmp = new Bitmap(form.ClientSize.Width, 48))
                 {
-                    using (var graphics = Graphics.FromImage(bmp)) graphics.CopyFromScreen(form.PointToScreen(Point.Empty), Point.Empty, bmp.Size);
+                    try
+                    {
+                        using (var graphics = Graphics.FromImage(bmp)) graphics.CopyFromScreen(form.PointToScreen(Point.Empty), Point.Empty, bmp.Size);
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        pic.Parent.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    }
                     bmp.Save(Path.Combine(root, "avatar-titlebar.png"));
                 }
                 form.Hide();

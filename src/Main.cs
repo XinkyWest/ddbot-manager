@@ -603,7 +603,7 @@ namespace DDBOTManager
             exitNav.BackColor = NavBack;
             exitNav.ForeColor = Danger;
             exitNav.Click += delegate {
-                if (MessageBox.Show("确定退出？中继和保活都会停止！", "确认退出", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) SafeExit();
+                if (MessageBox.Show("确定退出管理器吗？\n退出后保活和邮件通知都会停止。", "确认退出", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) SafeExit();
             };
             navPanel.Controls.Add(exitNav);
             exitNav.BringToFront();
@@ -632,9 +632,9 @@ namespace DDBOTManager
                 ForeColor = FgDim,
                 BackColor = Card,
                 AutoSize = false,
-                Size = new Size(56, 22),
+                Size = new Size(64, 22),
                 TextAlign = ContentAlignment.MiddleRight,
-                Location = new Point(c1.Width - 172, 15),
+                Location = new Point(c1.Width - 180, 15),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
             c1.Controls.Add(autoStartLbl);
@@ -787,10 +787,10 @@ namespace DDBOTManager
             G.StyleRoundedButton(tailBtn, 6);
             c3.Controls.Add(tailBtn);
             Button testInject = new Button();
-            testInject.Text = "测试注入";
+            testInject.Text = "测试掉线通知";
             testInject.Font = new Font("Microsoft YaHei UI", 9);
-            testInject.Size = new Size(96, 26);
-            testInject.Location = new Point(646, 264);
+            testInject.Size = new Size(110, 26);
+            testInject.Location = new Point(632, 264);
             testInject.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             testInject.FlatStyle = FlatStyle.Flat; testInject.FlatAppearance.BorderSize = 1; testInject.FlatAppearance.BorderColor = Line;
             testInject.BackColor = Card; testInject.ForeColor = Fg;
@@ -1315,12 +1315,12 @@ namespace DDBOTManager
                         }
                         string body =
                             "发现新版本 " + ver + "（当前 " + SelfUpdate.LocalDisplay() + "）\n" +
-                            (string.IsNullOrEmpty(r.ReleaseName) ? "" : ("名称：" + r.ReleaseName + "\n")) +
-                            "大小：" + (r.AssetSize / 1024 / 1024) + " MB\n\n" +
-                            "是否现在下载并更新？\n（更新会退出管理器、替换程序文件后自动重新启动）";
+                            (string.IsNullOrEmpty(r.ReleaseName) ? "" : ("版本名称：" + r.ReleaseName + "\n")) +
+                            "文件大小：约 " + Math.Max(1, r.AssetSize / 1024 / 1024) + " MB\n\n" +
+                            "现在下载并更新吗？\n更新会自动退出、替换文件并重新打开管理器。";
                         if (MessageBox.Show(body, "发现新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                         {
-                            G.Log("开始下载管理器新版本 " + ver + "（" + (r.AssetSize / 1048576) + " MB）");
+                            G.Log("开始下载管理器新版本 " + ver + "（" + Math.Max(1, r.AssetSize / 1048576) + " MB）");
                             SelfUpdate.StartDownload(r);
                         }
                         else
@@ -1335,7 +1335,7 @@ namespace DDBOTManager
                         bool go = true;
                         if (r.Manual && !r.AutoApply)
                         {
-                            go = MessageBox.Show("新版本已下载完成并通过校验。\n将退出管理器、替换程序并重新启动，是否继续？",
+                            go = MessageBox.Show("新版本已下载好并校验通过。\n\n现在退出管理器、替换文件并自动重启吗？",
                                 "准备更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
                         }
                         if (!go) { G.Log("用户取消安装新版本，已保留下载文件：" + r.LocalPath); return; }
@@ -1356,7 +1356,7 @@ namespace DDBOTManager
                     {
                         // none / skip / fail：一律只写日志，不弹窗
                         G.Log("自更新：" + (r.Stage == "none" ? ("已是最新版本（" + SelfUpdate.LocalDisplay() + "）")
-                                            : r.Stage == "skip" ? "距上次检查不足 7 天，本次跳过"
+                                            : r.Stage == "skip" ? ("距上次检查不足 " + SelfUpdate.GetCheckIntervalDays() + " 天，本次跳过")
                                             : "失败") + (string.IsNullOrEmpty(r.Err) ? "" : (" —— " + r.Err)));
                     }
                 }
@@ -1817,6 +1817,12 @@ namespace DDBOTManager
 
         private bool? lastQqOnlineState = null;
         private DateTime? lastQqOnlineNotifyAt = null;
+        private DateTime? qqOfflineSince = null;
+        private bool qqOfflineConfirmed = false;
+        internal const int QqOfflineConfirmSec = 30;
+        internal const int QqOnlineNotifyCooldownSec = 180;
+        internal static Func<DateTime> SessionNowForTest = null;
+        private static DateTime SessionNow() { return SessionNowForTest != null ? SessionNowForTest() : DateTime.Now; }
 
         /// R09：登录成功后回填机器人 QQ 号（后台线程取，UI 线程写）。
         /// 🔴 必须落盘：G.CfgSet 只改内存，不调 SaveCfg 等于没保存；
@@ -1825,11 +1831,14 @@ namespace DDBOTManager
         /// 返回 true 表示本 tick 发起了回填（测试据此断言"无码也能触发"）。
         internal bool TickNapCatSession()
         {
+            DateTime now = SessionNow();
             if (NapCatApi.OnlineAny())
             {
                 bool hadOutage = G.QrOutageSince != null || G.LastQrNotifyAt != null || G.LastNapCatNotify != null;
-                bool recoveredFromOffline = lastQqOnlineState == false || hadOutage;
+                bool recoveredFromOffline = (lastQqOnlineState == false && qqOfflineConfirmed) || hadOutage;
                 lastQqOnlineState = true;
+                qqOfflineSince = null;
+                qqOfflineConfirmed = false;
 
                 // 🔴 真实在线=本轮掉线结束：清零扫码告警冷却与掉线计时，
                 //    下次真掉线必须立刻发首封（禁止跨故障实例继承冷却）。
@@ -1848,17 +1857,17 @@ namespace DDBOTManager
                     {
                         G.Log("DDBOT OneBot WS 尚未就绪，暂缓发送【上线通知】");
                     }
-                    else if (lastQqOnlineNotifyAt != null && (DateTime.Now - lastQqOnlineNotifyAt.Value).TotalSeconds < 60)
+                    else if (lastQqOnlineNotifyAt != null && (now - lastQqOnlineNotifyAt.Value).TotalSeconds < QqOnlineNotifyCooldownSec)
                     {
-                        G.Log("上线通知 60 秒冷却中，跳过重复发送");
+                        G.Log("上线通知冷却中（" + QqOnlineNotifyCooldownSec + " 秒内不重复发送），已跳过");
                     }
                     else
                     {
-                        lastQqOnlineNotifyAt = DateTime.Now;
+                        lastQqOnlineNotifyAt = now;
                         string qq = G.CfgGet("NapCatQQ");
                         string qqPart = string.IsNullOrEmpty(qq) ? "" : ("\n机器人QQ：" + qq);
                         Net.SendNotifyAsync("【上线通知】QQ 机器人已上线",
-                            "来源：DDBOT 管理器监控\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + qqPart +
+                            "来源：DDBOT 管理器监控\n时间：" + now.ToString("yyyy-MM-dd HH:mm:ss") + qqPart +
                             "\n现象：NapCat QQ 已登录并连接成功，机器人恢复在线运行。");
                     }
                 }
@@ -1868,6 +1877,14 @@ namespace DDBOTManager
                     return true;
                 }
                 return false;
+            }
+            if (qqOfflineSince == null) qqOfflineSince = now;
+            bool hadOutageEv = G.QrOutageSince != null || G.LastQrNotifyAt != null || G.LastNapCatNotify != null;
+            // 启动首拍即离线 / 明确收到 WebUI 离线 / 已有掉线事件 / 持续离线满 30 秒 → 确认真掉线
+            if (lastQqOnlineState == null || NapCatApi.State == 0 || hadOutageEv
+                || (now - qqOfflineSince.Value).TotalSeconds >= QqOfflineConfirmSec)
+            {
+                qqOfflineConfirmed = true;
             }
             lastQqOnlineState = false;
             // 掉线/切号：作废在途回填，重置本周期状态
@@ -2891,7 +2908,8 @@ namespace DDBOTManager
             if (!napAlive) { G.QrProbeMissingSince = null; return; }
             if (!CanPromptScan()) { G.QrProbeMissingSince = null; G.QrProbeFail = 0; return; }
             if (G.QrProbeMissingSince == null) { G.QrProbeMissingSince = DateTime.Now; return; }
-            if ((DateTime.Now - G.QrProbeMissingSince.Value).TotalSeconds < 12) return;
+            int qrWaitSec = NapCatApi.Available ? 12 : NapCatApi.OnlineUnreachableGraceSec;
+            if ((DateTime.Now - G.QrProbeMissingSince.Value).TotalSeconds < qrWaitSec) return;
             if (G.QrProbeFail >= 3) return;
             if (G.QrProbeAt != null && (DateTime.Now - G.QrProbeAt.Value).TotalSeconds < 120) return;
             G.QrProbeAt = DateTime.Now;
@@ -4121,19 +4139,19 @@ namespace DDBOTManager
                 f.FormBorderStyle = FormBorderStyle.FixedDialog;
                 f.StartPosition = FormStartPosition.CenterParent;
                 f.MinimizeBox = false; f.MaximizeBox = false;
-                f.Font = new Font("Microsoft Sans Serif", 9.5f);
+                f.Font = new Font("Microsoft YaHei UI", 9f);
                 Label l = new Label();
-                l.Text = "是否退出 DDBOT 管理器？\r\n退出会停止邮件中继与保活；最小化到托盘则后台继续运行。";
-                l.Location = new Point(16, 14); l.Size = new Size(352, 44);
+                l.Text = "确定退出 DDBOT 管理器吗？\r\n退出后将停止保活和通知；最小化到托盘会在后台继续运行。";
+                l.Location = new Point(16, 14); l.Size = new Size(348, 44);
                 f.Controls.Add(l);
                 CheckBox mem = new CheckBox();
-                mem.Text = "记住当前的选择";
+                mem.Text = "记住这个选择";
                 mem.Location = new Point(16, 66); mem.Size = new Size(200, 22);
                 f.Controls.Add(mem);
                 Button yes = new Button();
-                yes.Text = "是"; yes.Size = new Size(110, 32); yes.Location = new Point(40, 104);
+                yes.Text = "直接退出"; yes.Size = new Size(116, 32); yes.Location = new Point(40, 104);
                 Button min = new Button();
-                min.Text = "最小化到托盘"; min.Size = new Size(140, 32); min.Location = new Point(190, 104);
+                min.Text = "最小化到托盘"; min.Size = new Size(140, 32); min.Location = new Point(184, 104);
                 min.BackColor = Accent; min.ForeColor = Color.White;
                 yes.Click += delegate { if (mem.Checked) { G.CfgSet("CloseAction", "exit"); } choice = "exit"; f.Close(); };
                 min.Click += delegate { if (mem.Checked) { G.CfgSet("CloseAction", "min"); } choice = "min"; f.Close(); };

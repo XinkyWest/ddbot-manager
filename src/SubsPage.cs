@@ -39,15 +39,15 @@ namespace DDBOTManager
 
             Label tip0 = new Label
             {
-                Location = new Point(16, 10),
-                Size = new Size(648, 36),
+                Location = new Point(16, 12),
+                Size = new Size(648, 38),
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner,
-                Text = "① 连接 NapCat 与 DDBOT：同机保持默认地址，端口与令牌须一致。\r\n② 开启平台开关可快速启用或停用对应配置（状态支持实时检测，不再只看表面配置）。"
+                Text = "1. 先填好地址和令牌，点「连接到 DDBOT」就能连通机器人（同机保持默认即可）。\r\n2. 下方各平台可点开关启停，点按钮可扫码登录或查看群里怎么发命令。"
             };
             wsCard.Controls.Add(tip0);
-            int y = 52;
+            int y = 56;
 
             const string DefWsUrl = "ws://127.0.0.1:15630";
             const string DefWsAddr = "127.0.0.1:15630";
@@ -88,13 +88,14 @@ namespace DDBOTManager
                 }
                 int qqN = 0;
                 try { qqN = Process.GetProcessesByName("QQ").Length; } catch { }
-                string msg = "将做三件事：\r\n" +
-                    "  1) 备份并清除本机 QQ 免扫码登录凭据（现存 " + QqLoginState.Present() + " 个文件）\r\n" +
-                    "  2) 重启 NapCat 并生成新的登录二维码\r\n" +
-                    "  3) 弹出二维码窗口引导你扫码\r\n\r\n" +
-                    "⚠ 将结束本机全部 QQ 进程（含你正在用的 QQ；当前 " + (qqN > 0 ? qqN + " 个在运行" : "未运行") + "）。\r\n" +
-                    "⚠ 将清除本机免扫码登录凭据，需要重新扫码。\r\n\r\n" +
-                    "备份会存到 NapCat 目录下的 login-backup-<时间戳>\\，可回退。确定继续？";
+                string msg = "即将执行以下操作：\r\n" +
+                    "  1. 备份并清除本机 QQ 免扫码登录信息（当前 " + QqLoginState.Present() + " 个文件）\r\n" +
+                    "  2. 重启 NapCat 并弹出新的登录二维码\r\n\r\n" +
+                    "注意：\r\n" +
+                    "  · 会关闭电脑上正在运行的所有 QQ（当前 " + (qqN > 0 ? qqN + " 个" : "无") + "）\r\n" +
+                    "  · 清除后需要用手机重新扫码登录\r\n" +
+                    "  · 旧文件会备份在 NapCat\\login-backup-* 目录，随时可找回\r\n\r\n" +
+                    "确定继续吗？";
                 DialogResult r = MessageBox.Show(msg, "重新登录机器人QQ",
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (r != DialogResult.OK) { G.Log("[手动重新登录QQ] 用户取消"); return; }
@@ -115,7 +116,7 @@ namespace DDBOTManager
             wsCard.Controls.Add(tokLbl);
             TextBox tokBox = new TextBox { Location = new Point(166, y), Size = new Size(256, 24), Font = new Font("Consolas", 9f), Text = G.CfgGet("DDBotWsToken") };
             wsCard.Controls.Add(tokBox);
-            Label tokTip = new Label { Location = new Point(432, y + 3), Size = new Size(140, 20), Font = new Font("Microsoft YaHei UI", 8.5f), ForeColor = MainForm.FgDim, BackColor = cardInner, Text = "留空=不校验" };
+            Label tokTip = new Label { Location = new Point(432, y + 3), Size = new Size(140, 20), Font = new Font("Microsoft YaHei UI", 8.5f), ForeColor = MainForm.FgDim, BackColor = cardInner, Text = "留空则不校验" };
             wsCard.Controls.Add(tokTip);
 
             // ④ NapCat 令牌
@@ -124,7 +125,7 @@ namespace DDBOTManager
             wsCard.Controls.Add(napTokLbl);
             TextBox napTokBox = new TextBox { Location = new Point(166, y), Size = new Size(256, 24), Font = new Font("Consolas", 9f), Text = G.CfgGet("NapCatWsToken") };
             wsCard.Controls.Add(napTokBox);
-            Label napTip = new Label { Location = new Point(432, y + 3), Size = new Size(140, 20), Font = new Font("Microsoft YaHei UI", 8.5f), ForeColor = MainForm.FgDim, BackColor = cardInner, Text = "NapCat 自身校验" };
+            Label napTip = new Label { Location = new Point(432, y + 3), Size = new Size(180, 20), Font = new Font("Microsoft YaHei UI", 8.5f), ForeColor = MainForm.FgDim, BackColor = cardInner, Text = "NapCat 连接校验，可留空" };
             wsCard.Controls.Add(napTip);
 
             Action refresh = delegate
@@ -263,7 +264,7 @@ namespace DDBOTManager
                 Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
                 ForeColor = MainForm.AccentSoft,
                 BackColor = MainForm.Card,
-                Text = "直播平台订阅配置与实时状态"
+                Text = "直播平台订阅与账号状态"
             };
             tp.Controls.Add(platHead);
 
@@ -271,7 +272,7 @@ namespace DDBOTManager
             {
                 Location = new Point(576, sectTop - 2),
                 Size = new Size(120, 28),
-                Text = "刷新真实状态",
+                Text = "刷新状态",
                 Font = new Font("Microsoft YaHei UI", 8.5f),
                 BackColor = MainForm.Deep,
                 ForeColor = MainForm.Fg
@@ -383,44 +384,45 @@ namespace DDBOTManager
                     if (disabled)
                     {
                         d.BackColor = Color.IndianRed;
-                        dl.Text = "状态：已停用（配置保留在 yaml，打开右侧开关即可恢复）";
+                        dl.Text = "状态：已停用（打开右侧开关可恢复）";
                         dl.ForeColor = MainForm.FgDim;
                     }
                     else if (!needsConfig)
                     {
                         d.BackColor = Color.FromArgb(97, 211, 156);
-                        dl.Text = "状态：免配置 · 可直接在群里发送订阅指令";
+                        dl.Text = "状态：免配置，可直接在群里发订阅命令";
                         dl.ForeColor = Color.FromArgb(97, 211, 156);
                     }
                     else if (!on)
                     {
                         d.BackColor = Color.IndianRed;
-                        dl.Text = "状态：未配置（点下方按钮完成登录或配置）";
+                        dl.Text = "状态：未配置（点下方按钮登录或设置）";
                         dl.ForeColor = Color.FromArgb(240, 140, 130);
                     }
                     else if ((key == "B站" || key == "微博") && remoteOnline == false)
                     {
                         d.BackColor = Color.IndianRed;
-                        dl.Text = "状态：凭据已失效" + (string.IsNullOrEmpty(remoteHint) ? "（请点下方重新登录）" : " - " + remoteHint);
+                        dl.Text = "状态：登录已失效" + (string.IsNullOrEmpty(remoteHint) ? "（点下方重新扫码）" : " - " + remoteHint);
                         dl.ForeColor = Color.FromArgb(240, 180, 90);
                     }
                     else if ((key == "B站" || key == "微博") && remoteOnline == true)
                     {
                         d.BackColor = Color.FromArgb(97, 211, 156);
-                        dl.Text = "状态：已登录在线" + (string.IsNullOrEmpty(remoteHint) ? "" : "（" + remoteHint + "）");
+                        dl.Text = "状态：已登录" + (string.IsNullOrEmpty(remoteHint) ? "" : "（" + remoteHint + "）");
                         dl.ForeColor = Color.FromArgb(97, 211, 156);
                     }
                     else
                     {
                         d.BackColor = Color.FromArgb(97, 211, 156);
                         dl.Text = (key == "B站" || key == "微博")
-                            ? "状态：本地已写入凭据"
+                            ? "状态：已保存登录信息"
                             : "状态：已配置";
                         dl.ForeColor = Color.FromArgb(97, 211, 156);
                     }
 
                     if (sw != null) sw.SetCheckedSilent(on && !disabled);
-                    b.Text = (key == "B站" || key == "微博") ? "登录 / 账号管理" : (on ? "修改配置 / 查看用法" : "配置订阅");
+                    b.Text = (key == "B站" || key == "微博") ? "登录 / 账号管理"
+                        : (!needsConfig ? "查看订阅命令" : (on ? "修改配置 / 查看用法" : "配置订阅"));
                 };
 
                 if (sec != null && sw != null)
@@ -478,8 +480,8 @@ namespace DDBOTManager
             Button guide = new Button
             {
                 Location = new Point(16, lastBottom + 6),
-                Size = new Size(168, 32),
-                Text = "部署教程（小白引导）",
+                Size = new Size(156, 32),
+                Text = "新手部署教程",
                 Font = new Font("Microsoft YaHei UI", 9f),
                 BackColor = MainForm.Accent,
                 ForeColor = Color.White
@@ -488,19 +490,23 @@ namespace DDBOTManager
             guide.Click += delegate { Guide.Show(); };
 
             tp.AutoScrollMinSize = new Size(0, lastBottom + 52);
-            tp.SizeChanged += delegate
+            Action layoutSubs = delegate
             {
                 try
                 {
                     int totalW = Math.Max(660, Math.Min(740, tp.ClientSize.Width - 32));
                     wsCard.Width = totalW;
+                    tip0.Width = totalW - 32;
+                    relogin.Left = totalW - relogin.Width - 16;
                     refreshBtn.Left = 16 + totalW - refreshBtn.Width;
-                    int cw = (totalW - gapX) / 2;
+                    int cwLeft = (totalW - gapX) / 2;
+                    int cwRight = totalW - gapX - cwLeft;
                     for (int idx = 0; idx < cardList.Count; idx++)
                     {
                         Panel pc = cardList[idx];
                         int col = idx % 2;
-                        pc.Left = 16 + col * (cw + gapX);
+                        int cw = (col == 0) ? cwLeft : cwRight;
+                        pc.Left = 16 + (col == 0 ? 0 : (cwLeft + gapX));
                         pc.Width = cw;
                         foreach (Control ch in pc.Controls)
                         {
@@ -512,6 +518,8 @@ namespace DDBOTManager
                 }
                 catch { }
             };
+            tp.SizeChanged += delegate { layoutSubs(); };
+            layoutSubs();
 
             RefreshAll(false);
             try { refresh(); } catch { }
@@ -579,97 +587,97 @@ namespace DDBOTManager
             bool tcOn = BotConfig.TwitcastingConfigured();
 
             Form dlg = new Form();
-            dlg.Text = "推特订阅配置（Twitter / TwitCasting）";
-            dlg.ClientSize = new Size(560, 430);
+            dlg.Text = "推特 / TwitCasting 订阅配置";
+            dlg.ClientSize = new Size(560, 440);
             dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
             dlg.MaximizeBox = false;
             dlg.StartPosition = FormStartPosition.CenterParent;
-            dlg.Font = new Font("Microsoft Sans Serif", 9);
+            dlg.Font = new Font("Microsoft YaHei UI", 9f);
 
             Label tip = new Label();
-            tip.Location = new Point(10, 8); tip.Size = new Size(540, 34);
-            tip.Font = new Font("Microsoft Sans Serif", 8.5f);
-            tip.Text = "两项均为推特系订阅，可分别启用。nitter 镜像易失效，失效时需更换 baseurl 或补 useragent/cf_clearance。";
+            tip.Location = new Point(16, 10); tip.Size = new Size(528, 36);
+            tip.Font = new Font("Microsoft YaHei UI", 8.5f);
+            tip.Text = "两项可分开启用。\r\n如果 Nitter 镜像打不开，换一个可用地址，或在配置里填 cookie 即可。";
             dlg.Controls.Add(tip);
 
             // ---- Twitter ----
             GroupBox g1 = new GroupBox();
-            g1.Location = new Point(10, 48); g1.Size = new Size(540, 120);
-            g1.Text = "① Twitter（Nitter 订阅）";
+            g1.Location = new Point(16, 52); g1.Size = new Size(528, 122);
+            g1.Text = "1. Twitter（通过 Nitter 镜像抓取）";
             dlg.Controls.Add(g1);
             Label t1s = new Label();
-            t1s.Location = new Point(12, 24); t1s.Size = new Size(180, 20);
+            t1s.Location = new Point(14, 24); t1s.Size = new Size(200, 20);
             t1s.Text = twOn ? "当前状态：已启用" : "当前状态：未启用";
             t1s.ForeColor = twOn ? Color.FromArgb(97, 211, 156) : MainForm.FgDim;
             g1.Controls.Add(t1s);
             Label t1h = new Label();
-            t1h.Location = new Point(12, 50); t1h.Size = new Size(120, 20);
-            t1h.Text = "nitter 镜像：";
+            t1h.Location = new Point(14, 52); t1h.Size = new Size(106, 20);
+            t1h.Text = "镜像地址：";
             g1.Controls.Add(t1h);
             TextBox t1u = new TextBox();
-            t1u.Location = new Point(130, 48); t1u.Size = new Size(300, 22);
+            t1u.Location = new Point(122, 50); t1u.Size = new Size(292, 22);
             t1u.Font = new Font("Consolas", 9);
             Dictionary<string, string> tsec = BotConfig.GetSection("twitter");
             string v; tsec.TryGetValue("baseurl", out v);
             t1u.Text = string.IsNullOrEmpty(v) ? "https://nitter.net/" : v.Trim().Trim('"');
             g1.Controls.Add(t1u);
             Button t1b = new Button();
-            t1b.Location = new Point(440, 48); t1b.Size = new Size(90, 24);
-            t1b.Text = twOn ? "停用" : "启用"; t1b.Font = new Font("Microsoft Sans Serif", 8);
+            t1b.Location = new Point(422, 49); t1b.Size = new Size(92, 24);
+            t1b.Text = twOn ? "停用" : "启用"; t1b.Font = new Font("Microsoft YaHei UI", 8.5f);
             g1.Controls.Add(t1b);
             Label t1n = new Label();
-            t1n.Location = new Point(12, 80); t1n.Size = new Size(510, 34);
-            t1n.Font = new Font("Microsoft Sans Serif", 8);
-            t1n.Text = "命令：/twitter 用户名或链接 · /twitter all on|off · /twitter list\r\n若镜像失效：浏览器访问 lightbrd.com 取 cookie，把 useragent / cf_clearance 填进 application.yaml 的 twitter 段";
+            t1n.Location = new Point(14, 82); t1n.Size = new Size(500, 34);
+            t1n.Font = new Font("Microsoft YaHei UI", 8.2f);
+            t1n.Text = "群内命令：/twitter 用户名或链接  |  /twitter all on|off  |  /twitter list\r\n镜像失效时，可在 application.yaml 的 twitter 段补充 useragent 和 cfclearance。";
             g1.Controls.Add(t1n);
 
             // ---- TwitCasting ----
             GroupBox g2 = new GroupBox();
-            g2.Location = new Point(10, 176); g2.Size = new Size(540, 168);
-            g2.Text = "② TwitCasting（授权码模式，需注册应用获取）";
+            g2.Location = new Point(16, 184); g2.Size = new Size(528, 174);
+            g2.Text = "2. TwitCasting（需先到官网创建应用获取密钥）";
             dlg.Controls.Add(g2);
             Label t2s = new Label();
-            t2s.Location = new Point(12, 24); t2s.Size = new Size(200, 20);
-            t2s.Text = tcOn ? "当前状态：已配置 clientId/clientSecret" : "当前状态：未配置";
+            t2s.Location = new Point(14, 24); t2s.Size = new Size(240, 20);
+            t2s.Text = tcOn ? "当前状态：已配置密钥" : "当前状态：未配置";
             t2s.ForeColor = tcOn ? Color.FromArgb(97, 211, 156) : MainForm.FgDim;
             g2.Controls.Add(t2s);
             Label t2h = new Label();
-            t2h.Location = new Point(12, 52); t2h.Size = new Size(110, 20);
-            t2h.Text = "clientId：";
+            t2h.Location = new Point(14, 52); t2h.Size = new Size(106, 20);
+            t2h.Text = "Client ID：";
             g2.Controls.Add(t2h);
             TextBox t2a = new TextBox();
-            t2a.Location = new Point(125, 50); t2a.Size = new Size(300, 22);
+            t2a.Location = new Point(122, 50); t2a.Size = new Size(392, 22);
             t2a.Font = new Font("Consolas", 9);
             Dictionary<string, string> csec = BotConfig.GetSection("twitcasting");
             csec.TryGetValue("clientId", out v); t2a.Text = (v ?? "").Trim().Trim('"');
             g2.Controls.Add(t2a);
             Label t2h2 = new Label();
-            t2h2.Location = new Point(12, 80); t2h2.Size = new Size(110, 20);
-            t2h2.Text = "clientSecret：";
+            t2h2.Location = new Point(14, 82); t2h2.Size = new Size(106, 20);
+            t2h2.Text = "Client Secret：";
             g2.Controls.Add(t2h2);
             TextBox t2b2 = new TextBox();
-            t2b2.Location = new Point(125, 78); t2b2.Size = new Size(300, 22);
+            t2b2.Location = new Point(122, 80); t2b2.Size = new Size(392, 22);
             t2b2.Font = new Font("Consolas", 9);
             csec.TryGetValue("clientSecret", out v); t2b2.Text = (v ?? "").Trim().Trim('"');
             g2.Controls.Add(t2b2);
             Button t2open = new Button();
-            t2open.Location = new Point(12, 108); t2open.Size = new Size(120, 24);
-            t2open.Text = "打开注册页"; t2open.Font = new Font("Microsoft Sans Serif", 8);
+            t2open.Location = new Point(14, 112); t2open.Size = new Size(116, 26);
+            t2open.Text = "打开官网创建"; t2open.Font = new Font("Microsoft YaHei UI", 8.5f);
             g2.Controls.Add(t2open);
             Label t2n = new Label();
-            t2n.Location = new Point(140, 112); t2n.Size = new Size(390, 20);
-            t2n.Font = new Font("Microsoft Sans Serif", 8);
-            t2n.Text = "developer.php 注册应用后复制两项（文档：apiv2-doc.twitcasting.tv）";
+            t2n.Location = new Point(138, 116); t2n.Size = new Size(276, 20);
+            t2n.Font = new Font("Microsoft YaHei UI", 8.2f);
+            t2n.Text = "点左侧创建应用后，把密钥填到上面两格";
             g2.Controls.Add(t2n);
             Button t2b = new Button();
-            t2b.Location = new Point(440, 108); t2b.Size = new Size(90, 24);
-            t2b.Text = tcOn ? "停用" : "保存并启用"; t2b.Font = new Font("Microsoft Sans Serif", 8);
+            t2b.Location = new Point(422, 112); t2b.Size = new Size(92, 26);
+            t2b.Text = tcOn ? "停用" : "保存并启用"; t2b.Font = new Font("Microsoft YaHei UI", 8.5f);
             g2.Controls.Add(t2b);
 
             Label tcCmds = new Label();
-            tcCmds.Location = new Point(12, 138); tcCmds.Size = new Size(510, 20);
-            tcCmds.Font = new Font("Microsoft Sans Serif", 8);
-            tcCmds.Text = "命令：/tc 用户ID 或直播间链接 · /tc all on|off · /tc list";
+            tcCmds.Location = new Point(14, 146); tcCmds.Size = new Size(500, 20);
+            tcCmds.Font = new Font("Microsoft YaHei UI", 8.2f);
+            tcCmds.Text = "群内命令：/tc 用户ID或直播间链接  |  /tc all on|off  |  /tc list";
             g2.Controls.Add(tcCmds);
 
             t1b.Click += delegate
@@ -712,12 +720,12 @@ namespace DDBOTManager
             };
 
             Button ok = new Button();
-            ok.Location = new Point(10, 352); ok.Size = new Size(160, 30); ok.Text = "完成";
+            ok.Location = new Point(16, 372); ok.Size = new Size(140, 32); ok.Text = "完成";
             ok.BackColor = MainForm.Accent; ok.ForeColor = Color.White;
             ok.Click += delegate { dlg.Close(); };
             dlg.Controls.Add(ok);
             Button cancel = new Button();
-            cancel.Location = new Point(180, 352); cancel.Size = new Size(80, 30); cancel.Text = "关闭";
+            cancel.Location = new Point(166, 372); cancel.Size = new Size(88, 32); cancel.Text = "关闭";
             cancel.Click += delegate { dlg.Close(); };
             dlg.Controls.Add(cancel);
             dlg.AcceptButton = ok; dlg.CancelButton = cancel;
@@ -737,10 +745,9 @@ namespace DDBOTManager
                 if (!BotConfig.ProxyConfigured())
                 {
                     MessageBox.Show(
-                        "YouTube 订阅需要你本机能直连 YouTube。\r\n\r\n" +
-                        "如果无法直连，请在 DDBOT 的 application.yaml 里配置代理（proxy 段，type 设为 localProxyPool 或 pyProxyPool），\r\n" +
-                        "代理地址形如 127.0.0.1:7890，由你自己的代理软件提供。\r\n\r\n" +
-                        "管理器不会代你处理代理（需要你自己的代理客户端）。配置好代理后，下方命令即可直接使用。",
+                        "订阅 YouTube 需要电脑能访问外网。\r\n\r\n" +
+                        "如果无法直连，请先在 DDBOT 的 application.yaml 里填好 proxy 代理（例如 127.0.0.1:7890），\r\n" +
+                        "配好后就可以在群里发下面的命令订阅了。",
                         "YouTube 需要代理", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 ShowCmd("YouTube 订阅", new string[] { "/youtube 频道ID 或频道链接", "/youtube all on|off", "/youtube list" },
@@ -764,13 +771,13 @@ namespace DDBOTManager
         internal static Form CreateLoginSettings(string section, string name, Action repaint)
         {
                 Form form = new Form();
-                form.Text = name + "订阅配置"; form.ClientSize = new Size(480, 205);
-                form.Font = new Font("Microsoft Sans Serif", 9);
+                form.Text = name + "账号管理"; form.ClientSize = new Size(480, 200);
+                form.Font = new Font("Microsoft YaHei UI", 9f);
                 form.BackColor = MainForm.Card; form.ForeColor = MainForm.Fg;
                 form.StartPosition = FormStartPosition.CenterParent; form.MaximizeBox = false;
                 form.FormBorderStyle = FormBorderStyle.FixedDialog;
-                Label info = new Label { Location = new Point(16, 14), Size = new Size(448, 100),
-                    Text = "扫码登录：获取新码或切换账号，将重启 DDBOT。\r\n清除登录：清空本地登录凭据并关闭自动扫码，保留其他设置。\r\n这不会撤销网站上的会话，也不会删除已有订阅。\r\n停用配置请点击平台状态灯；实际推送请使用 QQ 订阅命令关闭。" };
+                Label info = new Label { Location = new Point(16, 14), Size = new Size(448, 92),
+                    Text = "扫码登录：弹出新二维码或换号，会重启 DDBOT。\r\n清除登录：只清空本地账号，不会删除已有订阅。\r\n想临时停用请关掉卡片开关，退订请在群里发命令。" };
                 Button login = new Button { Name = "StartPlatformLogin", Text = "扫码登录", Location = new Point(16, 126), Size = new Size(136, 32) };
                 Button clear = new Button { Name = "ClearPlatformLogin", Text = "清除登录", Location = new Point(172, 126), Size = new Size(136, 32) };
                 Button usage = new Button { Text = "查看订阅用法", Location = new Point(328, 126), Size = new Size(136, 32) };
@@ -937,30 +944,31 @@ namespace DDBOTManager
         internal static void ShowCmd(string title, string[] cmds, string note, Action<Form> decorate)
         {
             Form d = new Form();
-            d.Text = title + " - 使用说明";
-            d.ClientSize = new Size(520, 320);
+            d.Text = title + " - 命令用法";
+            d.ClientSize = new Size(520, 316);
             d.StartPosition = FormStartPosition.CenterParent;
-            d.Font = new Font("Microsoft Sans Serif", 9);
+            d.Font = new Font("Microsoft YaHei UI", 9f);
             Label n = new Label();
-            n.Location = new Point(12, 10); n.Size = new Size(496, 44);
-            n.Text = (note ?? "") + "\r\n（发送方式：私聊机器人，或群内 @机器人 后发送）";
-            n.Font = new Font("Microsoft Sans Serif", 8);
+            n.Location = new Point(16, 12); n.Size = new Size(488, 46);
+            n.Text = (note ?? "") + "\r\n发送方式：私聊机器人，或在群里 @机器人 后发送。";
+            n.Font = new Font("Microsoft YaHei UI", 8.5f);
             d.Controls.Add(n);
             ListBox lb = new ListBox();
-            lb.Location = new Point(12, 60); lb.Size = new Size(496, 150);
+            lb.Location = new Point(16, 64); lb.Size = new Size(488, 150);
             lb.Font = new Font("Consolas", 10);
             lb.Items.AddRange(cmds);
             d.Controls.Add(lb);
             Button copy = new Button();
-            copy.Location = new Point(12, 222); copy.Size = new Size(140, 28);
-            copy.Text = "复制全部指令";
+            copy.Location = new Point(16, 228); copy.Size = new Size(136, 30);
+            copy.Text = "复制命令";
+            copy.BackColor = MainForm.Accent; copy.ForeColor = Color.White;
             copy.Click += delegate
             {
                 try { Clipboard.SetText(string.Join("\r\n", cmds)); MessageBox.Show("已复制到剪贴板。", "完成"); } catch { }
             };
             d.Controls.Add(copy);
             Button ok = new Button();
-            ok.Location = new Point(160, 222); ok.Size = new Size(100, 28); ok.Text = "关闭";
+            ok.Location = new Point(162, 228); ok.Size = new Size(92, 30); ok.Text = "关闭";
             ok.Click += delegate { d.Close(); };
             d.Controls.Add(ok);
             if (decorate != null)
@@ -972,67 +980,65 @@ namespace DDBOTManager
         }
     }
 
-    // ================= 部署教程（小白引导） =================
+    // ================= 新手部署教程 =================
     public static class Guide
     {
         public static void Show()
         {
             Form d = new Form();
-            d.Text = "DDBOT 部署教程（跟着点，一步到位）";
+            d.Text = "DDBOT 新手部署教程";
             d.ClientSize = new Size(640, 560);
             d.StartPosition = FormStartPosition.CenterParent;
-            d.Font = new Font("Microsoft Sans Serif", 9);
+            d.Font = new Font("Microsoft YaHei UI", 9f);
             ListBox lb = new ListBox();
-            lb.Location = new Point(10, 8); lb.Size = new Size(620, 460);
-            lb.Font = new Font("Microsoft YaHei", 9.5f);
+            lb.Location = new Point(16, 14); lb.Size = new Size(608, 470);
+            lb.Font = new Font("Microsoft YaHei UI", 9.2f);
             string[] steps = {
-                "【第 1 步】安装 NapCat（QQ 机器人端）",
-                "   1) 确认已安装 QQ（建议小号），在『设置 - 组件路径』点『NapCat 安装』装好 NapCat",
-                "   2) 启动 NapCat（会弹 QQ 登录窗口，扫码登录小号）",
+                "【第 1 步】安装 NapCat 和 QQ（建议用 QQ 小号）",
+                "   1. 打开左侧「版本更新」，点「检查更新」拉取版本列表",
+                "   2. 选好 QQ 和 NapCat 版本，依次点「安装 QQ」「安装 NapCat 更新」",
+                "   3. 启动 NapCat，手机 QQ 扫码登录机器人小号",
                 "",
-                "【第 2 步】安装 DDBOT（机器人主体）",
-                "   1) 设置 - 版本更新 - 点『检查更新』，DDBOT 版本下拉选一个（建议『稳定版』）",
-                "   2) 点『安装 DDBOT 更新』→ 确认。装完 DDBOT 保持关闭（这是正常的）",
+                "【第 2 步】安装 DDBOT 机器人主体",
+                "   1. 在「版本更新」页的「DDBOT 版本」里选一个版本（建议选稳定版）",
+                "   2. 点「安装 DDBOT 更新」，确认后等待自动装好",
                 "",
-                "【第 3 步】连接两者（最关键）",
-                "   1) 设置 - 机器人订阅 - 『NapCat WS 地址』保持默认 ws://127.0.0.1:15630",
-                "   2) 点『连接到DDBOT』，右侧小圆点变绿=已配置",
-                "   3) 重启 NapCat 使 WS 配置生效",
-                "   4) 手动启动 DDBOT（主窗口『重启 DDBOT』）",
+                "【第 3 步】把 NapCat 和 DDBOT 连起来",
+                "   1. 打开左侧「机器人订阅」，地址保持默认 ws://127.0.0.1:15630",
+                "   2. 点「连接到 DDBOT（自动配置 NapCat）」，右边圆点变绿就配好了",
+                "   3. 按弹窗提示重启 NapCat 和 DDBOT 生效",
                 "",
-                "【第 4 步】把 QQ 号加成管理员",
-                "   用小号 QQ 私聊机器人，发送：/whosyourdaddy",
-                "   成功后这个号就是管理员（只能用一次）",
-                "   （可选）公开模式会加好友/进群，介意就发 /mode 私人",
+                "【第 4 步】设置机器人管理员",
+                "   用你的大号 QQ 私聊机器人，发送：/whosyourdaddy",
+                "   发完后你的 QQ 就是管理员（首次生效）。",
+                "   如果不想被陌生人加群，可再发：/mode 私人",
                 "",
-                "【第 5 步】订阅直播间",
-                "   1) 设置 - 机器人订阅 - 点『B站 → 配置』→ 扫码登录 B 站小号",
-                "   2) 私聊机器人发：/bili https://space.bilibili.com/你的UP主ID",
-                "   3) 虎牙/斗鱼/acfun 不用配置，直接 /huya 房间号 等",
+                "【第 5 步】开始订阅直播 / 动态",
+                "   1. 在「机器人订阅」里点 B站 卡片的「登录 / 账号管理」→ 扫码登录",
+                "   2. 在群里发：/bili 主页链接或UID  就能订阅开播提醒",
+                "   3. 虎牙 / 斗鱼 / AcFun 不用登录，直接发 /huya 房间号 即可",
                 "",
-                "【常用命令速查】",
-                "   /whosyourdaddy  设置管理员（仅首次有效）",
-                "   /mode 公开|私人|审核   运行模式",
-                "   /bili 主页链接或UID    订阅B站；/bili list 查看；/bili all off 全关",
-                "   /huya 房间号   /douyu 房间号   /acfun 直播号",
-                "   /unsub all      取消全部订阅（防刷屏）",
-                "   /silence        减少输出（熟练后可用）",
+                "【常用命令】",
+                "   /whosyourdaddy       设自己为管理员（仅首次有效）",
+                "   /mode 公开|私人|审核  切换运行模式",
+                "   /bili 链接或UID       订阅 B站（/bili list 查看，/bili all off 关推送）",
+                "   /huya 房间号          /douyu 房间号   /acfun 直播号",
                 "",
-                "【出问题了看这里】",
-                "   · 机器人不回消息：检查 DDBOT 是否在运行、NapCat 的 WS 圆点是否绿",
-                "   · 没收到开播推送：确认 /mode 不是私人、确认订阅成功（/bili list）",
-                "   · DDBOT 没启动：主窗口点『刷新状态』看日志",
+                "【常见问题】",
+                "   · 机器人不回复：回主页看 DDBOT 和 NapCat 是否都在运行",
+                "   · 没收到推送：确认没开 /mode 私人，发 /bili list 看是否已订阅",
+                "   · 详细报错：回主页看「运行日志」"
             };
             lb.Items.AddRange(steps);
             d.Controls.Add(lb);
-            Button prev = new Button(); prev.Location = new Point(10, 476); prev.Size = new Size(90, 30); prev.Text = "复制全文";
+            Button prev = new Button(); prev.Location = new Point(16, 500); prev.Size = new Size(100, 32); prev.Text = "复制全文";
             prev.Click += delegate { try { Clipboard.SetText(string.Join("\r\n", steps)); } catch { } };
             d.Controls.Add(prev);
-            Button close = new Button(); close.Location = new Point(110, 476); close.Size = new Size(90, 30); close.Text = "关闭";
+            Button close = new Button(); close.Location = new Point(126, 500); close.Size = new Size(88, 32); close.Text = "关闭";
             close.Click += delegate { d.Close(); };
             d.Controls.Add(close);
-            Button toSub = new Button(); toSub.Location = new Point(210, 476); toSub.Size = new Size(160, 30);
-            toSub.Text = "去『机器人订阅』页";
+            Button toSub = new Button(); toSub.Location = new Point(224, 500); toSub.Size = new Size(156, 32);
+            toSub.Text = "去「机器人订阅」页";
             toSub.BackColor = MainForm.Accent; toSub.ForeColor = Color.White;
             toSub.Click += delegate { d.Close(); ConfigForm.SelectSubPage(); };
             d.Controls.Add(toSub);

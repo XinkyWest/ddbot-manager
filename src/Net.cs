@@ -114,9 +114,9 @@ namespace DDBOTManager
             }
         }
 
-        /// 获取本次请求生效的代理；若检测到该代理已处于死代理冷却期或本机回环代理端口未监听，
-        /// 则主动返回 bypassedProactively=true 并改用 req.Proxy=null 直连，无需先撞死代理。
-        private static HttpWebRequest CreateHttpRequest(string url, bool bypassProxy, out bool bypassedProactively)
+        /// 获取本次请求生效的代理（消费 Util 15 秒实时系统代理快照，摆脱 .NET 启动快照冻僵）；
+        /// 若检测到死代理冷却期、宿主机残留死代理或本机回环代理端口未监听，则主动绕过并改用 req.Proxy=null 直连。
+        internal static HttpWebRequest CreateHttpRequest(string url, bool bypassProxy, out bool bypassedProactively)
         {
             bypassedProactively = false;
             Uri dst;
@@ -124,7 +124,40 @@ namespace DDBOTManager
 
             if (!bypassProxy && validUri)
             {
-                IWebProxy effProxy = ProxyOverrideForTest ?? WebRequest.DefaultWebProxy;
+                IWebProxy effProxy;
+                if (ProxyOverrideForTest != null)
+                {
+                    effProxy = ProxyOverrideForTest;
+                }
+                else if (dst.IsLoopback)
+                {
+                    // 回环请求始终直连，避免被系统代理截胡
+                    HttpWebRequest loReq = (HttpWebRequest)WebRequest.Create(url);
+                    loReq.Proxy = null;
+                    return loReq;
+                }
+                else
+                {
+                    string sysKey;
+                    bool sysDead;
+                    effProxy = Util.GetEffectiveSystemProxy(out sysKey, out sysDead);
+                    if (sysDead)
+                    {
+                        bypassedProactively = true;
+                        Interlocked.Increment(ref ProxyProactiveBypassCountForTest);
+                        Interlocked.Increment(ref ProxyFallbackCountForTest);
+                        HttpWebRequest directReq = (HttpWebRequest)WebRequest.Create(url);
+                        directReq.Proxy = null;
+                        return directReq;
+                    }
+                    if (effProxy == null)
+                    {
+                        HttpWebRequest directReq = (HttpWebRequest)WebRequest.Create(url);
+                        directReq.Proxy = null;
+                        return directReq;
+                    }
+                }
+
                 if (effProxy != null)
                 {
                     try
@@ -163,6 +196,9 @@ namespace DDBOTManager
                                     pr.Proxy = ProxyOverrideForTest;
                                     return pr;
                                 }
+                                HttpWebRequest proxiedReq = (HttpWebRequest)WebRequest.Create(url);
+                                proxiedReq.Proxy = effProxy;
+                                return proxiedReq;
                             }
                         }
                     }
@@ -173,6 +209,7 @@ namespace DDBOTManager
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             if (bypassProxy) req.Proxy = null;
             else if (ProxyOverrideForTest != null) req.Proxy = ProxyOverrideForTest;
+            else req.Proxy = null;
             return req;
         }
 
@@ -734,10 +771,25 @@ namespace DDBOTManager
         }
 
         // ================= 镜像测速（后台线程执行，结果投递 UI） =================
-        // 同步并发测速（下载线程用：镜像选「自动」时下载前实测一遍取最快源，用户定版 2026-10-12）。
+        // 测试注入点（生产恒为 null）：用于验证自动选源先检查代理再测速的顺序，不触碰外网
+        internal static Func<List<string>, Dictionary<string, int>> MirrorSpeedTestOverrideForTest = null;
+
+        // 同步并发测速（下载线程用：镜像选「自动」时下载前先检代理、再实测取最快源）。
         // 并发探测把总耗时压到单点超时上限（~6s）；返回 镜像->延迟ms（失败=-1）。
         public static Dictionary<string, int> MirrorSpeedTestSync(List<string> targets)
         {
+            return MirrorSpeedTestSync(targets, false);
+        }
+
+        internal static Dictionary<string, int> MirrorSpeedTestSync(List<string> targets, bool proxyAlreadyProbed)
+        {
+            if (!proxyAlreadyProbed)
+            {
+                string pKey; bool pDead;
+                Util.ProbeSystemProxyNow(out pKey, out pDead);
+            }
+            if (MirrorSpeedTestOverrideForTest != null)
+                return MirrorSpeedTestOverrideForTest(targets);
             var res = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
             string probe = "https://github.com/cnxysoft/DDBOT-WSa/releases/download/fix_A041/DDBOT-WSa-fix_A041-windows-amd64.zip.md5";
             System.Threading.Tasks.Parallel.ForEach(targets, delegate (string m)
@@ -761,6 +813,12 @@ namespace DDBOTManager
         {
             Task.Run(delegate
             {
+                // 测速前先实时检查并处理系统代理（死代理先绕过、活代理先确认），避免被残留代理干扰测速结果
+                string pKey; bool pDead;
+                bool pActive = Util.ProbeSystemProxyNow(out pKey, out pDead);
+                if (pDead) G.Log("镜像测速：检测到系统代理 " + pKey + " 不可达，已自动绕过代理再测速");
+                else if (pActive && !string.IsNullOrEmpty(pKey)) G.Log("镜像测速：检测到系统代理 " + pKey + " 可用，将走当前代理测速");
+
                 Dictionary<string, int> res = new Dictionary<string, int>();
                 string best = null; int bestMs = int.MaxValue;
                 string probe = "https://github.com/cnxysoft/DDBOT-WSa/releases/download/fix_A041/DDBOT-WSa-fix_A041-windows-amd64.zip.md5";
@@ -799,10 +857,11 @@ namespace DDBOTManager
                 {
                     if (best != null)
                     {
-                        lock (G.ResLock) { G.PendingMirrorPick = best; }
-                        G.Log("已自动选择延迟最低的镜像: " + best + " (" + bestMs + " ms)");
+                        string display = string.IsNullOrEmpty(best) ? "直连（不使用镜像）" : best;
+                        lock (G.ResLock) { G.PendingMirrorPick = display; }
+                        G.Log("已自动选择最快的下载源：" + (string.IsNullOrEmpty(best) ? "直连" : best) + " (" + bestMs + " ms)");
                     }
-                    else G.Log("所有镜像均测速失败，请检查网络（已保留当前选择）");
+                    else G.Log("所有镜像测速均失败，请检查网络（已保留当前设置）");
                 }
             });
         }
@@ -1716,6 +1775,7 @@ namespace DDBOTManager
                     // 旧连接已失效（NapCat 重连抢占/服务端断开）：清掉重建，避免拿死连接发帧
                     if (ws != null) { try { ws.Abort(); } catch { } try { ws.Dispose(); } catch { } OfflineWS = null; }
                     ClientWebSocket cws = new ClientWebSocket();
+                    try { cws.Options.Proxy = null; } catch { }
                     ws = cws;   // 先挂引用：ConnectAsync 抛异常时 catch 里也能释放，不泄漏 socket
                     G.Log("注入 bot_offline 事件到 DDBOT (ws://" + G.CfgGet("DDBotWsAddr") + "/)...");
                     if (!string.IsNullOrEmpty(G.CfgGet("DDBotWsToken")))

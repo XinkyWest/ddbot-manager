@@ -42,7 +42,7 @@ namespace DDBOTManager
             ForeColor = MainForm.Fg;
             Font = new Font("Microsoft YaHei UI", 9f);
 
-            var head = new Panel { Dock = DockStyle.Top, Height = 86, BackColor = MainForm.Back };
+            var head = new Panel { Dock = DockStyle.Top, Height = 96, BackColor = MainForm.Back };
             headPanel = head;
             Controls.Add(head);
             head.Controls.Add(new Label
@@ -55,15 +55,15 @@ namespace DDBOTManager
             });
             head.Controls.Add(new Label
             {
-                Text = "生成后复制，到 QQ 群或私聊机器人发送。本页只复制文本，不会发送或执行任何命令。",
-                Location = new Point(18, 34),
-                Size = new Size(640, 20),
+                Text = "填好参数后点「复制」，粘贴到 QQ 群或私聊发给机器人即可（本页不会自动发送）。",
+                Location = new Point(18, 36),
+                Size = new Size(640, 22),
                 ForeColor = MainForm.FgDim
             });
-            head.Controls.Add(new Label { Text = "前缀", Location = new Point(18, 59), Size = new Size(34, 20), ForeColor = MainForm.FgDim });
+            head.Controls.Add(new Label { Text = "前缀", Location = new Point(18, 66), Size = new Size(34, 20), ForeColor = MainForm.FgDim });
             prefix = new TextBox
             {
-                Location = new Point(54, 57), Size = new Size(42, 22),
+                Location = new Point(54, 64), Size = new Size(42, 22),
                 Text = CommandBuilder.Prefix, TextAlign = HorizontalAlignment.Center,
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
@@ -77,7 +77,7 @@ namespace DDBOTManager
             head.Controls.Add(prefix);
             search = new TextBox
             {
-                Location = new Point(120, 57), Size = new Size(320, 22),
+                Location = new Point(112, 64), Size = new Size(320, 22),
                 BackColor = MainForm.Deep, ForeColor = MainForm.Fg, BorderStyle = BorderStyle.FixedSingle
             };
             G.StyleDarkTextBox(search);

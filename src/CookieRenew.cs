@@ -193,7 +193,9 @@ namespace DDBOTManager
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(exe);
+                string proxyArg = Util.IsSystemProxyDeadNow() ? " --no-proxy-server" : "";
                 psi.Arguments = "--headless=new --disable-gpu --no-first-run --no-default-browser-check"
+                    + proxyArg
                     + " --remote-debugging-port=" + port
                     + " --user-data-dir=\"" + profile + "\""
                     + " \"" + targetUrl + "\"";
@@ -213,6 +215,7 @@ namespace DDBOTManager
 
                 using (ClientWebSocket ws = new ClientWebSocket())
                 {
+                    try { ws.Options.Proxy = null; } catch { }
                     using (CancellationTokenSource ctsConn = new CancellationTokenSource(5000))
                         ws.ConnectAsync(new Uri(wsUrl), ctsConn.Token).GetAwaiter().GetResult();
 
