@@ -196,3 +196,7 @@
 - **自定义检查更新天数与全站排版/文案整改（`src/ConfigForm.cs` / `src/SubsPage.cs` / `src/PushMonitorPage.cs` / `src/CommandsPageUI.cs` / `src/BotConfig.cs` / `src/Onboarding.cs` / `src/Main.cs`）**：在「版本更新」页新增 `自动检查更新` 天数步进控制（`-` / 可直接输入 / `+`，范围 `1~90` 天，即时落盘 `ManagerUpdateIntervalDays`）；全站统一 `16px` 边距、`32px` 表单行距、`680px` 右齐基准（`L=16..R=696`）与 `Microsoft YaHei UI` 字体，消除单行输入框塌缩、宽屏错位、按钮压线折行与推送监控摘要撑爆；全站按钮、提示、弹窗与教程文案去 AI 味、通俗分行。
 - **NapCat WebUI 30 秒探测防抖与上线通知防误报（`src/Util.cs` / `src/Main.cs`）**：修复低配服务器短暂卡顿导致 2 秒超时误判离线并连发【上线通知】；WebUI 探测超时放宽至 `30s`（`ProbeTimeoutMs=30000`），已在线态增设 `30s` 瞬断宽限期（`OnlineUnreachableGraceSec=30`）；`TickNapCatSession` 增设 `30s` 未知态真掉线确认门槛与 `180s` 防重冷却，`TickQrOutageRecover` 不可达等待同步放宽至 `30s`。
 - **验证与发布**：新增 `AUTO-ADM-027..030` 并为 `AUTO-LOGIN-004`/`AUTO-AVATAR-001` 补充无桌面句柄 `DrawToBitmap` 兜底；本机全量回归 `TOTAL=274 PASS=274 FAIL=0`（`GATE PASS`），10 场景像素级排版审计 0 瑕疵；推送 `main` 并打 tag `r76-20261213` 触发 GitHub Actions 发布，同步在线上 `lhins-5q49tl4b` 无人值守自更新至 R76。
+
+## 2026-12-13 R77：修复管理器冷启动首拍 WebUI 未就绪误发【上线通知】
+- **冷启动防误报（`src/Main.cs`）**：`TickNapCatSession` 区分冷启动未知态（`!NapCatApi.Available && !NapCatApi.EverAvailable`）与明确离线（`NapCatApi.State == 0` / `OneBotOnline == false` / 已有掉线事件 / 持续离线满 30 秒），管理器重启首轮探测返回在线时不再误发【上线通知】。
+- **验证与发布**：版本号升至 `77.0.0.0`，新增 `AUTO-ADM-031`；经编译与回归验证后发布 `r77-20261213`，在线上 `lhins-5q49tl4b` 无人值守自更新至 R77 并核验重启零误报。

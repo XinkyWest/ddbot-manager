@@ -46,6 +46,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-028", "自更新单渠道三闸校验不短路、空壳 Release 过滤与 applying 态防覆盖", AdminSelfUpdateHardeningAudit);
             Run("AUTO-ADM-029", "自定义自动检查更新天数加减/输入持久化与版本更新页排版像素对齐校验", AdminUpdateIntervalStepperAndLayout);
             Run("AUTO-ADM-030", "NapCat WebUI 30秒探测超时与瞬断宽限防抖及上线通知真掉线确认闭环", AdminNapCat30sGraceAndOnlineNotifyGuard);
+            Run("AUTO-ADM-031", "R77 管理器冷启动首拍 WebUI 未就绪时不误发假上线通知，真实离线后恢复才发", AdminColdStartNoFalseOnlineNotify);
         }
 
         private static void ResetDdbotLogStatics()
@@ -1757,6 +1758,56 @@ namespace DDBOTManagerTests
                     online = true;
                     form.TickNapCatSession();
                     Assert(sent.Count == 1, "180 秒冷却期内不得连发第 2 封【上线通知】，实际：" + sent.Count);
+                }
+            }
+            finally
+            {
+                NapCatApi.OnlineOverride = null;
+                NapCatApi.ResetStateForTest();
+                MainForm.SessionNowForTest = null;
+                Net.NotifyCaptureForTest = null;
+                DdbotAdminApi.ResetForTest();
+            }
+        }
+
+        private static void AdminColdStartNoFalseOnlineNotify()
+        {
+            string dir = Fixture("adm-cold-start-online");
+            Reset(dir);
+            DateTime fakeNow = new DateTime(2026, 12, 13, 2, 1, 0);
+            var sent = new List<string>();
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                NapCatApi.NowOverrideForTest = delegate { return fakeNow; };
+                MainForm.SessionNowForTest = delegate { return fakeNow; };
+                G.CfgSet("NativeOnlineNotify", "1");
+                G.CfgSet("DDBotDir", Path.Combine(dir, "empty-ddbot"));
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c) { sent.Add(t); };
+
+                // 1. 管理器冷启动首拍：WebUI 尚未完成首次探测（ST_UNKNOWN, everAvailable=false），日志也无近两天上线记录
+                using (var form = new MainForm(true))
+                {
+                    form.TickNapCatSession(); // t=0s: OnlineAny()=false（冷启动未知态）
+                    fakeNow = fakeNow.AddSeconds(6);
+                    NapCatApi.SetStateForTest(2 /* ST_ONLINE */, true); // 首轮 WebUI 探测返回在线
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 0, "管理器冷启动首轮探测返回在线不得误发【上线通知】，实际：" + sent.Count);
+                }
+
+                // 2. 管理器冷启动首拍即收到 WebUI 明确离线（ST_OFFLINE），随后用户扫码登录成功 -> 必须发 1 封【上线通知】
+                sent.Clear();
+                NapCatApi.ResetStateForTest();
+                NapCatApi.SetStateForTest(0 /* ST_OFFLINE */, true);
+                using (var form = new MainForm(true))
+                {
+                    form.TickNapCatSession();
+                    fakeNow = fakeNow.AddSeconds(5);
+                    NapCatApi.SetStateForTest(2 /* ST_ONLINE */, true);
+                    form.TickNapCatSession();
+                    Assert(sent.Count == 1 && sent[0].IndexOf("上线通知", StringComparison.Ordinal) >= 0,
+                        "冷启动明确 WebUI 离线后恢复上线应发出 1 封【上线通知】，实际：" + sent.Count);
                 }
             }
             finally

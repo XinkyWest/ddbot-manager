@@ -1880,8 +1880,13 @@ namespace DDBOTManager
             }
             if (qqOfflineSince == null) qqOfflineSince = now;
             bool hadOutageEv = G.QrOutageSince != null || G.LastQrNotifyAt != null || G.LastNapCatNotify != null;
-            // 启动首拍即离线 / 明确收到 WebUI 离线 / 已有掉线事件 / 持续离线满 30 秒 → 确认真掉线
-            if (lastQqOnlineState == null || NapCatApi.State == 0 || hadOutageEv
+            bool explicitOffline = NapCatApi.State == 0
+                || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == false);
+            bool coldStartUnknown = !NapCatApi.Available && !NapCatApi.EverAvailable && NapCatApi.OnlineOverride == null;
+            // 明确离线 / 已有掉线事件 / 持续离线满 30 秒 → 确认真掉线；
+            // 管理器刚启动且首轮 WebUI 探测尚未返回（ST_UNKNOWN）时不立即置确认态，防止重启管理器误发【上线通知】
+            if (explicitOffline || hadOutageEv
+                || (!coldStartUnknown && lastQqOnlineState == null)
                 || (now - qqOfflineSince.Value).TotalSeconds >= QqOfflineConfirmSec)
             {
                 qqOfflineConfirmed = true;
