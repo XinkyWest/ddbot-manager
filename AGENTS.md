@@ -200,3 +200,12 @@
 ## 2026-12-13 R77：修复管理器冷启动首拍 WebUI 未就绪误发【上线通知】
 - **冷启动防误报（`src/Main.cs`）**：`TickNapCatSession` 区分冷启动未知态（`!NapCatApi.Available && !NapCatApi.EverAvailable`）与明确离线（`NapCatApi.State == 0` / `OneBotOnline == false` / 已有掉线事件 / 持续离线满 30 秒），管理器重启首轮探测返回在线时不再误发【上线通知】。
 - **验证与发布**：版本号升至 `77.0.0.0`，新增 `AUTO-ADM-031`；经编译与回归验证后发布 `r77-20261213`，在线上 `lhins-5q49tl4b` 无人值守自更新至 R77 并核验重启零误报。
+
+## 2026-12-14 R78：修复 NapCat 重启后 WebUI 凭据 `Unauthorized` 引发的误杀重连死循环与假上线通知
+- **根因定位（2026-12-14 18:00–18:24 线上日志实锤）**：
+  1. **核心杀手（`Unauthorized` 死缓存）**：NapCat 每次重启会刷新 WebUI JWT 签名密钥，旧 Bearer `Credential` 返回 HTTP 200 `{"code":-1,"message":"Unauthorized"}`；管理器原先缓存 `cred` 长达 50 分钟且从不识别 `Unauthorized` 重登，导致 `18:09:42` 用户已重新扫码上线后 `Probe()` 仍持续失败 → `OnlineAny()` 判离线 → `18:13:28` `TickQrOutageRecover()` 调 `RefreshQr()` 报 `Unauthorized` 并触发 `NapCatQrRecover()` 在 `18:14:29` 强杀已在线的 NapCat（`PID 848`），随后以无 quickLogin 的 `launcher-win10-user.bat` 重启进入每 3 分钟无限重启与【掉线·仍未恢复】告警死循环。
+  2. **扫码临界误杀与僵尸在线态**：`18:07:57` 用户在第 59 秒刚完成扫码，`NapCatQrRecover` 未在停机前做同步复核于 `18:07:59` 杀掉刚登录成功的 `PID 4712`；且未在主动重启前清空 `ST_ONLINE` 缓存，R76 的 30 秒宽限期保留了已死进程的 `ST_ONLINE`，于 `18:08:03` 重启刚拉起瞬间误发假【上线通知】。
+- **修复内容**：
+  - `src/Util.cs`（`NapCatApi`）：新增 `IsUnauthorizedResponse`、`InvalidateCredential`、`InvalidateForRestart`、`ProbeNow` 与统一 `PostAuthed` 自动重登重试链路（覆盖 `Probe` / `RefreshQr` / `FetchQrToFile` / `GetQQNumber`），遇到 HTTP 401 或 `code=-1`/`Unauthorized` 立即清凭据重登并重试一次。
+  - `src/Main.cs`：`NapCatQrRecover` 在 60 秒等待期每 5 秒及停机前同步执行 `ProbeNow()`，发现 `OnlineAny()` 或 `DdbotAdminApi.OneBotOnline == true` 立即取消重启，发现 `ScannedAny()`（刚扫码待确认）额外宽限最多 30 秒；`NapCatQrRecover` / `NapCatAutoRecover` / `RestartNapCatSafe` 停机前均调用 `NapCatApi.InvalidateForRestart()` 清空僵尸 `ST_ONLINE`；`TickQrOutageRecover` 在 `DdbotAdminApi.OneBotOnline == true` 时直接跳过。
+- **验证与发布**：版本号升至 `78.0.0.0`，新增 `AUTO-ADM-032`、`AUTO-ADM-033`；经本地回归与 GitHub Actions 发布 `r78-20261214` 并部署至 `lhins-5q49tl4b`。

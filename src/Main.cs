@@ -2868,6 +2868,7 @@ namespace DDBOTManager
                 // 人工重启期间静默（进程消失与二维码刷新是预期行为）
                 G.NapCatMuteUntil = DateTime.Now.AddSeconds(240);
                 G.Log("NapCat 重启中...（后台停止本目录确知归属的启动窗，UI 不阻塞）");
+                NapCatApi.InvalidateForRestart();
                 Net.StopOfflineWS();
                 Task.Run(delegate
                 {
@@ -2912,6 +2913,10 @@ namespace DDBOTManager
             if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return;
             if (!napAlive) { G.QrProbeMissingSince = null; return; }
             if (!CanPromptScan()) { G.QrProbeMissingSince = null; G.QrProbeFail = 0; return; }
+            if (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true)
+            {
+                G.QrProbeMissingSince = null; G.QrProbeFail = 0; return;
+            }
             if (G.QrProbeMissingSince == null) { G.QrProbeMissingSince = DateTime.Now; return; }
             int qrWaitSec = NapCatApi.Available ? 12 : NapCatApi.OnlineUnreachableGraceSec;
             if ((DateTime.Now - G.QrProbeMissingSince.Value).TotalSeconds < qrWaitSec) return;
@@ -3487,6 +3492,7 @@ namespace DDBOTManager
             G.NapCatRecoverAt = now.AddSeconds(delay);
             int attempt = G.NapCatRecoverFail + 1;
             G.Log(string.Format("NapCat 自动恢复启动 (第 {0} 次，等待 {1}s 后执行)...", attempt, delay));
+            NapCatApi.InvalidateForRestart();
             Net.StopOfflineWS();
             string d = dir;
             Task.Run(delegate
@@ -3532,7 +3538,8 @@ namespace DDBOTManager
                     // 这 60 秒内一旦自动登录成功就取消本轮重启，什么都不做。
                     for (int i = 0; i < 60; i++)
                     {
-                        if (NapCatApi.OnlineAny())
+                        if (i > 0 && i % 5 == 0) NapCatApi.ProbeNow();
+                        if (NapCatApi.OnlineAny() || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true))
                         {
                             G.Log("  扫码窗口已恢复在线，取消本轮自动重启");
                             Net.StopOfflineWS();
@@ -3540,6 +3547,33 @@ namespace DDBOTManager
                         }
                         Thread.Sleep(1000);
                     }
+                    // R78：停止前强制同步探测一次——防止用户在第 58~60 秒刚完成扫码时被过期缓存误杀；
+                    // 若刚扫码待手机确认（ScannedAny），再宽限最多 30 秒等登录完成。
+                    NapCatApi.ProbeNow();
+                    if (NapCatApi.ScannedAny() && !NapCatApi.OnlineAny())
+                    {
+                        G.Log("  检测到已扫码待确认，延后 30 秒等待登录完成...");
+                        for (int w = 0; w < 15; w++)
+                        {
+                            Thread.Sleep(2000);
+                            NapCatApi.ProbeNow();
+                            if (NapCatApi.OnlineAny() || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true))
+                            {
+                                G.Log("  扫码已完成并恢复在线，取消本轮自动重启");
+                                Net.StopOfflineWS();
+                                return;
+                            }
+                            if (!NapCatApi.ScannedAny()) break;
+                        }
+                    }
+                    if (NapCatApi.OnlineAny() || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true))
+                    {
+                        G.Log("  扫码窗口已恢复在线，取消本轮自动重启");
+                        Net.StopOfflineWS();
+                        return;
+                    }
+                    // R78：即将主动停掉 NapCat，立刻清空 WebUI 凭据与 ST_ONLINE 缓存（防止 30s 宽限期残留僵尸在线态误发假【上线通知】）
+                    NapCatApi.InvalidateForRestart();
                     // R9：只关闭确认属于本 NapCat 目录的启动窗（归属核验+正常关闭优先），
                     // 不再全局杀所有启动窗（另一套安装/用户自己的 cmd 窗会误伤）。
                     Util.StopReport rep = Util.StopOwnedNapCatLaunchers(dir);

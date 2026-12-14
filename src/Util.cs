@@ -2528,6 +2528,7 @@ namespace DDBOTManager
         private static int failStreak = 0;   // 连续不可达次数（退避用：低配机上别频繁打无效请求）
         private static DateTime? onlineUnreachableSince = null;
         private static bool everAvailable = false;
+        private static readonly object authLock = new object();
         private static string cred = null;
         private static DateTime credAt = DateTime.MinValue;
         internal static Func<DateTime> NowOverrideForTest = null;
@@ -2549,6 +2550,49 @@ namespace DDBOTManager
             failStreak = 0;
             onlineUnreachableSince = null;
             NowOverrideForTest = null;
+            lock (authLock) { cred = null; credAt = DateTime.MinValue; }
+        }
+
+        /// <summary>清空缓存的 WebUI Bearer 凭据（NapCat 重启后服务端会刷新签名密钥，旧凭据必返 Unauthorized）。</summary>
+        public static void InvalidateCredential()
+        {
+            lock (authLock) { cred = null; credAt = DateTime.MinValue; }
+        }
+
+        /// <summary>管理器主动停止/重启 NapCat 前调用：立即清空旧在线状态与凭据，防止 30 秒宽限期保留僵尸 ST_ONLINE 误发假【上线通知】。</summary>
+        public static void InvalidateForRestart()
+        {
+            InvalidateCredential();
+            state = ST_UNKNOWN;
+            phase = "";
+            onlineUnreachableSince = null;
+            failStreak = 0;
+        }
+
+        /// <summary>判定 NapCat WebUI 返回体是否属于凭据失效（HTTP 200 但 code=-1 / message=Unauthorized 且无 data）。</summary>
+        internal static bool IsUnauthorizedResponse(string json)
+        {
+            if (string.IsNullOrEmpty(json)) return false;
+            if (JsonNode(json, "data") as Dictionary<string, object> != null) return false;
+            string msg = JsonPath(json, "message", null);
+            if (!string.IsNullOrEmpty(msg) &&
+                (msg.IndexOf("Unauthorized", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 msg.IndexOf("未授权", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 msg.IndexOf("token", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 msg.IndexOf("jwt", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 msg.IndexOf("过期", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 msg.IndexOf("失效", StringComparison.OrdinalIgnoreCase) >= 0))
+                return true;
+            string code = JsonPath(json, "code", null);
+            return code == "-1" || code == "401";
+        }
+
+        private static bool IsHttp401(Exception ex)
+        {
+            var we = ex as System.Net.WebException;
+            if (we == null) return false;
+            var resp = we.Response as System.Net.HttpWebResponse;
+            return resp != null && resp.StatusCode == System.Net.HttpStatusCode.Unauthorized;
         }
 
         /// 已在线时遇到 WebUI 超时/连接异常：放宽 30 秒宽限期（且至少连续失败 2 次），
@@ -2625,11 +2669,10 @@ namespace DDBOTManager
         public static string RefreshQr()
         {
             string baseUrl, c, err;
-            if (!PrepareAuth(out baseUrl, out c, out err)) return err;
+            string resp = PostAuthed("/api/QQLogin/RefreshQRcode", "{}", ProbeTimeoutMs, out baseUrl, out c, out err);
+            if (resp == null) return string.IsNullOrEmpty(err) ? "刷新接口无响应" : err;
             try
             {
-                string resp = PostJson(baseUrl + "/api/QQLogin/RefreshQRcode", "{}", c, ProbeTimeoutMs);
-                if (string.IsNullOrEmpty(resp)) return "刷新接口无响应";
                 var d = JsonNode(resp, "data") as Dictionary<string, object>;
                 if (d == null)
                 {
@@ -2656,11 +2699,10 @@ namespace DDBOTManager
         {
             if (string.IsNullOrEmpty(dest)) return "二维码输出路径为空";
             string baseUrl, c, err;
-            if (!PrepareAuth(out baseUrl, out c, out err)) return err;
+            string resp = PostAuthed("/api/QQLogin/CheckLoginStatus", "{}", 8000, out baseUrl, out c, out err);
+            if (resp == null) return string.IsNullOrEmpty(err) ? "登录状态接口无响应" : err;
             try
             {
-                string resp = PostJson(baseUrl + "/api/QQLogin/CheckLoginStatus", "{}", c, 8000);
-                if (string.IsNullOrEmpty(resp)) return "登录状态接口无响应";
                 var d = JsonNode(resp, "data") as Dictionary<string, object>;
                 if (d == null) return "登录状态接口返回异常";
                 string url = GetStr(d, "qrcodeurl");
@@ -2707,11 +2749,11 @@ namespace DDBOTManager
             if (IsOnline)
             {
                 string baseUrl, c, err;
-                if (PrepareAuth(out baseUrl, out c, out err))
+                string resp = PostAuthed("/api/QQLogin/GetQQLoginInfo", "{}", ProbeTimeoutMs, out baseUrl, out c, out err);
+                if (!string.IsNullOrEmpty(resp))
                 {
                     try
                     {
-                        string resp = PostJson(baseUrl + "/api/QQLogin/GetQQLoginInfo", "{}", c, ProbeTimeoutMs);
                         var d = JsonNode(resp, "data") as Dictionary<string, object>;
                         if (d != null && GetBool(d, "online"))
                         {
@@ -2747,8 +2789,8 @@ namespace DDBOTManager
             return true;
         }
 
-        /// 读取 WebUI 配置并换取 Credential（Probe 与刷新/取号共用）。
-        private static bool PrepareAuth(out string baseUrl, out string c, out string err)
+        /// 读取 WebUI 配置并换取 Credential（Probe 与刷新/取号共用；forceRelogin=true 时强制跳过旧缓存重登）。
+        private static bool PrepareAuth(out string baseUrl, out string c, out string err, bool forceRelogin)
         {
             baseUrl = null; c = null; err = null;
             string dir = G.CfgGet("NapCatDir");
@@ -2770,16 +2812,61 @@ namespace DDBOTManager
             if (port <= 0) port = 6099;
             if (string.IsNullOrEmpty(token)) { err = "WebUI 未设置令牌"; return false; }
             baseUrl = "http://127.0.0.1:" + port;
-            if (cred == null || (DateTime.Now - credAt).TotalMinutes > 50)
+            string cached = null;
+            if (!forceRelogin)
+            {
+                lock (authLock)
+                {
+                    if (cred != null && (DateTime.Now - credAt).TotalMinutes <= 50) cached = cred;
+                }
+            }
+            if (string.IsNullOrEmpty(cached))
             {
                 string hash = Sha256Hex(token + ".napcat");
                 string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null, ProbeTimeoutMs);
                 string nc = JsonPath(lr, "data", "Credential");
-                if (string.IsNullOrEmpty(nc)) { err = "WebUI 登录失败（可能已开启 2FA）"; return false; }
-                cred = nc; credAt = DateTime.Now;
+                if (string.IsNullOrEmpty(nc))
+                {
+                    string msg = JsonPath(lr, "message", null);
+                    err = "WebUI 登录失败" + (string.IsNullOrEmpty(msg) ? "（可能已开启 2FA）" : "：" + msg);
+                    return false;
+                }
+                lock (authLock) { cred = nc; credAt = DateTime.Now; }
+                cached = nc;
             }
-            c = cred;
+            c = cached;
             return true;
+        }
+
+        /// <summary>带自动重登的 WebUI POST：遇到 HTTP 401 或 {"code":-1,"message":"Unauthorized"} 时清空旧凭据重登并自动重试一次。</summary>
+        private static string PostAuthed(string apiPath, string bodyJson, int timeoutMs, out string baseUrl, out string usedCred, out string err)
+        {
+            baseUrl = null; usedCred = null; err = null;
+            if (!PrepareAuth(out baseUrl, out usedCred, out err, false)) return null;
+            bool needRelogin = false;
+            try
+            {
+                string resp = PostJson(baseUrl + apiPath, bodyJson, usedCred, timeoutMs);
+                if (!IsUnauthorizedResponse(resp)) return resp;
+                needRelogin = true;
+            }
+            catch (Exception ex)
+            {
+                if (IsHttp401(ex)) needRelogin = true;
+                else { err = Util.L10N(ex.Message); return null; }
+            }
+            if (!needRelogin) return null;
+            InvalidateCredential();
+            if (!PrepareAuth(out baseUrl, out usedCred, out err, true)) return null;
+            try
+            {
+                return PostJson(baseUrl + apiPath, bodyJson, usedCred, timeoutMs);
+            }
+            catch (Exception ex)
+            {
+                err = Util.L10N(ex.Message);
+                return null;
+            }
         }
 
         /// 触发一次后台探测（最快每 2 秒一次，非阻塞；连续失败后降到 15 秒）
@@ -2797,52 +2884,38 @@ namespace DDBOTManager
             });
         }
 
+        /// <summary>同步执行一次立即探测（仅限后台线程调用，如 NapCatQrRecover 停止前复核，绝不在 UI 线程调用）。</summary>
+        public static void ProbeNow()
+        {
+            try { Probe(); }
+            catch { }
+        }
+
         private static void Probe()
         {
             lastAt = DateTime.Now;
             try
             {
                 string dir = G.CfgGet("NapCatDir");
-                if (string.IsNullOrEmpty(dir)) { state = ST_UNKNOWN; everAvailable = false; lastErr = "未配置 NapCat 目录"; return; }
+                if (string.IsNullOrEmpty(dir)) { state = ST_UNKNOWN; everAvailable = false; onlineUnreachableSince = null; lastErr = "未配置 NapCat 目录"; return; }
                 string cfgPath = Path.Combine(dir, "config", "webui.json");
-                if (!File.Exists(cfgPath)) { state = ST_UNKNOWN; everAvailable = false; lastErr = "未找到 webui.json（WebUI 未启用）"; return; }
+                if (!File.Exists(cfgPath)) { state = ST_UNKNOWN; everAvailable = false; onlineUnreachableSince = null; lastErr = "未找到 webui.json（WebUI 未启用）"; return; }
 
-                int port = 6099; string token = "", host = "";
-                try
+                string baseUrl, usedCred, err;
+                string sr = PostAuthed("/api/QQLogin/CheckLoginStatus", "{}", ProbeTimeoutMs, out baseUrl, out usedCred, out err);
+                if (sr == null)
                 {
-                    var cfg = Net.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
-                    if (cfg != null)
-                    {
-                        object v;
-                        if (cfg.TryGetValue("port", out v) && v != null) int.TryParse(v.ToString(), out port);
-                        if (cfg.TryGetValue("token", out v) && v != null) token = v.ToString();
-                        if (cfg.TryGetValue("host", out v) && v != null) host = v.ToString();
-                    }
+                    HandleProbeFailure(string.IsNullOrEmpty(err) ? "NapCat WebUI 不可达" : err);
+                    return;
                 }
-                catch { }
-                if (port <= 0) port = 6099;
-                if (string.IsNullOrEmpty(token)) { state = ST_UNKNOWN; lastErr = "WebUI 未设置令牌"; return; }
-                // host 常见为 "::" / "0.0.0.0"，本机访问统一用回环
-                string baseUrl = "http://127.0.0.1:" + port;
-
-                if (cred == null || (DateTime.Now - credAt).TotalMinutes > 50)
-                {
-                    string hash = Sha256Hex(token + ".napcat");
-                    string lr = PostJson(baseUrl + "/api/auth/login", "{\"hash\":\"" + hash + "\"}", null, ProbeTimeoutMs);
-                    string c = JsonPath(lr, "data", "Credential");
-                    if (string.IsNullOrEmpty(c))
-                    {
-                        string msg = JsonPath(lr, "message", null);
-                        HandleProbeFailure("WebUI 登录失败" + (string.IsNullOrEmpty(msg) ? "（可能已开启 2FA）" : "：" + msg));
-                        return;
-                    }
-                    cred = c; credAt = DateTime.Now;
-                }
-
-                string sr = PostJson(baseUrl + "/api/QQLogin/CheckLoginStatus", "{}", cred, ProbeTimeoutMs);
                 object dataObj = JsonNode(sr, "data");
                 var data = dataObj as Dictionary<string, object>;
-                if (data == null) { HandleProbeFailure("CheckLoginStatus 返回异常"); return; }
+                if (data == null)
+                {
+                    string msg = JsonPath(sr, "message", null);
+                    HandleProbeFailure("CheckLoginStatus 返回异常" + (string.IsNullOrEmpty(msg) ? "" : "：" + msg));
+                    return;
+                }
 
                 phase = GetStr(data, "loginPhase");
                 bool isLogin = GetBool(data, "isLogin");

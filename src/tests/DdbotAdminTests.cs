@@ -47,6 +47,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-029", "自定义自动检查更新天数加减/输入持久化与版本更新页排版像素对齐校验", AdminUpdateIntervalStepperAndLayout);
             Run("AUTO-ADM-030", "NapCat WebUI 30秒探测超时与瞬断宽限防抖及上线通知真掉线确认闭环", AdminNapCat30sGraceAndOnlineNotifyGuard);
             Run("AUTO-ADM-031", "R77 管理器冷启动首拍 WebUI 未就绪时不误发假上线通知，真实离线后恢复才发", AdminColdStartNoFalseOnlineNotify);
+            Run("AUTO-ADM-032", "R78 NapCat重启导致WebUI凭据返回Unauthorized时自动清空重登并重试成功", AdminNapCatUnauthorizedAutoRelogin);
+            Run("AUTO-ADM-033", "R78 主动重启前InvalidateForRestart立即清除僵尸ST_ONLINE防误发假上线通知", AdminNapCatInvalidateForRestart);
         }
 
         private static void ResetDdbotLogStatics()
@@ -1817,6 +1819,130 @@ namespace DDBOTManagerTests
                 MainForm.SessionNowForTest = null;
                 Net.NotifyCaptureForTest = null;
                 DdbotAdminApi.ResetForTest();
+            }
+        }
+
+        private static void AdminNapCatUnauthorizedAutoRelogin()
+        {
+            string dir = Fixture("adm-napcat-relogin");
+            Reset(dir);
+            string napDir = Path.Combine(dir, "NapCat");
+            string cfgDir = Path.Combine(napDir, "config");
+            Directory.CreateDirectory(cfgDir);
+
+            int port = FreePort();
+            File.WriteAllText(Path.Combine(cfgDir, "webui.json"),
+                "{\"port\":" + port + ",\"token\":\"testtok123\"}", new UTF8Encoding(false));
+            G.CfgSet("NapCatDir", napDir);
+
+            int loginCount = 0;
+            string activeCred = "cred-v1";
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string auth = ctx.Request.Headers["Authorization"] ?? "";
+                    string resp = "{}";
+                    if (path == "/api/auth/login")
+                    {
+                        Interlocked.Increment(ref loginCount);
+                        resp = "{\"code\":0,\"data\":{\"Credential\":\"" + activeCred + "\"},\"message\":\"success\"}";
+                    }
+                    else if (auth != "Bearer " + activeCred)
+                    {
+                        // 精确复现 NapCat 重启后旧 Bearer 令牌返回 HTTP 200 + code=-1 + Unauthorized
+                        resp = "{\"code\":-1,\"message\":\"Unauthorized\"}";
+                    }
+                    else if (path == "/api/QQLogin/CheckLoginStatus")
+                    {
+                        resp = "{\"code\":0,\"data\":{\"isLogin\":true,\"coreReady\":true,\"loginPhase\":\"ready\",\"qrLoginAccepted\":false},\"message\":\"success\"}";
+                    }
+                    else if (path == "/api/QQLogin/RefreshQRcode")
+                    {
+                        resp = "{\"code\":0,\"data\":{\"qrcodeurl\":\"https://example.invalid/qr\"},\"message\":\"success\"}";
+                    }
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                Assert(NapCatApi.IsUnauthorizedResponse("{\"code\":-1,\"message\":\"Unauthorized\"}"),
+                    "必须识别 HTTP 200 + code=-1 + Unauthorized 为凭据失效");
+                Assert(!NapCatApi.IsUnauthorizedResponse("{\"code\":0,\"data\":{\"isLogin\":false},\"message\":\"success\"}"),
+                    "正常 data 响应不得误判为 Unauthorized");
+
+                // 1. 首次探测拿到 cred-v1 并确认在线
+                NapCatApi.ProbeNow();
+                Assert(NapCatApi.IsOnline && loginCount == 1,
+                    "首次 ProbeNow 应登录 1 次并识别在线，实际 loginCount=" + loginCount + ", state=" + NapCatApi.State);
+
+                // 2. 模拟 NapCat 重启：服务端切换为 cred-v2，旧 cred-v1 返回 Unauthorized
+                activeCred = "cred-v2";
+                NapCatApi.ProbeNow();
+                Assert(NapCatApi.IsOnline && loginCount == 2,
+                    "ProbeNow 遇 Unauthorized 必须自动清空旧凭据重登 cred-v2 并维持在线，实际 loginCount=" + loginCount + ", state=" + NapCatApi.State);
+
+                // 3. 再次切换为 cred-v3，调用 RefreshQr 必须自动重登成功而不是返回 Unauthorized
+                activeCred = "cred-v3";
+                string err = NapCatApi.RefreshQr();
+                Assert(err == null && loginCount == 3,
+                    "RefreshQr 遇 Unauthorized 必须自动重登成功，实际 err=" + (err ?? "<null>") + ", loginCount=" + loginCount);
+            }
+            finally
+            {
+                NapCatApi.ResetStateForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminNapCatInvalidateForRestart()
+        {
+            string dir = Fixture("adm-napcat-inv-restart");
+            Reset(dir);
+            var sent = new List<string>();
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                G.CfgSet("NativeOnlineNotify", "1");
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] p, string c) { sent.Add(t); };
+
+                // 模拟此前在线（ST_ONLINE, everAvailable=true），随后管理器主动停掉 NapCat
+                NapCatApi.SetStateForTest(2 /* ST_ONLINE */, true);
+                Assert(NapCatApi.IsOnline && NapCatApi.OnlineAny(), "前置条件应为在线");
+
+                NapCatApi.InvalidateForRestart();
+                Assert(!NapCatApi.IsOnline && !NapCatApi.Available && NapCatApi.EverAvailable && !NapCatApi.OnlineAny(),
+                    "InvalidateForRestart 后必须立即退出 ST_ONLINE 并保留 everAvailable，避免残留僵尸在线态");
+
+                G.QrOutageSince = DateTime.Now.AddMinutes(-2);
+                using (var form = new MainForm(true))
+                {
+                    form.TickNapCatSession();
+                }
+                Assert(sent.Count == 0, "主动重启清空在线态后绝不得误发【上线通知】，实际：" + sent.Count);
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = null;
+                NapCatApi.ResetStateForTest();
+                DdbotAdminApi.ResetForTest();
+                G.QrOutageSince = null;
             }
         }
     }
