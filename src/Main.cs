@@ -2406,9 +2406,17 @@ namespace DDBOTManager
                             bool afterRecovery = (G.NapCatQrRecoverAt != null && DateTime.Now >= G.NapCatQrRecoverAt.Value)
                                 || (DateTime.Now - G.QrOutageSince.Value).TotalMinutes >= qrCoolMin;
                             SendQrScanNotify(afterRecovery, qr);
-                            // 顺序不能换：先抢占 WS 发 bot_offline，再自动重启（反了会死锁）
-                            Net.SendOfflineEventViaWS();
-                            NapCatQrRecover();
+                            if (!NapCatApi.Available)
+                            {
+                                // 仅在 WebUI 不可用（旧版/假死）时才抢占 WS 并自动重启 NapCat；
+                                // WebUI 正常时重启只会在 60 秒后立刻作废刚发给用户的有效二维码并引发每 3 分钟重连死循环。
+                                Net.SendOfflineEventViaWS();
+                                NapCatQrRecover();
+                            }
+                            else
+                            {
+                                G.Log("NapCat WebUI 正常，保持当前二维码有效（不自动重启，避免扫码途中码失效）");
+                            }
                         }
                     }
                     G.LastQrMtime = mt;
@@ -2922,6 +2930,16 @@ namespace DDBOTManager
             if ((DateTime.Now - G.QrProbeMissingSince.Value).TotalSeconds < qrWaitSec) return;
             if (G.QrProbeFail >= 3) return;
             if (G.QrProbeAt != null && (DateTime.Now - G.QrProbeAt.Value).TotalSeconds < 120) return;
+            // 若 NapCat 已在 150 秒内生成了有效二维码，绝不主动调 RefreshQr 顶掉用户正在扫的活码
+            string existingQr = Util.EffectiveQrPngPath();
+            if (!string.IsNullOrEmpty(existingQr) && File.Exists(existingQr))
+            {
+                try
+                {
+                    if ((DateTime.Now - File.GetLastWriteTime(existingQr)).TotalSeconds < 150) return;
+                }
+                catch { }
+            }
             G.QrProbeAt = DateTime.Now;
 
             string err;
@@ -2942,11 +2960,25 @@ namespace DDBOTManager
                 if (ferr == null)
                 {
                     G.QrProbeFail = 0;
+                    // 同步 cache\qrcode.png 基线，避免 4 秒后 BotTimerTick 把本次主动刷新误判为新一轮掉线重复发信
+                    try
+                    {
+                        string effQr = Util.EffectiveQrPngPath();
+                        if (!string.IsNullOrEmpty(effQr) && File.Exists(effQr))
+                        {
+                            G.LastQrMtime = File.GetLastWriteTime(effQr);
+                            lastObservedQrHash = QrPopup.ComputeFileHash(effQr);
+                        }
+                    }
+                    catch { }
                     G.Log("掉线取码：已获取新二维码，弹出扫码窗口引导登录");
                     ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ", png,
                         "机器人 QQ 已掉线（或登录凭证失效）。\n用手机 QQ 扫描下方二维码重新登录，登录成功后本窗口自动关闭。");
                     EnsureNapQrPopupHandlers(napQrPop);
-                    SendQrScanNotify(false, png);
+                    if (G.QrOutageSince == null) G.QrOutageSince = DateTime.Now;
+                    int qrCoolMin = 30; int.TryParse(G.CfgGet("QrNotifyCoolMin"), out qrCoolMin); if (qrCoolMin <= 0) qrCoolMin = 30;
+                    bool overdue = (DateTime.Now - G.QrOutageSince.Value).TotalMinutes >= qrCoolMin;
+                    SendQrScanNotify(overdue, png);
                     return;
                 }
                 err = ferr;
@@ -3542,10 +3574,9 @@ namespace DDBOTManager
             {
                 try
                 {
-                    // R42：先把扫码窗口留给用户 60 秒——线上实测"重启到已在线"只有 5~10 秒，
-                    // 原先立刻重启会把刚弹出的二维码窗瞬间关掉，用户根本来不及扫（观感="二维码不弹"）。
-                    // 这 60 秒内一旦自动登录成功就取消本轮重启，什么都不做。
-                    for (int i = 0; i < 60; i++)
+                    // R42/R80：把扫码窗口留足 150 秒（覆盖二维码 2 分钟有效期），防止用户在打开邮件扫码中途被重启作废。
+                    // 这期间一旦自动登录成功就取消本轮重启，什么都不做。
+                    for (int i = 0; i < 150; i++)
                     {
                         if (i > 0 && i % 5 == 0) NapCatApi.ProbeNow();
                         if (IsQqConfirmedOnline())

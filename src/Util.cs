@@ -2726,7 +2726,20 @@ namespace DDBOTManager
                         return "二维码图片下载失败" + (sc > 0 ? "（HTTP " + sc + "）" : "")
                             + (string.IsNullOrEmpty(herr) ? "" : "：" + Util.L10N(herr));
                 }
-                if (bytes.Length < 100) return "二维码图片内容为空";
+                if (bytes == null || bytes.Length < 100 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47)
+                {
+                    // 新版 NapCat CheckLoginStatus 返回的 qrcodeurl 是扫码跳转链接（https://txz.qq.com/p?k=...），
+                    // 下载回来是 HTML 而非 PNG；此时优先回退读取 NapCat 自身落盘的真实 cache\qrcode.png。
+                    string localQr = Util.EffectiveQrPngPath();
+                    if (!string.IsNullOrEmpty(localQr) && File.Exists(localQr))
+                    {
+                        byte[] lb = File.ReadAllBytes(localQr);
+                        if (lb.Length >= 100 && lb[0] == 0x89 && lb[1] == 0x50 && lb[2] == 0x4E && lb[3] == 0x47)
+                            bytes = lb;
+                    }
+                }
+                if (bytes == null || bytes.Length < 100 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47)
+                    return "二维码图片内容无效（非 PNG）";
                 string part = dest + ".part";
                 File.WriteAllBytes(part, bytes);
                 if (File.Exists(dest)) File.Delete(dest);

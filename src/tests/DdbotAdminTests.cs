@@ -49,6 +49,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-031", "R77 管理器冷启动首拍 WebUI 未就绪时不误发假上线通知，真实离线后恢复才发", AdminColdStartNoFalseOnlineNotify);
             Run("AUTO-ADM-032", "R78 NapCat重启导致WebUI凭据返回Unauthorized时自动清空重登并重试成功", AdminNapCatUnauthorizedAutoRelogin);
             Run("AUTO-ADM-033", "R78 主动重启前InvalidateForRestart立即清除僵尸ST_ONLINE防误发假上线通知", AdminNapCatInvalidateForRestart);
+            Run("AUTO-ADM-034", "R80 FetchQrToFile识别非PNG链接并回退真实cache二维码且活码期内不顶码", AdminQrLivePreserveAndPngFallback);
         }
 
         private static void ResetDdbotLogStatics()
@@ -1949,6 +1950,97 @@ namespace DDBOTManagerTests
                 NapCatApi.ResetStateForTest();
                 DdbotAdminApi.ResetForTest();
                 G.QrOutageSince = null;
+            }
+        }
+
+        private static void AdminQrLivePreserveAndPngFallback()
+        {
+            string dir = Fixture("adm-qr-live-png");
+            Reset(dir);
+            string napDir = Path.Combine(dir, "NapCat");
+            string cfgDir = Path.Combine(napDir, "config");
+            string cacheDir = Path.Combine(napDir, "cache");
+            Directory.CreateDirectory(cfgDir);
+            Directory.CreateDirectory(cacheDir);
+
+            // 放一张真实 PNG 到 cache\qrcode.png（满足 >=100 字节且带 PNG 魔数）
+            byte[] validPng = new byte[128];
+            byte[] hdr = MakeTestPng(0x55);
+            Array.Copy(hdr, validPng, Math.Min(hdr.Length, validPng.Length));
+            string localQr = Path.Combine(cacheDir, "qrcode.png");
+            File.WriteAllBytes(localQr, validPng);
+
+            int port = FreePort();
+            File.WriteAllText(Path.Combine(cfgDir, "webui.json"),
+                "{\"port\":" + port + ",\"token\":\"tok80\"}", new UTF8Encoding(false));
+            G.CfgSet("NapCatDir", napDir);
+            G.CfgSet("QrPngPath", "");
+
+            int refreshHits = 0;
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string resp = "{}";
+                    string ctype = "application/json; charset=utf-8";
+                    if (path == "/api/auth/login")
+                        resp = "{\"code\":0,\"data\":{\"Credential\":\"c80\"},\"message\":\"success\"}";
+                    else if (path == "/api/QQLogin/CheckLoginStatus")
+                        resp = "{\"code\":0,\"data\":{\"isLogin\":false,\"coreReady\":false,\"qrcodeurl\":\"http://127.0.0.1:" + port + "/html-scan-page\"},\"message\":\"success\"}";
+                    else if (path == "/html-scan-page")
+                    {
+                        ctype = "text/html; charset=utf-8";
+                        resp = "<html><body>" + new string('x', 200) + "</body></html>";
+                    }
+                    else if (path == "/api/QQLogin/RefreshQRcode")
+                    {
+                        Interlocked.Increment(ref refreshHits);
+                        resp = "{\"code\":0,\"data\":{\"qrcodeurl\":\"http://127.0.0.1:" + port + "/html-scan-page\"},\"message\":\"success\"}";
+                    }
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = ctype;
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                string outPng = Path.Combine(dir, "fetched.png");
+                string err = NapCatApi.FetchQrToFile(outPng);
+                Assert(err == null && File.Exists(outPng), "qrcodeurl 返回 HTML 时 FetchQrToFile 必须回退真实 cache\\qrcode.png，实际 err=" + (err ?? "<null>"));
+                byte[] got = File.ReadAllBytes(outPng);
+                Assert(got.Length >= 100 && got[0] == 0x89 && got[1] == 0x50 && got[2] == 0x4E && got[3] == 0x47,
+                    "落盘文件必须是合法 PNG 而非 HTML");
+
+                // 活码期内（cache\qrcode.png 刚生成 <150s）：TickQrOutageRecover 不得调 RefreshQRcode 顶掉活码
+                NapCatApi.SetStateForTest(0 /* ST_OFFLINE */, true);
+                G.QrProbeMissingSince = DateTime.Now.AddSeconds(-30);
+                G.QrProbeAt = null;
+                G.QrProbeFail = 0;
+                G.NapCatMuteUntil = null;
+                using (var form = new MainForm(true))
+                {
+                    form.TickQrOutageRecover(true);
+                }
+                Assert(refreshHits == 0, "活码 150 秒内 TickQrOutageRecover 不得调 RefreshQRcode 顶掉用户正在扫的码，实际 hits=" + refreshHits);
+            }
+            finally
+            {
+                NapCatApi.ResetStateForTest();
+                G.QrProbeMissingSince = null; G.QrProbeAt = null; G.QrProbeFail = 0;
+                try { listener.Stop(); listener.Close(); } catch { }
             }
         }
     }

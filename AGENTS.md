@@ -212,3 +212,12 @@
 
 ## 2026-12-14 R79：收口 `IsQqConfirmedOnline` 排除 `OfflineWS` 抢占误判
 - **细节加固（`src/Main.cs`）**：上线复核发现 `SendOfflineEventViaWS()` 抢占 15630 后会使 DDBOT Admin 短暂回报 `OneBotOnline=true`，新增 `MainForm.IsQqConfirmedOnline()`——`NapCatApi.Available` 时以 WebUI 实测为准，不可达时排除 `Net.OfflineWS != null` 后才采信 `DdbotAdminApi.OneBotOnline`。版本号升至 `79.0.0.0`，发布 `r79-20261214` 并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-14 R80：禁止 WebUI 正常时重启 NapCat 作废活码，彻底根治扫码「已过期」与 3 分钟循环重启
+- **根因定位（2026-12-14 19:02–19:10 线上日志实锤）**：
+  - `BotTimerTick` 每次检测到二维码刷新（含 `TickQrOutageRecover` 每 120s 主动刷新）都会触发 `NapCatQrRecover()` 在 60 秒后强杀重启 NapCat，导致邮件刚发出 30~60 秒二维码就被强杀作废，并形成「120s 刷新 → 4s 后发【掉线·仍未恢复】→ 60s 后强杀重启」的每 3 分钟无限死循环；
+  - `NapCatApi.FetchQrToFile` 未校验 PNG 魔数，下载 `https://txz.qq.com/p?k=...` 扫码跳转页 HTML 误写入 `qrcode_manager.png`。
+- **修复内容**：
+  - `src/Main.cs`：`NapCatApi.Available == true` 时 `BotTimerTick` 不再触发 `NapCatQrRecover()` 也不抢占 `OfflineWS`（保护活码完整 2 分钟有效期且保持 15630 畅通）；仅 WebUI 不可用时回退重启且等待期延长至 150 秒；`TickQrOutageRecover` 发现 `cache\qrcode.png` 距今 `< 150s` 时跳过 `RefreshQr()` 不顶掉活码，主动刷新后同步 `LastQrMtime`/`lastObservedQrHash` 防重复触发。
+  - `src/Util.cs`：`NapCatApi.FetchQrToFile` 校验 PNG 魔数（`0x89 50 4E 47`），非 PNG 时自动回退读取真实 `cache\qrcode.png`。
+- **验证与发布**：版本号升至 `80.0.0.0`，新增 `AUTO-ADM-034`；经本地回归与 GitHub Actions 发布 `r80-20261214` 并部署至 `lhins-5q49tl4b`。
