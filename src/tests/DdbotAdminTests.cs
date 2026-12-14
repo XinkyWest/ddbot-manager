@@ -1936,6 +1936,12 @@ namespace DDBOTManagerTests
                     form.TickNapCatSession();
                 }
                 Assert(sent.Count == 0, "主动重启清空在线态后绝不得误发【上线通知】，实际：" + sent.Count);
+
+                // 验证 IsQqConfirmedOnline 在 WebUI 明确离线时不会被 OneBotOnline 抢占假阳覆盖
+                NapCatApi.SetStateForTest(0 /* ST_OFFLINE */, true);
+                typeof(DdbotAdminApi).GetField("available", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, true);
+                typeof(DdbotAdminApi).GetField("oneBotOnline", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, (bool?)true);
+                Assert(!MainForm.IsQqConfirmedOnline(), "WebUI 明确离线时 IsQqConfirmedOnline 不得被 OfflineWS 抢占导致的 OneBotOnline=true 误判在线");
             }
             finally
             {

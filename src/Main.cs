@@ -2913,7 +2913,7 @@ namespace DDBOTManager
             if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return;
             if (!napAlive) { G.QrProbeMissingSince = null; return; }
             if (!CanPromptScan()) { G.QrProbeMissingSince = null; G.QrProbeFail = 0; return; }
-            if (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true)
+            if (IsQqConfirmedOnline())
             {
                 G.QrProbeMissingSince = null; G.QrProbeFail = 0; return;
             }
@@ -3513,6 +3513,15 @@ namespace DDBOTManager
             });
         }
 
+        /// <summary>确认 QQ 当前是否真在线：优先信 NapCat WebUI 实测；WebUI 不可达时排除自身 OfflineWS 抢占后再采信 DDBOT Admin OneBotOnline。</summary>
+        internal static bool IsQqConfirmedOnline()
+        {
+            if (NapCatApi.OnlineOverride != null) return NapCatApi.OnlineOverride();
+            if (NapCatApi.Available) return NapCatApi.IsOnline;
+            if (Net.OfflineWS != null) return false;
+            return DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true;
+        }
+
         // ================= NapCat 扫码恢复（QR 触发：180s 冷却防扫码期反复重启） =================
         private void NapCatQrRecover()
         {
@@ -3539,7 +3548,7 @@ namespace DDBOTManager
                     for (int i = 0; i < 60; i++)
                     {
                         if (i > 0 && i % 5 == 0) NapCatApi.ProbeNow();
-                        if (NapCatApi.OnlineAny() || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true))
+                        if (IsQqConfirmedOnline())
                         {
                             G.Log("  扫码窗口已恢复在线，取消本轮自动重启");
                             Net.StopOfflineWS();
@@ -3550,14 +3559,14 @@ namespace DDBOTManager
                     // R78：停止前强制同步探测一次——防止用户在第 58~60 秒刚完成扫码时被过期缓存误杀；
                     // 若刚扫码待手机确认（ScannedAny），再宽限最多 30 秒等登录完成。
                     NapCatApi.ProbeNow();
-                    if (NapCatApi.ScannedAny() && !NapCatApi.OnlineAny())
+                    if (NapCatApi.ScannedAny() && !IsQqConfirmedOnline())
                     {
                         G.Log("  检测到已扫码待确认，延后 30 秒等待登录完成...");
                         for (int w = 0; w < 15; w++)
                         {
                             Thread.Sleep(2000);
                             NapCatApi.ProbeNow();
-                            if (NapCatApi.OnlineAny() || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true))
+                            if (IsQqConfirmedOnline())
                             {
                                 G.Log("  扫码已完成并恢复在线，取消本轮自动重启");
                                 Net.StopOfflineWS();
@@ -3566,7 +3575,7 @@ namespace DDBOTManager
                             if (!NapCatApi.ScannedAny()) break;
                         }
                     }
-                    if (NapCatApi.OnlineAny() || (DdbotAdminApi.Available && DdbotAdminApi.OneBotOnline == true))
+                    if (IsQqConfirmedOnline())
                     {
                         G.Log("  扫码窗口已恢复在线，取消本轮自动重启");
                         Net.StopOfflineWS();

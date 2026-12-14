@@ -209,3 +209,6 @@
   - `src/Util.cs`（`NapCatApi`）：新增 `IsUnauthorizedResponse`、`InvalidateCredential`、`InvalidateForRestart`、`ProbeNow` 与统一 `PostAuthed` 自动重登重试链路（覆盖 `Probe` / `RefreshQr` / `FetchQrToFile` / `GetQQNumber`），遇到 HTTP 401 或 `code=-1`/`Unauthorized` 立即清凭据重登并重试一次。
   - `src/Main.cs`：`NapCatQrRecover` 在 60 秒等待期每 5 秒及停机前同步执行 `ProbeNow()`，发现 `OnlineAny()` 或 `DdbotAdminApi.OneBotOnline == true` 立即取消重启，发现 `ScannedAny()`（刚扫码待确认）额外宽限最多 30 秒；`NapCatQrRecover` / `NapCatAutoRecover` / `RestartNapCatSafe` 停机前均调用 `NapCatApi.InvalidateForRestart()` 清空僵尸 `ST_ONLINE`；`TickQrOutageRecover` 在 `DdbotAdminApi.OneBotOnline == true` 时直接跳过。
 - **验证与发布**：版本号升至 `78.0.0.0`，新增 `AUTO-ADM-032`、`AUTO-ADM-033`；经本地回归与 GitHub Actions 发布 `r78-20261214` 并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-14 R79：收口 `IsQqConfirmedOnline` 排除 `OfflineWS` 抢占误判
+- **细节加固（`src/Main.cs`）**：上线复核发现 `SendOfflineEventViaWS()` 抢占 15630 后会使 DDBOT Admin 短暂回报 `OneBotOnline=true`，新增 `MainForm.IsQqConfirmedOnline()`——`NapCatApi.Available` 时以 WebUI 实测为准，不可达时排除 `Net.OfflineWS != null` 后才采信 `DdbotAdminApi.OneBotOnline`。版本号升至 `79.0.0.0`，发布 `r79-20261214` 并部署至 `lhins-5q49tl4b`。
