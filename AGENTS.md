@@ -221,3 +221,14 @@
   - `src/Main.cs`：`NapCatApi.Available == true` 时 `BotTimerTick` 不再触发 `NapCatQrRecover()` 也不抢占 `OfflineWS`（保护活码完整 2 分钟有效期且保持 15630 畅通）；仅 WebUI 不可用时回退重启且等待期延长至 150 秒；`TickQrOutageRecover` 发现 `cache\qrcode.png` 距今 `< 150s` 时跳过 `RefreshQr()` 不顶掉活码，主动刷新后同步 `LastQrMtime`/`lastObservedQrHash` 防重复触发。
   - `src/Util.cs`：`NapCatApi.FetchQrToFile` 校验 PNG 魔数（`0x89 50 4E 47`），非 PNG 时自动回退读取真实 `cache\qrcode.png`。
 - **验证与发布**：版本号升至 `80.0.0.0`，新增 `AUTO-ADM-034`；经本地回归与 GitHub Actions 发布 `r80-20261214` 并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-17 R81：B站/微博掉线秒级联动告警、无重启扫码登录与微博码窗关窗/防重弹修复
+- **根因定位（2026-12-17 15:31–16:39 线上日志实锤）**：
+  1. **掉线告警漏报/滞后**：`15:31:14` 微博与 `15:32:45` B站失效时 DDBOT 已发 QQ 私聊告警，但管理器仅每 10 分钟轮询且不监听失效日志，且 `CheckSiteCookie` 范围仅看已填凭据（`qrlogin: true` 清空凭据后 B站被跳过）；
+  2. **手动扫码强制重启**：`SubsPage` 仍走旧版清凭据+重启 DDBOT 路径，未接入新版 DDBOT Admin `/api/v1/login/qrcode` 无重启会话；
+  3. **微博码窗关不掉且扫码后假重置倒计时**：`WeiboQrShouldShow` 在 5 分钟 `UserRequestedQrAt` 窗内跳过了 `WeiboQrShownQrid` 与 `LastWeiboScanOkAt`，导致每 5 秒重复调 `ShowLoginQrPopup` → 关窗被重开、开窗被 `ClearQrImage` 重置倒计时；且 `DdbotLog.Pump()` 漏判 DDBOT 实际输出的 `SUB 已获取`，致使扫码成功后 `TickPlatformQrSuccess` 无限等待超过 1 小时不关窗。
+- **修复内容**：
+  - `src/Util.cs`：`DdbotLog.Pump()` 新增 B站/微博失效日志实时识别（`LastBiliCookieExpiredAt`/`LastWeiboCookieExpiredAt`）并补齐 `SUB 已获取` 扫码成功识别；`WeiboQrShouldShow` 无论是否手动窗均强制尊重 `DismissedWeiboQrid` 与 `LastWeiboScanOkAt`。
+  - `src/DdbotAdminApi.cs` / `src/BotConfig.cs` / `src/SubsPage.cs`：新增 `GetLoginQrStatus` / `CancelLoginQrSession` 与 `QrPopup` 无重启 Admin 会话轮询模式；新版 DDBOT 下 B站/微博「扫码登录」与「重新获取二维码」全程免重启、扫码成功自动关窗、点 X 主动关闭后取消会话且不再重弹；旧版自动回落兼容路径。
+  - `src/Main.cs`：`TickPushHealthWatchdog` 接入日志秒级触发 + DDBOT 60s 账号缓存穿透（65s 自动复验）+ B站/微博对称 `ShouldCheckSiteCookie` 巡检范围，并在用户打开手动码窗时避让防打架；消费 `UserRequestedQrAt` 并阻断同图重复 `ClearQrImage`。
+- **验证与发布**：版本号升至 `81.0.0.0`，新增 `AUTO-ADM-035..037`；经本地回归与 GitHub Actions 发布 `r81-20261217` 并部署至 `lhins-5q49tl4b`。

@@ -50,6 +50,9 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-032", "R78 NapCat重启导致WebUI凭据返回Unauthorized时自动清空重登并重试成功", AdminNapCatUnauthorizedAutoRelogin);
             Run("AUTO-ADM-033", "R78 主动重启前InvalidateForRestart立即清除僵尸ST_ONLINE防误发假上线通知", AdminNapCatInvalidateForRestart);
             Run("AUTO-ADM-034", "R80 FetchQrToFile识别非PNG链接并回退真实cache二维码且活码期内不顶码", AdminQrLivePreserveAndPngFallback);
+            Run("AUTO-ADM-035", "R81 B站与微博失效日志秒级识别与对称Cookie巡检范围校验", AdminCookieLogTriggerAndScope);
+            Run("AUTO-ADM-036", "R81 微博SUB已获取日志关窗识别及主动关窗/扫码成功后不再重弹", AdminWeiboSubOkAndDismissGuard);
+            Run("AUTO-ADM-037", "R81 Admin无重启扫码会话状态轮询(waiting/scanned/confirmed)与取消闭环", AdminNoRestartQrSessionLifecycle);
         }
 
         private static void ResetDdbotLogStatics()
@@ -2040,6 +2043,160 @@ namespace DDBOTManagerTests
             {
                 NapCatApi.ResetStateForTest();
                 G.QrProbeMissingSince = null; G.QrProbeAt = null; G.QrProbeFail = 0;
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminCookieLogTriggerAndScope()
+        {
+            string dir = Fixture("adm-r81-cookie-scope");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            Directory.CreateDirectory(dd);
+            G.CfgSet("DDBotDir", dd);
+
+            // 1. B站/微博失效日志识别
+            Assert(DdbotLog.IsBiliCookieExpiredLog("time=\"2026-12-17T15:32:45+08:00\" level=\"info\" msg=\"已发送B站登录失效预警\" QQ=\"736719642\" module=\"bilibili-concern\""),
+                "必须识别 B站登录失效预警日志");
+            Assert(DdbotLog.IsBiliCookieExpiredLog("time=\"2026-12-17T15:32:45+08:00\" level=\"error\" msg=\"WebDynamicFeedAll failed\" RespCode=\"-101\" RespMsg=\"账号未登录\" module=\"bilibili-concern\""),
+                "必须识别 B站 -101 账号未登录日志");
+            Assert(DdbotLog.IsWeiboCookieExpiredLog("time=\"2026-12-17T15:31:14+08:00\" level=\"info\" msg=\"已发送微博 SUB 过期告警私聊\" QQ=\"736719642\" module=\"weibo-concern\""),
+                "必须识别 微博 SUB 过期告警私聊日志");
+            Assert(DdbotLog.IsWeiboCookieExpiredLog("time=\"2026-12-17T15:31:23+08:00\" level=\"info\" msg=\"已发送微博 Cookie 告警私聊\" IsRecovery=\"false\" QQ=\"736719642\" module=\"weibo-concern\""),
+                "必须识别 微博 Cookie 异常私聊日志");
+            Assert(!DdbotLog.IsWeiboCookieExpiredLog("time=\"2026-12-17T15:47:02+08:00\" level=\"info\" msg=\"已发送微博 Cookie 告警私聊\" IsRecovery=\"true\" QQ=\"736719642\" module=\"weibo-concern\""),
+                "IsRecovery=true 的恢复日志不得误判为失效");
+
+            // 2. 对称巡检范围：即使尚未填写 SESSDATA / SUB，只要开启 qrlogin: true 且未停用，B站与微博均纳入巡检
+            File.WriteAllText(Path.Combine(dd, "application.yaml"),
+                "bilibili:\n  qrlogin: true\n  SESSDATA: \"\"\n  bili_jct: \"\"\nweibo:\n  qrlogin: true\n  sub: \"\"\n",
+                new UTF8Encoding(false));
+            Assert(MainForm.ShouldCheckSiteCookie("bilibili", null), "B站开启 qrlogin 且未停用时即使无 Cookie 也应纳入巡检");
+            Assert(MainForm.ShouldCheckSiteCookie("weibo", null), "微博开启 qrlogin 且未停用时即使无 SUB 也应纳入巡检");
+
+            // 停用后不再巡检
+            BotConfig.SetSectionEnabled("bilibili", false);
+            Assert(!MainForm.ShouldCheckSiteCookie("bilibili", true), "停用 B站段后不应再纳入 Cookie 巡检");
+        }
+
+        private static void AdminWeiboSubOkAndDismissGuard()
+        {
+            string dir = Fixture("adm-r81-weibo-guard");
+            Reset(dir);
+            string dd = Path.Combine(dir, "DDBOT");
+            string logDir = Path.Combine(dd, "logs");
+            Directory.CreateDirectory(logDir);
+            G.CfgSet("DDBotDir", dd);
+
+            string wqr = Path.Combine(dd, "weibo_debug.png");
+            File.WriteAllBytes(wqr, MakeTestPng(0x77));
+            string todayLog = Path.Combine(logDir, DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+            File.WriteAllText(todayLog, "", new UTF8Encoding(false));
+
+            try
+            {
+                ResetDdbotLogStatics();
+                DdbotLog.DismissedWeiboQrid = null;
+                DdbotLog.UserRequestedQrAt = null;
+                DdbotLog.LastWeiboQrid = null;
+                DdbotLog.LastWeiboQrAt = null;
+                DdbotLog.Prime();
+
+                // 1. 写入取码日志 + 手动请求窗口，验证初次允许展示
+                File.AppendAllText(todayLog,
+                    "time=\"" + DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss+08:00") + "\" level=\"info\" msg=\"QRCode ready, qrid=QR_TEST_81\" module=\"weibo-qr\"\n",
+                    new UTF8Encoding(false));
+                DdbotLog.Pump();
+                DdbotLog.UserRequestedQrAt = DateTime.Now;
+                string why;
+                Assert(DdbotLog.WeiboQrShouldShow(wqr, out why), "新码初次展示应放行，实际拒绝原因：" + why);
+
+                // 2. 用户主动点 X 关闭（即使仍在 5 分钟手动窗内），绝不再弹出同一张 qrid
+                DdbotLog.DismissedWeiboQrid = "QR_TEST_81";
+                Assert(!DdbotLog.WeiboQrShouldShow(wqr, out why), "用户主动关闭后即使在手动窗内也不得重弹");
+
+                // 3. 清除关闭标记，模拟 DDBOT 输出 "SUB 已获取" 日志 -> Pump 必须置 LastWeiboScanOkAt 且阻止再弹
+                DdbotLog.DismissedWeiboQrid = null;
+                File.AppendAllText(todayLog,
+                    "time=\"" + DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss+08:00") + "\" level=\"info\" msg=\"SUB 已获取\" module=\"weibo-qr\"\n",
+                    new UTF8Encoding(false));
+                DdbotLog.Pump();
+                Assert(DdbotLog.LastWeiboScanOkAt != null, "DDBOT 输出 SUB 已获取 时必须置 LastWeiboScanOkAt 以驱动微博码窗自动关闭");
+                Assert(!DdbotLog.WeiboQrShouldShow(wqr, out why), "扫码成功后即使在手动窗内也不得再次弹窗或重置倒计时");
+            }
+            finally
+            {
+                DdbotLog.DismissedWeiboQrid = null;
+                DdbotLog.UserRequestedQrAt = null;
+                ResetDdbotLogStatics();
+            }
+        }
+
+        private static void AdminNoRestartQrSessionLifecycle()
+        {
+            string dir = Fixture("adm-r81-qr-session");
+            Reset(dir);
+            int port = FreePort();
+            byte[] png = MakeTestPng(0x88);
+            int pollCount = 0;
+            bool canceled = false;
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                while (listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = listener.GetContext(); }
+                    catch { break; }
+                    string path = ctx.Request.Url.AbsolutePath;
+                    string resp = "{}";
+                    if (path == "/api/v1/login/qrcode")
+                    {
+                        resp = "{\"session\":\"sess-r81\",\"platform\":\"weibo\",\"state\":\"waiting\",\"message\":\"请扫码\",\"image\":\"data:image/png;base64,"
+                            + Convert.ToBase64String(png) + "\"}";
+                    }
+                    else if (path == "/api/v1/login/qrcode/status")
+                    {
+                        int n = Interlocked.Increment(ref pollCount);
+                        string st = n == 1 ? "waiting" : (n == 2 ? "scanned" : "confirmed");
+                        resp = "{\"session\":\"sess-r81\",\"platform\":\"weibo\",\"state\":\"" + st + "\",\"message\":\"ok\"}";
+                    }
+                    else if (path == "/api/v1/login/qrcode/cancel")
+                    {
+                        canceled = true;
+                        resp = "{\"status\":\"ok\"}";
+                    }
+                    byte[] bytes = Encoding.UTF8.GetBytes(resp);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                DdbotAdminApi.BaseUrlOverride = "http://127.0.0.1:" + port;
+                DdbotAdminApi.TokenOverride = "tok81";
+
+                byte[] gotPng; string sid, err;
+                Assert(DdbotAdminApi.RequestLoginQrCode("weibo", out gotPng, out sid, out err) && sid == "sess-r81" && gotPng != null,
+                    "无重启请求微博二维码应返回有效 PNG 与 session，err=" + err);
+
+                string st, msg;
+                Assert(DdbotAdminApi.GetLoginQrStatus(sid, out st, out msg, out err) && st == "waiting", "第 1 次轮询应为 waiting");
+                Assert(DdbotAdminApi.GetLoginQrStatus(sid, out st, out msg, out err) && st == "scanned", "第 2 次轮询应为 scanned");
+                Assert(DdbotAdminApi.GetLoginQrStatus(sid, out st, out msg, out err) && st == "confirmed", "第 3 次轮询应为 confirmed");
+                Assert(DdbotAdminApi.CancelLoginQrSession(sid) && canceled, "用户关闭弹窗应能取消服务端扫码会话");
+            }
+            finally
+            {
+                DdbotAdminApi.ResetForTest();
                 try { listener.Stop(); listener.Close(); } catch { }
             }
         }

@@ -28,6 +28,12 @@ namespace DDBOTManager
         private string lastHash = null;   // 二维码内容指纹（FNV-1a，相同大小的新码也能检出）
         private DateTime lastChange;
         public bool Scanned = false;
+        public bool UserDismissed = false;
+        public bool AdminSessionMode = false;
+        public string AdminLoginSessionId = null;
+        private int adminSessionGen = 0;
+        private volatile bool adminPollBusy = false;
+        private DateTime lastAdminPollAt = DateTime.MinValue;
         public event Action ClosedByScan;
         private Button refreshQr;
         private Func<bool> refreshAction;
@@ -169,13 +175,94 @@ namespace DDBOTManager
             poll.Interval = 1000;
             poll.Tick += (s, e) => PollQr();
             poll.Start();
-            FormClosed += (s, e) => { poll.Stop(); poll.Dispose(); };
+            FormClosing += (s, e) =>
+            {
+                if (!Scanned && e.CloseReason == CloseReason.UserClosing) UserDismissed = true;
+            };
+            FormClosed += (s, e) =>
+            {
+                poll.Stop(); poll.Dispose();
+                string sid = AdminLoginSessionId;
+                AdminLoginSessionId = null;
+                adminSessionGen++;
+                if (!Scanned && !string.IsNullOrEmpty(sid))
+                {
+                    System.Threading.Tasks.Task.Run(delegate { DdbotAdminApi.CancelLoginQrSession(sid); });
+                }
+            };
             Load += (s, e) => PollQr();
+        }
+
+        /// <summary>进入无重启 Admin API 扫码会话等待态（清空旧图并取消上一个会话）。</summary>
+        public int BeginAdminSession(string statusText)
+        {
+            AdminSessionMode = true;
+            UserDismissed = false;
+            Scanned = false;
+            string oldSid = AdminLoginSessionId;
+            AdminLoginSessionId = null;
+            int gen = ++adminSessionGen;
+            if (!string.IsNullOrEmpty(oldSid))
+                System.Threading.Tasks.Task.Run(delegate { DdbotAdminApi.CancelLoginQrSession(oldSid); });
+            ClearQrImage(string.IsNullOrEmpty(statusText) ? "正在向 DDBOT 获取最新二维码（无需重启）…" : statusText);
+            return gen;
+        }
+
+        /// <summary>向无重启扫码窗写入新会话与 PNG 二维码字节（UI 线程安全）。</summary>
+        public void ApplyAdminQrSession(int gen, string sessionId, byte[] pngBytes, string statusText)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke((MethodInvoker)delegate { ApplyAdminQrSession(gen, sessionId, pngBytes, statusText); }); } catch { }
+                return;
+            }
+            if (IsDisposed || gen != adminSessionGen) return;
+            AdminSessionMode = true;
+            AdminLoginSessionId = sessionId;
+            lastChange = DateTime.Now;
+            lastAdminPollAt = DateTime.MinValue;
+            stableCount = 0;
+            waitingForFreshQr = false;
+            try
+            {
+                using (var ms = new MemoryStream(pngBytes))
+                using (var img = Image.FromStream(ms))
+                {
+                    Bitmap bmp = new Bitmap(img);
+                    Image old = pic.Image;
+                    pic.Image = bmp;
+                    if (old != null) old.Dispose();
+                }
+                statusLbl.Text = string.IsNullOrEmpty(statusText) ? "二维码已就绪，请扫码（无需重启 DDBOT）" : statusText;
+                statusLbl.ForeColor = MainForm.FgDim;
+            }
+            catch (Exception ex)
+            {
+                ClearQrImage("二维码图片解析失败：" + ex.Message);
+            }
+        }
+
+        public void SetStatusText(string text, bool isError)
+        {
+            if (InvokeRequired)
+            {
+                try { BeginInvoke((MethodInvoker)delegate { SetStatusText(text, isError); }); } catch { }
+                return;
+            }
+            if (IsDisposed) return;
+            statusLbl.Text = text ?? "";
+            statusLbl.ForeColor = isError ? MainForm.Danger : MainForm.FgDim;
         }
 
         private void PollQr()
         {
             if (refreshQr != null && DateTime.Now >= refreshAfter) refreshQr.Enabled = true;
+            if (Scanned) return;
+            if (AdminSessionMode)
+            {
+                PollAdminQrSession();
+                return;
+            }
             try
             {
                 if (!File.Exists(qrPath))
@@ -228,6 +315,53 @@ namespace DDBOTManager
                 }
             }
             catch { statusLbl.Text = "读取二维码失败，稍后自动重试"; }
+        }
+
+        private void PollAdminQrSession()
+        {
+            string sid = AdminLoginSessionId;
+            if (string.IsNullOrEmpty(sid) || adminPollBusy) return;
+            if ((DateTime.Now - lastAdminPollAt).TotalMilliseconds < 1800) return;
+            lastAdminPollAt = DateTime.Now;
+            adminPollBusy = true;
+            int gen = adminSessionGen;
+            System.Threading.Tasks.Task.Run(delegate
+            {
+                try
+                {
+                    string st, msg, err;
+                    bool ok = DdbotAdminApi.GetLoginQrStatus(sid, out st, out msg, out err);
+                    if (!ok || IsDisposed || gen != adminSessionGen) return;
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed || gen != adminSessionGen || Scanned) return;
+                        if (string.Equals(st, "confirmed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AdminLoginSessionId = null;
+                            G.Log(ScanTargetText() + "无重启扫码登录成功（DDBOT 已写入配置并生效）——关闭二维码窗口");
+                            NotifySuccess();
+                        }
+                        else if (string.Equals(st, "scanned", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ShowPendingConfirm();
+                        }
+                        else if (string.Equals(st, "expired", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AdminLoginSessionId = null;
+                            ClearQrImage("当前二维码已过期，请点击下方「重新获取二维码」");
+                            statusLbl.ForeColor = MainForm.Danger;
+                        }
+                        else if (string.Equals(st, "failed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            AdminLoginSessionId = null;
+                            ClearQrImage("扫码失败：" + (string.IsNullOrEmpty(msg) ? "请重试" : msg));
+                            statusLbl.ForeColor = MainForm.Danger;
+                        }
+                    });
+                }
+                catch { }
+                finally { adminPollBusy = false; }
+            });
         }
 
         public void UpdateQrPath(string newPath)
@@ -1117,6 +1251,21 @@ namespace DDBOTManager
         {
             string sub; var values = GetSection("weibo");
             return values.TryGetValue("sub", out sub) && HasCredentialValue(sub);
+        }
+
+        /// <summary>R81：检查 application.yaml 中指定平台（bilibili / weibo）是否开启了 qrlogin: true。</summary>
+        public static bool IsPlatformQrLoginEnabled(string section)
+        {
+            try
+            {
+                if (IsSectionDisabled(section)) return false;
+                var values = GetSection(section);
+                string q;
+                if (values.TryGetValue("qrlogin", out q) && q != null)
+                    return string.Equals(q.Trim().Trim('"'), "true", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { }
+            return false;
         }
 
         /// 2026-10-24：平台凭据快照（切换账号关窗判定用）——值拼接；同号重登不变、换号必变。

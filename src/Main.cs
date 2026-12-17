@@ -2209,6 +2209,7 @@ namespace DDBOTManager
             try
             {
                 if (pop == null || pop.IsDisposed || !pop.Visible) return;
+                if (pop.AdminSessionMode) return;   // 无重启 Admin 会话由 QrPopup 自身轮询 /api/v1/login/qrcode/status 闭环关窗
                 DateTime? openedAt = pop.PlatformOpenedEmptyAt;
                 bool configured = section == "bilibili" ? BotConfig.BiliConfigured() : BotConfig.WeiboConfigured();
                 if (!configured) { G.Log("[" + section + "码窗] 未检测到本轮凭据，继续等待"); return; }
@@ -2448,15 +2449,21 @@ namespace DDBOTManager
                         // ① qrcode.png —— 用户定版（2026-10-12）：DDBOT 的 QQ 登录全由 NapCat 负责，
                         // 此文件**只用于 B 站扫码登录**，标题/文案固定，不做场景判定
                         string dqr = Path.Combine(ddDir, "qrcode.png");
-                        if (File.Exists(dqr))
+                        QrPopup openBili = SubsPage.GetLoginWindow("bilibili");
+                        if (File.Exists(dqr) && (openBili == null || !openBili.AdminSessionMode))
                         {
                             DateTime dmt = File.GetLastWriteTime(dqr);
+                            string dhash = QrPopup.ComputeFileHash(dqr);
                             if (dmt < dStart.AddSeconds(-2))
                             {
                                 // 上轮残留（服务器实锤：qrcode.png 停留 11-17）：只清这张 png，
                                 // 绝不触碰 application.yaml 里 B站/微博的 SESSDATA/bili_jct 等凭证。
                                 RemoveStaleQrPng(dqr, "B站");
                                 DDBotQrPopMtime = null;
+                            }
+                            else if (!string.IsNullOrEmpty(dhash) && dhash == DdbotLog.DismissedBiliQrHash)
+                            {
+                                DDBotQrPopMtime = dmt;   // 用户主动关窗的同一张码，不再重弹
                             }
                             else if (DDBotQrPopMtime == null || dmt > DDBotQrPopMtime.Value)
                             {
@@ -2465,27 +2472,30 @@ namespace DDBOTManager
                                     dqr, "请用手机 B 站 App 扫描下方二维码登录（为防风险，请使用小号）。");
                             }
                         }
-                        else DDBotQrPopMtime = null;
+                        else if (!File.Exists(dqr)) DDBotQrPopMtime = null;
                         // R6：码窗存在期间每 tick 消费一次本轮成功事件（二维码文件仍在也关）
                         TickPlatformQrSuccess(SubsPage.GetLoginWindow("bilibili"), "bilibili");
-                        // ② 微博登录码（R61：日志证据 + 新鲜度 + 跨重启幂等 + 有效性；判据见 DdbotLog.WeiboQrShouldShow）
+                        // ② 微博登录码（R61/R81：日志证据 + 新鲜度 + 跨重启幂等 + 用户主动关窗拦截；判据见 DdbotLog.WeiboQrShouldShow）
                         string wqr = Path.Combine(ddDir, "weibo_debug.png");
-                        if (File.Exists(wqr))
+                        QrPopup openWeibo = SubsPage.GetLoginWindow("weibo");
+                        if (File.Exists(wqr) && (openWeibo == null || !openWeibo.AdminSessionMode))
                         {
                             DateTime wmt = File.GetLastWriteTime(wqr);
                             string wWhy;
                             if (DdbotLog.WeiboQrShouldShow(wqr, out wWhy))
                             {
+                                // R81：消费手动请求标记——同一张 qrid 只展示一次；若窗口已开且文件未更新则不重复调 ClearQrImage 重置倒计时
+                                DdbotLog.UserRequestedQrAt = null;
+                                bool alreadyShowingSame = openWeibo != null && !openWeibo.IsDisposed && openWeibo.Visible
+                                    && LastWeiboQrMtime != null && wmt <= LastWeiboQrMtime.Value;
                                 LastWeiboQrMtime = wmt;
-                                G.Log("检测到微博登录二维码（qrid=" + (DdbotLog.LastWeiboQrid ?? "手动") +
-                                      "，取码时刻 " + (DdbotLog.LastWeiboQrAt != null ? DdbotLog.LastWeiboQrAt.Value.ToString("HH:mm:ss") : "手动触发") + "）");
-                                // 2026-10-25 Codex 审查（R11）：外部看图窗自动关闭分支**整体移除**——
-                                // 时间/标题阈值无法证明窗口归属（用户刚打开的同名图片/编辑器同样
-                                // "晚于出码启动"），同步 WM_CLOSE 还有卡死 UI 线程风险。
-                                // 安全限制（记录）：DDBOT AutoOpen 的原图窗可能出现，与管理器码窗并存；
-                                // 管理器码窗为唯一受管界面，用户可直接关掉系统看图窗。
-                                ShowLoginQrPopup(ref ddbQrPop, "DDBOT - 微博扫码登录",
-                                    wqr, "请用手机微博 App 扫描下方二维码登录（为防风险，请使用小号）。");
+                                if (!alreadyShowingSame)
+                                {
+                                    G.Log("检测到微博登录二维码（qrid=" + (DdbotLog.LastWeiboQrid ?? "手动") +
+                                          "，取码时刻 " + (DdbotLog.LastWeiboQrAt != null ? DdbotLog.LastWeiboQrAt.Value.ToString("HH:mm:ss") : "手动触发") + "）");
+                                    ShowLoginQrPopup(ref ddbQrPop, "DDBOT - 微博扫码登录",
+                                        wqr, "请用手机微博 App 扫描下方二维码登录（为防风险，请使用小号）。");
+                                }
                                 // 幂等键落盘：管理器重启后同一张码不再弹（除非用户手动「重新获取」）
                                 if (!string.IsNullOrEmpty(DdbotLog.LastWeiboQrid))
                                 {
@@ -2508,7 +2518,7 @@ namespace DDBOTManager
                                 }
                             }
                         }
-                        else LastWeiboQrMtime = null;
+                        else if (!File.Exists(wqr)) LastWeiboQrMtime = null;
                         TickPlatformQrSuccess(SubsPage.GetLoginWindow("weibo"), "weibo");
                     }
                 }
@@ -3639,10 +3649,26 @@ namespace DDBOTManager
         private bool? lastWeiboLoggedIn = null;
         private DateTime? lastBiliCookieAlertAt = null;
         private DateTime? lastWeiboCookieAlertAt = null;
+        private DateTime? handledBiliExpiredAt = null;
+        private DateTime? handledWeiboExpiredAt = null;
+        private DateTime? biliRecheckAt = null;
+        private DateTime? weiboRecheckAt = null;
         private volatile bool cookieCheckBusy = false;
 
+        /// <summary>R81：B站与微博采用对称的 Cookie 巡检范围：未停用且（已配凭据 或 开启 qrlogin 或 曾有巡检基线）。</summary>
+        internal static bool ShouldCheckSiteCookie(string site, bool? lastLoggedIn)
+        {
+            if (string.IsNullOrEmpty(site) || BotConfig.IsSectionDisabled(site)) return false;
+            bool configured = string.Equals(site, "bilibili", StringComparison.OrdinalIgnoreCase)
+                ? BotConfig.BiliConfigured()
+                : BotConfig.WeiboConfigured();
+            if (configured) return true;
+            if (BotConfig.IsPlatformQrLoginEnabled(site)) return true;
+            return lastLoggedIn != null;
+        }
+
         /// <summary>
-        /// 新版 DDBOT 健康巡检（OneBot WS 假死检测 + B站/微博 Cookie 失效告警与附码）。
+        /// 新版 DDBOT 健康巡检（OneBot WS 假死检测 + B站/微博 Cookie 失效秒级日志联动与定期巡检）。
         /// 旧版或未启用 Admin API 时 DdbotAdminApi.Available 为 false，零额外开销。
         /// </summary>
         private void TickPushHealthWatchdog()
@@ -3681,18 +3707,59 @@ namespace DDBOTManager
                 lastOneBotAlertAt = null;
             }
 
-            if (!cookieCheckBusy && (DateTime.Now - lastCookieCheckAt).TotalMinutes >= 10)
+            DateTime now = DateTime.Now;
+            bool biliLogDue = DdbotLog.LastBiliCookieExpiredAt != null
+                && (handledBiliExpiredAt == null || DdbotLog.LastBiliCookieExpiredAt.Value > handledBiliExpiredAt.Value);
+            bool weiboLogDue = DdbotLog.LastWeiboCookieExpiredAt != null
+                && (handledWeiboExpiredAt == null || DdbotLog.LastWeiboCookieExpiredAt.Value > handledWeiboExpiredAt.Value);
+            bool biliRecheckDue = biliRecheckAt != null && now >= biliRecheckAt.Value;
+            bool weiboRecheckDue = weiboRecheckAt != null && now >= weiboRecheckAt.Value;
+            bool periodicDue = (now - lastCookieCheckAt).TotalMinutes >= 10;
+
+            if (!cookieCheckBusy && (periodicDue || biliLogDue || weiboLogDue || biliRecheckDue || weiboRecheckDue))
             {
-                lastCookieCheckAt = DateTime.Now;
+                if (periodicDue) lastCookieCheckAt = now;
+                if (biliLogDue) handledBiliExpiredAt = DdbotLog.LastBiliCookieExpiredAt;
+                if (weiboLogDue) handledWeiboExpiredAt = DdbotLog.LastWeiboCookieExpiredAt;
+                if (biliRecheckDue) biliRecheckAt = null;
+                if (weiboRecheckDue) weiboRecheckAt = null;
+
+                bool checkBili = (periodicDue || biliLogDue || biliRecheckDue)
+                    && ShouldCheckSiteCookie("bilibili", lastBiliLoggedIn)
+                    && !SubsPage.LoginWindowVisible("bilibili");
+                bool checkWeibo = (periodicDue || weiboLogDue || weiboRecheckDue)
+                    && ShouldCheckSiteCookie("weibo", lastWeiboLoggedIn)
+                    && !SubsPage.LoginWindowVisible("weibo");
+                if (!checkBili && !checkWeibo) return;
+
                 cookieCheckBusy = true;
-                bool checkBili = BotConfig.BiliConfigured();
-                bool checkWeibo = BotConfig.WeiboConfigured();
+                bool biliFromLog = biliLogDue;
+                bool weiboFromLog = weiboLogDue;
                 Task.Run(delegate
                 {
                     try
                     {
-                        if (checkBili) CheckSiteCookie("bilibili", "B站", 3, ref lastBiliLoggedIn, ref lastBiliCookieAlertAt);
-                        if (checkWeibo) CheckSiteCookie("weibo", "微博", 5, ref lastWeiboLoggedIn, ref lastWeiboCookieAlertAt);
+                        if (checkBili)
+                        {
+                            if (biliFromLog) G.Log("检测到 DDBOT B站登录失效日志，立即触发账号核验与带码邮件告警");
+                            CheckSiteCookie("bilibili", "B站", 3, ref lastBiliLoggedIn, ref lastBiliCookieAlertAt);
+                            // DDBOT Admin account 接口有 60s 缓存：若日志刚报失效而接口仍返回缓存的在线态，65s 后补验一次
+                            if (biliFromLog && lastBiliLoggedIn == true)
+                            {
+                                biliRecheckAt = DateTime.Now.AddSeconds(65);
+                                G.Log("B站日志报失效但管理接口尚在 60 秒缓存期内，将在 65 秒后自动复验");
+                            }
+                        }
+                        if (checkWeibo)
+                        {
+                            if (weiboFromLog) G.Log("检测到 DDBOT 微博 Cookie/SUB 失效日志，立即触发账号核验与带码邮件告警");
+                            CheckSiteCookie("weibo", "微博", 5, ref lastWeiboLoggedIn, ref lastWeiboCookieAlertAt);
+                            if (weiboFromLog && lastWeiboLoggedIn == true)
+                            {
+                                weiboRecheckAt = DateTime.Now.AddSeconds(65);
+                                G.Log("微博日志报失效但管理接口尚在 60 秒缓存期内，将在 65 秒后自动复验");
+                            }
+                        }
                     }
                     finally { cookieCheckBusy = false; }
                 });

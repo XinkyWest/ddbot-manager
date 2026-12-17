@@ -1948,6 +1948,12 @@ namespace DDBOTManager
         /// 最近一次"DDBOT 自身扫码成功"（B站/微博）
         public static DateTime? LastBiliScanOkAt = null;
         public static DateTime? LastWeiboScanOkAt = null;
+        /// R81：DDBOT 日志观测到 B站 / 微博登录失效预警或 -101 / SUB 过期告警的时刻（驱动管理器秒级联动巡检发邮件）
+        public static DateTime? LastBiliCookieExpiredAt = null;
+        public static DateTime? LastWeiboCookieExpiredAt = null;
+        /// R81：用户主动点 X 关闭的微博 qrid / B站码文件指纹——同一张码绝不再自动弹出
+        public static string DismissedWeiboQrid = null;
+        public static string DismissedBiliQrHash = null;
 
         // R61 微博码判据（用户 00:19：旧码不许弹）：数据源=DDBOT 日志新增行，不依赖 png mtime。
         // Prime() 已把偏移推到末尾 → 启动前的历史行天然不参与，"跨重启幂等"由此成立。
@@ -1965,13 +1971,44 @@ namespace DDBOTManager
         private class ScanOkHit { public DateTime At; public string Text; }
         private static readonly List<ScanOkHit> scanOkHits = new List<ScanOkHit>();
 
-        /// R61：微博码是否允许展示（用户 00:19：旧码不许弹）。
-        /// 判据：①本次运行观测到取码 ②事件在新鲜度窗内 ③该码之后未扫码成功
-        ///       ④qrid 未展示过（跨重启幂等）⑤png 存在且 mtime 与事件吻合（≤5 分钟）
-        /// 手动路径（UserRequestedQrAt 5 分钟内）跳过 ②④——用户刚点过重新获取，意图优先。
+        /// R81：识别 DDBOT 日志中 B站登录/Cookie 失效告警行
+        internal static bool IsBiliCookieExpiredLog(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            if (raw.Contains("已发送B站登录失效预警")) return true;
+            if ((raw.Contains("bilibili-concern") || raw.Contains("bilibili")) &&
+                (raw.Contains("RespCode=\"-101\"") || raw.Contains("code -101") ||
+                 raw.Contains("账号未登录") || raw.Contains("可能是cookie失效") ||
+                 raw.Contains("Cookie 已失效") || raw.Contains("Cookie已失效")))
+                return true;
+            return false;
+        }
+
+        /// R81：识别 DDBOT 日志中微博 SUB / Cookie 失效告警行
+        internal static bool IsWeiboCookieExpiredLog(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            if (raw.Contains("已发送微博 SUB 过期告警私聊")) return true;
+            if (raw.Contains("已发送微博 Cookie 告警私聊") && !raw.Contains("IsRecovery=\"true\"")) return true;
+            if ((raw.Contains("weibo-concern") || raw.Contains("weibo")) &&
+                (raw.Contains("SUB 可能已过期") || raw.Contains("微博 Cookie 验证失败") || raw.Contains("检测到 Cookie 失效")))
+                return true;
+            return false;
+        }
+
+        /// R61/R81：微博码是否允许展示（用户 00:19：旧码不许弹；R81：已关窗/已扫码成功即使在手动窗内也不再重弹）。
+        /// 判据：①本次运行观测到取码 ②事件在新鲜度窗内 ③该码之后未扫码成功 ④未被用户主动关闭
+        ///       ⑤qrid 未展示过（跨重启幂等）⑥png 存在且 mtime 与事件吻合（≤5 分钟）
+        /// 手动路径（UserRequestedQrAt 5 分钟内）仅跳过 ②⑤；绝不跳过 ③④，防止关窗重弹或扫码后假重置倒计时。
         public static bool WeiboQrShouldShow(string pngPath, out string why)
         {
             why = "";
+            // 无论是否手动触发：用户已主动关闭或已扫码成功，当前 qrid 一律不再弹出
+            if (!string.IsNullOrEmpty(DismissedWeiboQrid) && !string.IsNullOrEmpty(LastWeiboQrid) && DismissedWeiboQrid == LastWeiboQrid)
+            { why = "用户已主动关闭当前微博二维码弹窗（qrid=" + LastWeiboQrid + "），不再重复弹出"; return false; }
+            if (LastWeiboScanOkAt != null && LastWeiboQrAt != null && LastWeiboScanOkAt.Value >= LastWeiboQrAt.Value)
+            { why = "该码之后已扫码登录成功（weibo.sub 已写入）"; return false; }
+
             bool manual = UserRequestedQrAt != null && (DateTime.Now - UserRequestedQrAt.Value).TotalMinutes <= 5;
             if (!manual)
             {
@@ -1982,8 +2019,6 @@ namespace DDBOTManager
                 double ageMin = (DateTime.Now - LastWeiboQrAt.Value).TotalMinutes;
                 if (ageMin > freshMin)
                 { why = string.Format("忽略 {0:F0} 分钟前的旧码（阈值 {1} 分钟）", ageMin, freshMin); return false; }
-                if (LastWeiboScanOkAt != null && LastWeiboScanOkAt.Value >= LastWeiboQrAt.Value)
-                { why = "该码之后已扫码登录成功（weibo.sub 已写入）"; return false; }
                 string shown = G.CfgGet("WeiboQrShownQrid");
                 if (!string.IsNullOrEmpty(shown) && shown == LastWeiboQrid)
                 { why = "qrid=" + LastWeiboQrid + " 已展示过，重启不重弹"; return false; }
@@ -2151,10 +2186,12 @@ namespace DDBOTManager
                 }
                 if (raw.Contains("B站扫码登陆成功") || raw.Contains("B站扫码登录成功")) LastBiliScanOkAt = DateTime.Now;
                 if (raw.Contains("微博扫码登陆成功") || raw.Contains("微博扫码登录成功")) LastWeiboScanOkAt = DateTime.Now;
-                // 2026-10-24 用户实测：微博扫码后码窗不关——DDBOT 微博扫码模块（lsp/weibo/qrlogin.go）
-                // 从不打"微博扫码登陆成功"，实际成功链日志是"提取到票据 ALT"/"SUB 已获取"/
-                // "已写入配置 weibo.sub 并保存到 application.yaml"（写完 sub 的那条与关窗条件②对齐）
-                if (raw.Contains("已写入配置 weibo.sub")) LastWeiboScanOkAt = DateTime.Now;
+                // 2026-10-24 / R81：DDBOT 微博扫码模块（lsp/weibo/qrlogin.go）实际成功日志为 "SUB 已获取" /
+                // "已写入配置 weibo.sub"，此前漏判 "SUB 已获取" 导致微博扫码成功后码窗永远不关。
+                if (raw.Contains("已写入配置 weibo.sub") || raw.Contains("SUB 已获取")) LastWeiboScanOkAt = DateTime.Now;
+                // R81：实时捕获 DDBOT 发出的 B站/微博 Cookie 失效日志，触发管理器秒级核验并发送带二维码邮件
+                if (IsBiliCookieExpiredLog(raw)) LastBiliCookieExpiredAt = DateTime.Now;
+                if (IsWeiboCookieExpiredLog(raw)) LastWeiboCookieExpiredAt = DateTime.Now;
                 // R61：微博取码证据——qrid 是 DDBOT 每次取码的唯一标识，作为「是否新码」与跨重启幂等键
                 if (raw.IndexOf("QRCode ready, qrid=", StringComparison.OrdinalIgnoreCase) >= 0)
                 {

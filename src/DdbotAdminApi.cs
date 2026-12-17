@@ -351,6 +351,57 @@ namespace DDBOTManager
             }
         }
 
+        /// <summary>
+        /// 查询新版 DDBOT Admin API 扫码登录会话状态（GET /api/v1/login/qrcode/status?session=xxx）。
+        /// state 常见值：waiting / scanned / confirmed / expired / failed。
+        /// </summary>
+        public static bool GetLoginQrStatus(string sessionId, out string state, out string message, out string err)
+        {
+            state = "";
+            message = "";
+            err = "";
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                err = "缺少扫码会话 ID";
+                return false;
+            }
+            int code;
+            string reqErr;
+            string body = Request("GET", "/api/v1/login/qrcode/status?session=" + Uri.EscapeDataString(sessionId), null, 6000, out code, out reqErr);
+            if (code == 404)
+            {
+                state = "expired";
+                message = "扫码会话已结束，请重新获取二维码";
+                return true;
+            }
+            if (code < 200 || code >= 300 || string.IsNullOrEmpty(body))
+            {
+                err = ExtractApiError(body, code, reqErr);
+                return false;
+            }
+            Dictionary<string, object> d = Net.JsonDict(body);
+            if (d == null) { err = "扫码状态响应格式异常"; return false; }
+            state = Net.JsonStr(Net.JsonGet(d, "state"));
+            message = Net.JsonStr(Net.JsonGet(d, "message"));
+            return !string.IsNullOrEmpty(state);
+        }
+
+        /// <summary>
+        /// 取消新版 DDBOT Admin API 扫码会话（POST /api/v1/login/qrcode/cancel），用户主动关闭扫码窗时调用。
+        /// </summary>
+        public static bool CancelLoginQrSession(string sessionId)
+        {
+            if (string.IsNullOrEmpty(sessionId)) return false;
+            try
+            {
+                int code;
+                string reqErr;
+                Request("POST", "/api/v1/login/qrcode/cancel", "{\"session\":\"" + sessionId.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}", 4000, out code, out reqErr);
+                return code >= 200 && code < 300;
+            }
+            catch { return false; }
+        }
+
         public static List<PushItem> GetPushes(int limit, string site, string status, out string err)
         {
             err = "";

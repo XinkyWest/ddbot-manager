@@ -776,8 +776,11 @@ namespace DDBOTManager
                 form.BackColor = MainForm.Card; form.ForeColor = MainForm.Fg;
                 form.StartPosition = FormStartPosition.CenterParent; form.MaximizeBox = false;
                 form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                bool useAdminNoRestart = CanUseAdminQrLogin();
                 Label info = new Label { Location = new Point(16, 14), Size = new Size(448, 92),
-                    Text = "扫码登录：弹出新二维码或换号，会重启 DDBOT。\r\n清除登录：只清空本地账号，不会删除已有订阅。\r\n想临时停用请关掉卡片开关，退订请在群里发命令。" };
+                    Text = useAdminNoRestart
+                        ? "扫码登录：通过 DDBOT 管理接口直接获取二维码，无需重启 DDBOT。\r\n清除登录：只清空本地账号，不会删除已有订阅。\r\n想临时停用请关掉卡片开关，退订请在群里发命令。"
+                        : "扫码登录：弹出新二维码或换号，会重启 DDBOT。\r\n清除登录：只清空本地账号，不会删除已有订阅。\r\n想临时停用请关掉卡片开关，退订请在群里发命令。" };
                 Button login = new Button { Name = "StartPlatformLogin", Text = "扫码登录", Location = new Point(16, 126), Size = new Size(136, 32) };
                 Button clear = new Button { Name = "ClearPlatformLogin", Text = "清除登录", Location = new Point(172, 126), Size = new Size(136, 32) };
                 Button usage = new Button { Text = "查看订阅用法", Location = new Point(328, 126), Size = new Size(136, 32) };
@@ -801,6 +804,20 @@ namespace DDBOTManager
                 G.StyleDarkDialog(form);
                 login.Click += delegate
                 {
+                    if (section == "weibo") DdbotLog.DismissedWeiboQrid = null;
+                    else if (section == "bilibili") DdbotLog.DismissedBiliQrHash = null;
+
+                    if (CanUseAdminQrLogin())
+                    {
+                        string qr0 = LoginQrPath(section);
+                        QrPopup pop0 = CreatePlatformQr(section, qr0, delegate { update(); RefreshAll(true); });
+                        if (!pop0.Visible) pop0.Show();
+                        pop0.BringToFront();
+                        pop0.Activate();
+                        StartAdminPlatformQrLogin(section, pop0, delegate { update(); RefreshAll(true); });
+                        state.Text = "已通过管理接口请求二维码（无需重启 DDBOT）";
+                        return;
+                    }
                     if (!ConfirmLoginAction("将清除 " + name + " 的旧登录凭据并重启 DDBOT 获取二维码，继续？")) return;
                     if (!ApplyPlatformLogin(section, true, update)) return;
                     login.Enabled = clear.Enabled = false; state.Text = "正在重新获取二维码…";
@@ -829,6 +846,41 @@ namespace DDBOTManager
         {
             return Path.Combine(G.CfgGet("DDBotDir") ?? "", section == "weibo" ? "weibo_debug.png" : "qrcode.png");
         }
+        internal static bool CanUseAdminQrLogin()
+        {
+            // 测试注入了旧版重启确认钩子时走旧路径，避免影响 R7/R8 既有回归用例；生产中 Admin API 可用即走无重启取码
+            if (LoginConfirmHook != null) return false;
+            return DdbotAdminApi.Available;
+        }
+
+        /// <summary>R81：通过新版 DDBOT Admin API（POST /api/v1/login/qrcode）无重启获取并轮询 B站/微博二维码。</summary>
+        internal static bool StartAdminPlatformQrLogin(string section, QrPopup pop, Action onDone)
+        {
+            if (pop == null || pop.IsDisposed) return false;
+            string name = section == "weibo" ? "微博" : "B站";
+            int gen = pop.BeginAdminSession("正在向 DDBOT 获取" + name + "二维码（无需重启）…");
+            G.Log("正在通过 DDBOT 管理接口无重启获取" + name + "登录二维码...");
+            System.Threading.Tasks.Task.Run(delegate
+            {
+                byte[] pngBytes;
+                string sessId, err;
+                bool ok = DdbotAdminApi.RequestLoginQrCode(section, out pngBytes, out sessId, out err);
+                if (pop.IsDisposed) return;
+                if (ok && pngBytes != null && pngBytes.Length > 0)
+                {
+                    G.Log("已无重启获取" + name + "登录二维码（session=" + (sessId.Length > 8 ? sessId.Substring(0, 8) : sessId) + "）");
+                    pop.ApplyAdminQrSession(gen, sessId, pngBytes, "请用手机 " + name + " App 扫码登录（无需重启 DDBOT）");
+                }
+                else
+                {
+                    string reason = string.IsNullOrEmpty(err) ? "获取失败" : err;
+                    G.Log("无重启获取" + name + "二维码失败：" + reason);
+                    pop.SetStatusText("获取二维码失败：" + reason + "（可点击「重新获取二维码」重试）", true);
+                }
+            });
+            return true;
+        }
+
         internal static QrPopup CreatePlatformQr(string section, string qr, Action repaint)
         {
             QrPopup existing;
@@ -840,10 +892,38 @@ namespace DDBOTManager
             pop.ResetPlatformBaseline(section);   // R6：创建时记录本轮基线（凭据为空才参与自动关窗）
             pop.ConfigureRefresh(delegate
             {
+                if (section == "weibo") DdbotLog.DismissedWeiboQrid = null;
+                else if (section == "bilibili") DdbotLog.DismissedBiliQrHash = null;
+                if (CanUseAdminQrLogin())
+                    return StartAdminPlatformQrLogin(section, pop, repaint);
                 if (!ConfirmLoginAction("重新获取将清除旧登录并重启 DDBOT，继续？")) return false;
                 return ApplyPlatformLogin(section, true, repaint);
             });
-            pop.FormClosed += delegate { if (repaint != null) repaint(); };
+            pop.FormClosed += delegate
+            {
+                if (pop.UserDismissed && !pop.Scanned)
+                {
+                    // R81：用户故意点 X 关闭，标记当前码已关闭且消耗手动请求标记，绝不再次弹出同一张码
+                    if (section == "weibo")
+                    {
+                        DdbotLog.UserRequestedQrAt = null;
+                        if (!string.IsNullOrEmpty(DdbotLog.LastWeiboQrid))
+                        {
+                            DdbotLog.DismissedWeiboQrid = DdbotLog.LastWeiboQrid;
+                            G.CfgSet("WeiboQrShownQrid", DdbotLog.LastWeiboQrid);
+                            Util.SaveCfg();
+                        }
+                        G.Log("用户已主动关闭微博二维码弹窗，本次不再重复弹出");
+                    }
+                    else if (section == "bilibili")
+                    {
+                        string h = QrPopup.ComputeFileHash(qr);
+                        if (!string.IsNullOrEmpty(h)) DdbotLog.DismissedBiliQrHash = h;
+                        G.Log("用户已主动关闭B站二维码弹窗，本次不再重复弹出");
+                    }
+                }
+                if (repaint != null) repaint();
+            };
             return pop;
         }
         private static readonly Dictionary<string, QrPopup> loginWindows = new Dictionary<string, QrPopup>();
