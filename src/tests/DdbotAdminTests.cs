@@ -59,6 +59,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-041", "R83 组件终端归属识别(拒WindowsTerminal与无关CMD)及三标签UI页面验证", AdminConsoleDockMatchAndPageUi);
             Run("AUTO-ADM-042", "R83 真实Win32窗口SetParent嵌入与管理器关闭自动释放(子窗口完好存活)", AdminConsoleDockRealAttachAndReleaseOnClose);
             Run("AUTO-ADM-043", "R84 组件终端隐藏三槽位防200x100缩微校验及最小/宽窗体无重叠布局", AdminConsoleHostHiddenSizeAndMinLayout);
+            Run("AUTO-ADM-044", "R85 人工重启静默期内不阻塞单次快速登录与密码自动登录且未配密码时不误发掉线邮件", AdminManualRestartMuteUnblocksAutoLogin);
+            Run("AUTO-ADM-045", "R85 控制面 /api/consoles/detach 与 /api/exit 鉴权及零损释放已嵌入组件窗口闭环", AdminCtrlDetachAndExitApiLoop);
         }
 
         private static void ResetDdbotLogStatics()
@@ -2616,6 +2618,206 @@ namespace DDBOTManagerTests
                         Assert(info.ClientRectangle.Contains(b.Bounds), "infoBar 按钮越界 @" + sz + "：" + b.Name);
                 }
                 form.Hide();
+            }
+        }
+
+        private static void AdminManualRestartMuteUnblocksAutoLogin()
+        {
+            string dir = Fixture("r85-mute-autologin");
+            Reset(dir);
+            int port = CtrlFreePort();
+            string ncDir = Path.Combine(dir, "NapCat");
+            Directory.CreateDirectory(Path.Combine(ncDir, "config"));
+            File.WriteAllText(Path.Combine(ncDir, "config", "webui.json"),
+                "{\"host\":\"127.0.0.1\",\"port\":" + port + ",\"token\":\"t-r85\"}", Encoding.UTF8);
+
+            G.CfgSet("NapCatDir", ncDir);
+            G.CfgSet("NapCatQQ", "3849080455");
+            G.CfgSet("NapCatPasswordMd5", "0123456789abcdef0123456789abcdef");
+            G.CfgSet("QrAutoRecover", "1");
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+
+            int pwdCalls = 0;
+            int quickCalls = 0;
+            bool loggedIn = false;
+            var th = new Thread(delegate()
+            {
+                try
+                {
+                    while (listener.IsListening)
+                    {
+                        HttpListenerContext ctx = listener.GetContext();
+                        string path = ctx.Request.Url.AbsolutePath;
+                        string resp = "{\"code\":0,\"data\":null,\"message\":\"success\"}";
+                        if (path == "/api/auth/login")
+                            resp = "{\"code\":0,\"data\":{\"Credential\":\"cred-r85\"},\"message\":\"success\"}";
+                        else if (path == "/api/QQLogin/CheckLoginStatus")
+                            resp = loggedIn
+                                ? "{\"code\":0,\"data\":{\"isLogin\":true,\"isOffline\":false,\"loginError\":\"\"},\"message\":\"success\"}"
+                                : "{\"code\":0,\"data\":{\"isLogin\":false,\"isOffline\":true,\"loginError\":\"\"},\"message\":\"success\"}";
+                        else if (path == "/api/QQLogin/GetQuickLoginListNew")
+                        {
+                            quickCalls++;
+                            resp = "{\"code\":0,\"data\":[],\"message\":\"success\"}";
+                        }
+                        else if (path == "/api/QQLogin/PasswordLogin")
+                        {
+                            pwdCalls++;
+                            loggedIn = true;
+                            resp = "{\"code\":0,\"data\":null,\"message\":\"success\"}";
+                        }
+                        byte[] buf = Encoding.UTF8.GetBytes(resp);
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+                        ctx.Response.Close();
+                    }
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            var sent = new List<string>();
+            var oldCap = Net.NotifyCaptureForTest;
+            var oldOnline = NapCatApi.OnlineOverride;
+            Net.NotifyCaptureForTest = delegate(string t, string b, byte[] img, string cap) { sent.Add(t + "\n" + b); };
+            NapCatApi.OnlineOverride = delegate() { return loggedIn; };
+            try
+            {
+                // Subcase A: 240s 人工重启静默期内，TickQrOutageRecover 仍应立即触发密码自动登录并上线
+                NapCatApi.ResetStateForTest();
+                NapCatApi.ProbeNow();
+                G.NapCatMuteUntil = DateTime.Now.AddSeconds(240);
+                G.QrOutageNotified = false;
+                G.NapCatAutoLoginTried = false;
+                G.NapCatAutoLoginBusy = false;
+                G.QrOutageSilentLogged = false;
+                G.QrProbeAt = null;
+                G.QrProbeFail = 0;
+                G.QrProbeMissingSince = DateTime.Now.AddSeconds(-15);
+
+                using (var form = new MainForm(true))
+                {
+                    form.TickQrOutageRecover(true);
+                    DateTime deadline = DateTime.Now.AddSeconds(6);
+                    while (DateTime.Now < deadline && (!loggedIn || G.NapCatAutoLoginBusy))
+                        Thread.Sleep(50);
+
+                    Assert(pwdCalls == 1, "人工重启静默期内应立即触发 1 次密码自动登录，实际 pwdCalls=" + pwdCalls);
+                    Assert(loggedIn, "密码自动登录后应立即确认上线");
+                    Assert(sent.Count == 0, "静默期内自动登录成功不应误发掉线邮件，实际 sent=" + sent.Count);
+
+                    // Subcase B: 未配置密码且处于人工重启静默期时，只尝试快速登录，不抢发掉线二维码邮件且不锁死 QrOutageNotified
+                    loggedIn = false;
+                    quickCalls = 0;
+                    sent.Clear();
+                    G.CfgSet("NapCatPasswordMd5", "");
+                    G.NapCatMuteUntil = DateTime.Now.AddSeconds(240);
+                    G.QrOutageNotified = false;
+                    G.NapCatAutoLoginTried = false;
+                    G.NapCatAutoLoginBusy = false;
+                    NapCatApi.ResetStateForTest();
+                    NapCatApi.ProbeNow();
+
+                    form.TryOneShotAutoLoginCore(null, false, false, true);
+                    Assert(quickCalls >= 1, "未配密码时静默期内仍应先试一次快速登录");
+                    Assert(sent.Count == 0, "未配密码且处于人工重启静默期时不应抢发掉线二维码邮件");
+                    Assert(!G.QrOutageNotified, "静默期内抑制发信后不应提前置位 QrOutageNotified，确保静默期满后可正常兜底通知一次");
+                }
+            }
+            finally
+            {
+                G.NapCatMuteUntil = null;
+                Net.NotifyCaptureForTest = oldCap;
+                NapCatApi.OnlineOverride = oldOnline;
+                NapCatApi.ResetStateForTest();
+                try { listener.Stop(); } catch { }
+            }
+        }
+
+        private static void AdminCtrlDetachAndExitApiLoop()
+        {
+            string dir = Fixture("r85-ctrl-detach-exit");
+            Reset(dir);
+            int port = CtrlFreePort();
+            string tok = "r85-ctrl-detach-exit-token";
+            G.CfgSet("CtrlEnabled", "1");
+            G.CfgSet("CtrlPort", port.ToString());
+            G.CfgSet("CtrlToken", tok);
+
+            Form oldUi = G.UiForm;
+            Action oldExit = MainForm.ExitOverrideForTest;
+            try
+            {
+                Assert(Net.CtrlStart(), "真实控制面必须能成功启动");
+                using (var form = new MainForm(true))
+                using (var fakeConsole = new Form())
+                {
+                    G.UiForm = form;
+                    fakeConsole.Text = "DDManager-R85-DetachTest";
+                    fakeConsole.FormBorderStyle = FormBorderStyle.Sizable;
+                    fakeConsole.StartPosition = FormStartPosition.Manual;
+                    fakeConsole.Location = new Point(-32000, -32000);
+                    fakeConsole.Size = new Size(320, 220);
+                    fakeConsole.Show();
+                    IntPtr childHwnd = fakeConsole.Handle;
+
+                    ConsoleDockManager.DetachAll("测试前清理");
+                    ConsoleDockManager.ClearManualReleased();
+                    var slotPanel = new Panel { Size = new Size(300, 200) };
+                    form.Controls.Add(slotPanel);
+
+                    Assert(ConsoleDockManager.Attach("ddbot", childHwnd, 48501, "DDManager-R85-DetachTest", slotPanel),
+                        "测试前置接入虚拟窗口必须成功");
+                    Assert(ConsoleDockManager.DockedCount == 1, "接入后 DockedCount 必须为 1");
+
+                    Func<string, string, string, string> callCtrl = delegate(string path, string method, string t)
+                    {
+                        var task = System.Threading.Tasks.Task.Run(delegate { return RealCtrlHttp(port, path, method, t); });
+                        while (!task.IsCompleted) { Application.DoEvents(); Thread.Sleep(10); }
+                        return task.GetAwaiter().GetResult();
+                    };
+
+                    string st = callCtrl("/api/status", "GET", tok);
+                    Assert(st.StartsWith("200|") && st.Contains("\"dockedConsoles\":1"),
+                        "/api/status 必须包含 dockedConsoles:1，实际：" + st);
+
+                    Assert(callCtrl("/api/consoles/detach", "POST", null).StartsWith("403|"), "无 token 调 detach 必须 403");
+                    Assert(callCtrl("/api/consoles/detach", "GET", tok).StartsWith("405|"), "GET detach 必须 405");
+                    Assert(callCtrl("/api/exit", "POST", null).StartsWith("403|"), "无 token 调 exit 必须 403");
+                    Assert(callCtrl("/api/exit", "GET", tok).StartsWith("405|"), "GET exit 必须 405");
+
+                    string det = callCtrl("/api/consoles/detach", "POST", tok);
+                    Assert(det.StartsWith("200|") && det.Contains("\"releasedCount\":1") && det.Contains("\"detached\":true"),
+                        "POST /api/consoles/detach 应返回 releasedCount=1，实际：" + det);
+                    Assert(ConsoleDockManager.DockedCount == 0 && !ConsoleDockManager.IsSlotDocked("ddbot"),
+                        "detach 后 DockedCount 必须归零");
+                    Assert(!fakeConsole.IsDisposed && ConsoleDockManager.IsWindow(childHwnd) && ConsoleDockManager.GetParent(childHwnd) == IntPtr.Zero,
+                        "detach 后子窗口必须完整存活并恢复为独立顶级窗口");
+
+                    Assert(ConsoleDockManager.Attach("ddbot", childHwnd, 48501, "DDManager-R85-DetachTest", slotPanel),
+                        "测试重新接入虚拟窗口必须成功");
+                    int exitCalled = 0;
+                    MainForm.ExitOverrideForTest = delegate() { Interlocked.Increment(ref exitCalled); };
+                    string exRes = callCtrl("/api/exit", "POST", tok);
+                    Assert(exRes.StartsWith("200|") && exRes.Contains("\"accepted\":true"),
+                        "POST /api/exit 应返回 accepted:true，实际：" + exRes);
+                    Assert(exitCalled == 1, "ExitOverrideForTest 应被调用 1 次");
+                    Assert(ConsoleDockManager.DockedCount == 0 && !fakeConsole.IsDisposed && ConsoleDockManager.IsWindow(childHwnd) && ConsoleDockManager.GetParent(childHwnd) == IntPtr.Zero,
+                        "/api/exit 退出前必须先零损释放已接入窗口");
+                }
+            }
+            finally
+            {
+                MainForm.ExitOverrideForTest = oldExit;
+                G.UiForm = oldUi;
+                ConsoleDockManager.DetachAll("测试清理");
+                ConsoleDockManager.ClearManualReleased();
+                Net.CtrlStop();
             }
         }
     }

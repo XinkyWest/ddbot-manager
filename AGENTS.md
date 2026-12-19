@@ -260,3 +260,10 @@
   - **滚动缓冲保持与深色滚动条**：`ResizeWindowToHost` 用 `SendMessageTimeout` 包裹 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` 并通过 `SyncConsoleBufferToViewport`（含 `GetConsoleWindow() == IntPtr.Zero` 进程控制台守卫）同步列宽并保持 `>=3000` 行滚动缓冲；将原生白底滚动条精确裁出视口右侧，叠加自绘 `ConsoleDarkScrollBar`（支持拖拽、翻页、置底）。
   - **ALAS 现代终端卡片**：采用圆角 `TerminalCard` 包裹、`TerminalTabPill`（抗锯齿状态圆点+光晕+完整标题+状态微字）、二级状态动作栏（PID/提示 +「置底」「弹出独立窗」「重启组件」）以及带状态徽标的空态引导卡片。
 - **验证与发布**：版本号升至 `84.0.0.0`，新增 `AUTO-ADM-043`（`AUTO-ADM-` 43/43、`AUTO-UI-` 5/5 全部 PASS，本地 `PrintWindow` 3 场景实拍复核无裁切无重叠），推送 `r84-20261220` 经 GitHub Actions 发布并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-20 R85：人工重启秒级触发自动登录 + 优雅释放与退出控制面
+- **解绑人工重启静默期与自动登录（`src/Main.cs`）**：
+  - `RestartNapCatSafe()` 复位并重设 `QrProbeMissingSince` 计时起点，`TickQrOutageRecover` 增设 `NapCatRestartBusy` 守卫并将 `NapCatMuteUntil` 降级为仅抑制掉线告警邮件与主动刷码；`BotTimerTick` 与 `TickQrOutageRecover` 在人工重启静默期内检测到 `NapCatApi.Available && !G.NapCatAutoLoginTried` 时立即执行一次「快速登录 → 可选密码登录」（分别轮询等待 10s / 15s 上线确认），若仍未上号且未触发验证码则不抢发掉线邮件、保留静默期满后兜底通知。
+- **控制面零损释放与优雅退出（`src/Net.cs`、`src/Main.cs`、`src/ConsoleHostPage.cs`）**：
+  - `/api/status` 新增 `dockedConsoles` 字段；新增 `POST /api/consoles/detach`（立即零损释放全部已接入控制台回桌面）与 `POST /api/exit`（异步切回桌面 UI 线程执行 `SafeExit()` 先 `DetachAll` 再退出，彻底杜绝远程维护强杀丢窗口）；完善自动接入日志指引「可在左侧「组件终端」页查看」。
+- **验证与发布**：版本号升至 `85.0.0.0`，新增 `AUTO-ADM-044`、`AUTO-ADM-045`（`AUTO-ADM-` 45/45、`AUTO-CTRL-` 8/8 全部 PASS），推送 `r85-20261220` 经 GitHub Actions 发布并通过 R84 原生 `POST /api/selfupdate?force=1` 无损热升级部署至 `lhins-5q49tl4b`。

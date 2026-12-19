@@ -1289,6 +1289,23 @@ namespace DDBOTManager
                 CtrlWriteJson(ctx, 200, "{\"code\":0,\"data\":" + CtrlSelfUpdateStatusJson() + "}");
                 return;
             }
+            if (path == "/api/consoles/detach")
+            {
+                if (method != "POST") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                int released = MainForm.DetachConsolesFromApi();
+                G.Log("[ctrl] POST /api/consoles/detach -> released " + released);
+                CtrlWriteJson(ctx, 200, "{\"code\":0,\"data\":{\"detached\":true,\"releasedCount\":" + released + "},\"message\":\"detached\"}");
+                return;
+            }
+            if (path == "/api/exit")
+            {
+                if (method != "POST") { CtrlWriteJson(ctx, 405, "{\"code\":405,\"data\":null,\"message\":\"method not allowed\"}"); return; }
+                bool ok = MainForm.ExitFromApi();
+                G.Log("[ctrl] POST /api/exit -> " + (ok ? "accepted" : "rejected"));
+                if (!ok) CtrlWriteJson(ctx, 200, "{\"code\":412,\"data\":null,\"message\":\"manager form not ready\"}");
+                else CtrlWriteJson(ctx, 200, "{\"code\":0,\"data\":{\"accepted\":true},\"message\":\"exiting\"}");
+                return;
+            }
             CtrlWriteJson(ctx, 404, "{\"code\":404,\"data\":null,\"message\":\"not found\"}");
         }
 
@@ -1347,6 +1364,7 @@ namespace DDBOTManager
               .Append('}');
 
             sb.Append(",\"napAlive\":").Append(Util.SafeBool(delegate { return Util.IsNapCatAlive(null); }) ? "true" : "false");
+            sb.Append(",\"dockedConsoles\":").Append(ConsoleDockManager.DockedCount);
             sb.Append('}');
             return sb.ToString();
         }

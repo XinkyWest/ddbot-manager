@@ -511,7 +511,7 @@ namespace DDBOTManager
                 }
 
                 ResizeWindowToHost(hwnd, (uint)Math.Max(0, pid), hostPanel);
-                G.Log("【组件终端】已自动接入 " + slot.DisplayName + " 窗口 (PID " + pid + ")");
+                G.Log("【组件终端】已自动接入 " + slot.DisplayName + " 窗口 (PID " + pid + "，可在左侧「组件终端」页查看)");
                 return true;
             }
             catch (Exception ex)

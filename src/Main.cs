@@ -2439,7 +2439,19 @@ namespace DDBOTManager
                     TickQrPopupCore(qr, mt, showQr);
                     if (showQr && CanPromptScan() && G.LastQrMtime != null && mt > G.LastQrMtime.Value)
                     {
-                        if (muted) G.Log("检测到二维码变化（人工重启中，静默）");
+                        if (muted)
+                        {
+                            string cfgQqMuted = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+                            if (Volatile.Read(ref NapCatRestartBusy) == 0 && NapCatApi.Available && !G.NapCatAutoLoginTried && NapCatApi.IsValidQqNumber(cfgQqMuted))
+                            {
+                                G.Log("检测到二维码变化（人工重启后未自动上号，立即尝试快速登录/密码登录）");
+                                StartOneShotAutoLoginAsync(qr, false, true);
+                            }
+                            else
+                            {
+                                G.Log("检测到二维码变化（人工重启中，静默）");
+                            }
+                        }
                         else if (G.QrOutageNotified)
                         {
                             // R82 防风控一次制：本轮掉线已经发送过 1 次离线二维码/验证码通知，
@@ -2954,6 +2966,9 @@ namespace DDBOTManager
                 G.QrOutageNotified = false;
                 G.NapCatAutoLoginTried = false;
                 G.QrOutageSilentLogged = false;
+                G.QrProbeMissingSince = null;
+                G.QrProbeAt = null;
+                G.QrProbeFail = 0;
                 napQqAutoLoginSynced = false;
                 G.Log("NapCat 重启中...（优先保留本机快速登录信息，后台重启不阻塞 UI）");
                 NapCatApi.InvalidateForRestart();
@@ -2980,6 +2995,9 @@ namespace DDBOTManager
                         int qqExit = StopQQForNapCatRestart(true);
                         if (qqExit != 0) G.Log("NapCat 重启：QQ 清理返回 " + qqExit + "（QQ 可能未运行；继续启动 NapCat）");
                         StartNapCatChecked(dir, "NapCat 重启");
+                        G.QrProbeMissingSince = DateTime.Now;
+                        G.QrProbeAt = null;
+                        G.QrProbeFail = 0;
                         RefreshTrayArea();
                     }
                     catch (Exception ex) { G.Log("NapCat 重启异常: " + ex.Message); }
@@ -2999,7 +3017,8 @@ namespace DDBOTManager
         {
             if (G.IsAnyMaintenanceActive()) return;
             if (G.CfgGet("QrAutoRecover") == "0") return;
-            if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return;
+            if (Volatile.Read(ref NapCatRestartBusy) == 1) { G.QrProbeMissingSince = null; return; }
+            bool muted = G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value;
             if (!napAlive) { G.QrProbeMissingSince = null; return; }
             if (!CanPromptScan()) { G.QrProbeMissingSince = null; G.QrProbeFail = 0; return; }
             if (IsQqConfirmedOnline())
@@ -3020,9 +3039,10 @@ namespace DDBOTManager
             if (NapCatApi.Available && !G.NapCatAutoLoginTried && NapCatApi.IsValidQqNumber(cfgQq))
             {
                 G.QrProbeAt = DateTime.Now;
-                StartOneShotAutoLoginAsync(null, false);
+                StartOneShotAutoLoginAsync(null, false, muted);
                 return;
             }
+            if (muted) return;
 
             // 若 NapCat 已在 150 秒内生成了有效二维码，绝不主动调 RefreshQr 顶掉用户正在扫的活码
             string existingQr = Util.EffectiveQrPngPath();
@@ -3091,14 +3111,14 @@ namespace DDBOTManager
         }
 
         /// <summary>R82：后台启动一次性的「本机快速登录 → 可选密码登录 → 单次告警」流程（同一次掉线绝不重复执行）。</summary>
-        private void StartOneShotAutoLoginAsync(string qrPngPath, bool afterRecovery)
+        private void StartOneShotAutoLoginAsync(string qrPngPath, bool afterRecovery, bool suppressQrMailWhenMuted = false)
         {
             if (G.NapCatAutoLoginTried || G.NapCatAutoLoginBusy || G.QrOutageNotified) return;
             G.NapCatAutoLoginTried = true;
             G.NapCatAutoLoginBusy = true;
             Task.Run(delegate
             {
-                try { TryOneShotAutoLoginCore(qrPngPath, afterRecovery, true); }
+                try { TryOneShotAutoLoginCore(qrPngPath, afterRecovery, true, suppressQrMailWhenMuted); }
                 catch (Exception ex) { G.Log("自动登录恢复异常：" + ex.Message); }
                 finally { G.NapCatAutoLoginBusy = false; }
             });
@@ -3111,7 +3131,7 @@ namespace DDBOTManager
         ///      若触发验证码或新设备验证，只发 1 封验证通知并锁死本轮不再重试；
         ///   ③ 以上都未恢复在线时，只发 1 封离线二维码通知并锁死本轮不再刷屏/不再刷新。
         /// </summary>
-        internal void TryOneShotAutoLoginCore(string qrPngPath, bool afterRecovery, bool waitOnlineCheck)
+        internal void TryOneShotAutoLoginCore(string qrPngPath, bool afterRecovery, bool waitOnlineCheck, bool suppressQrMailWhenMuted = false)
         {
             string qq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
             if (G.QrOutageSince == null) G.QrOutageSince = DateTime.Now;
@@ -3126,7 +3146,7 @@ namespace DDBOTManager
                     G.Log("QQ 掉线恢复：已提交快速登录请求，等待上线确认…");
                     if (waitOnlineCheck)
                     {
-                        for (int i = 0; i < 6; i++)
+                        for (int i = 0; i < 10; i++)
                         {
                             Thread.Sleep(1000);
                             NapCatApi.ProbeNow();
@@ -3160,7 +3180,7 @@ namespace DDBOTManager
                         G.Log("QQ 掉线恢复：密码登录请求已受理，等待上线确认…");
                         if (waitOnlineCheck)
                         {
-                            for (int i = 0; i < 6; i++)
+                            for (int i = 0; i < 15; i++)
                             {
                                 Thread.Sleep(1000);
                                 NapCatApi.ProbeNow();
@@ -3191,7 +3211,13 @@ namespace DDBOTManager
                 }
             }
 
-            // 步骤 ③：仍未恢复在线 → 只发 1 封离线二维码通知，并置位 QrOutageNotified 锁死本轮
+            // 步骤 ③：仍未恢复在线 → 若处于人工重启静默期则暂不发离线二维码邮件（由静默期结束后兜底），否则只发 1 封并锁死本轮
+            if (suppressQrMailWhenMuted)
+            {
+                G.QrProbeAt = null;
+                G.Log("人工重启静默期内：自动登录未上号，暂不发送掉线二维码邮件（若静默期结束后仍未上线将发送 1 次通知）");
+                return;
+            }
             G.QrOutageNotified = true;
             G.QrOutageSilentLogged = false;
             SendQrScanNotify(afterRecovery, qrPngPath);
@@ -3737,6 +3763,44 @@ namespace DDBOTManager
                     G.Log("控制接口：未知的重启目标 " + which);
                     return RestartOutcome.PreconditionFailed;
             }
+        }
+
+        internal static Action ExitOverrideForTest = null;
+
+        public static int DetachConsolesFromApi()
+        {
+            int before = ConsoleDockManager.DockedCount;
+            ConsoleDockManager.DetachAll("控制接口请求释放");
+            return before;
+        }
+
+        public static bool ExitFromApi()
+        {
+            if (ExitOverrideForTest != null)
+            {
+                ConsoleDockManager.DetachAll("控制接口安全退出(测试)");
+                ExitOverrideForTest();
+                return true;
+            }
+            MainForm form = G.UiForm as MainForm;
+            if (form == null || form.IsDisposed)
+            {
+                G.Log("控制接口：管理器窗体未就绪，exit 请求被拒绝");
+                return false;
+            }
+            Task.Run(delegate
+            {
+                Thread.Sleep(80);
+                try
+                {
+                    if (!form.IsDisposed && form.IsHandleCreated)
+                        form.BeginInvoke((Action)delegate { form.SafeExit(); });
+                    else
+                        ConsoleDockManager.DetachAll("控制接口安全退出");
+                }
+                catch { try { ConsoleDockManager.DetachAll("控制接口安全退出"); } catch { } }
+            });
+            return true;
         }
 
         /// 控制接口触发的 NapCat 自愈：与 botTimer 那条路径共用同一套前置判据，
