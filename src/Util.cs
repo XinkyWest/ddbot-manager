@@ -4393,6 +4393,30 @@ public static int CountBackups(string component)
             catch { return false; }
         }
 
+        /// <summary>校验文件是否为合法的 Windows PE 可执行程序（支持 x64 0x8664、AnyCPU/x86 0x014c 与 ARM64 0xAA64，拦截 HTML/JSON 错误页）。</summary>
+        public static bool IsValidPeExe(string path)
+        {
+            try
+            {
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    if (fs.Length < 64) return false;
+                    using (BinaryReader br = new BinaryReader(fs))
+                    {
+                        if (br.ReadUInt16() != 0x5A4D) return false;      // "MZ"
+                        fs.Position = 0x3C;
+                        int pe = br.ReadInt32();
+                        if (pe <= 0 || pe + 6 > fs.Length) return false;
+                        fs.Position = pe;
+                        if (br.ReadUInt32() != 0x00004550) return false;  // "PE\0\0"
+                        ushort machine = br.ReadUInt16();
+                        return machine == 0x8664 || machine == 0x014c || machine == 0xAA64;
+                    }
+                }
+            }
+            catch { return false; }
+        }
+
         /// 缓存 zip 是否可用：被占用时等待 3 秒重试，仍不可用出中文引导。
         /// 可用时返回 true；被占用且重试后仍占用时返回 false 且 guidance 是「占用」类；
         /// 文件不存在或半截（<1MB）时返回 false 且 guidance 是「需重新下载」类。

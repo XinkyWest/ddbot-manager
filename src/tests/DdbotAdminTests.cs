@@ -2809,6 +2809,12 @@ namespace DDBOTManagerTests
                     Assert(exitCalled == 1, "ExitOverrideForTest 应被调用 1 次");
                     Assert(ConsoleDockManager.DockedCount == 0 && !fakeConsole.IsDisposed && ConsoleDockManager.IsWindow(childHwnd) && ConsoleDockManager.GetParent(childHwnd) == IntPtr.Zero,
                         "/api/exit 退出前必须先零损释放已接入窗口");
+
+                    Assert(Util.IsValidWin64Exe(Assembly.GetExecutingAssembly().Location),
+                        "R85 必须以 /platform:x64 编译出 0x8664 PE，以兼容历史版本 SelfUpdate 校验");
+                    string fakeHtml = Path.Combine(dir, "bad.exe");
+                    File.WriteAllText(fakeHtml, "<html>error</html>", Encoding.UTF8);
+                    Assert(!Util.IsValidPeExe(fakeHtml), "IsValidPeExe 必须拦截非 PE 的错误页");
                 }
             }
             finally

@@ -10,7 +10,7 @@ if not exist "%CSC%" (
     echo ERROR: .NET Framework 4.x csc.exe not found on this machine.
     exit /b 2
 )
-"%CSC%" /nologo /target:winexe /win32icon:app.ico /platform:anycpu /optimize+ /codepage:65001 /warn:0 ^
+"%CSC%" /nologo /target:winexe /win32icon:app.ico /platform:x64 /optimize+ /codepage:65001 /warn:0 ^
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Web.Extensions.dll /r:Microsoft.CSharp.dll ^
   /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll ^
   /resource:avatars\04-normal.png,DDBOTManager.Avatars.04-normal.png ^

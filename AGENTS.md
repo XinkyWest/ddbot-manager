@@ -266,4 +266,5 @@
   - `RestartNapCatSafe()` 复位并重设 `QrProbeMissingSince` 计时起点，`TickQrOutageRecover` 增设 `NapCatRestartBusy` 守卫并将 `NapCatMuteUntil` 降级为仅抑制掉线告警邮件与主动刷码；`BotTimerTick` 与 `TickQrOutageRecover` 在人工重启静默期内检测到 `NapCatApi.Available && !G.NapCatAutoLoginTried` 时立即执行一次「快速登录 → 可选密码登录」（分别轮询等待 10s / 15s 上线确认），若仍未上号且未触发验证码则不抢发掉线邮件、保留静默期满后兜底通知。
 - **控制面零损释放与优雅退出（`src/Net.cs`、`src/Main.cs`、`src/ConsoleHostPage.cs`）**：
   - `/api/status` 新增 `dockedConsoles` 字段；新增 `POST /api/consoles/detach`（立即零损释放全部已接入控制台回桌面）与 `POST /api/exit`（异步切回桌面 UI 线程执行 `SafeExit()` 先 `DetachAll` 再退出，彻底杜绝远程维护强杀丢窗口）；完善自动接入日志指引「可在左侧「组件终端」页查看」。
+- **构建与自更新 PE 校验修复（`scripts/release.ps1`、`src/build.bat`、`src/tests/run-tests.ps1`、`src/Util.cs`、`src/SelfUpdate.cs`）**：将构建目标从 `/platform:anycpu`（`0x014c`）统一改为 `/platform:x64`（`0x8664`），使历史版本 `SelfUpdate` 的 `IsValidWin64Exe` 校验一次通过；同时新增 `Util.IsValidPeExe` 兼容 x64/AnyCPU/ARM64 PE 可执行文件并拦截 HTML/JSON 错误页。
 - **验证与发布**：版本号升至 `85.0.0.0`，新增 `AUTO-ADM-044`、`AUTO-ADM-045`（`AUTO-ADM-` 45/45、`AUTO-CTRL-` 8/8 全部 PASS），推送 `r85-20261220` 经 GitHub Actions 发布并通过 R84 原生 `POST /api/selfupdate?force=1` 无损热升级部署至 `lhins-5q49tl4b`。

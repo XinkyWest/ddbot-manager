@@ -14,7 +14,7 @@ $names = @('Util.cs', 'Net.cs', 'Versions.cs', 'Main.cs', 'ConfigForm.cs', 'BotC
 $files = @($names | ForEach-Object { Join-Path $source $_ })
 $tests = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName })
 $exe = Join-Path $output 'RegressionTests.exe'
-$compilerArgs = @('/nologo', '/target:exe', '/main:DDBOTManagerTests.RegressionTests', '/platform:anycpu', '/optimize+', '/codepage:65001', '/warn:4',
+$compilerArgs = @('/nologo', '/target:exe', '/main:DDBOTManagerTests.RegressionTests', '/platform:x64', '/optimize+', '/codepage:65001', '/warn:4',
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Management.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll',
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', ('/out:' + $exe)) + $files + $tests
 $avatarFiles = @(Get-ChildItem -LiteralPath (Join-Path $source 'avatars') -Filter '*.png' | Sort-Object Name)

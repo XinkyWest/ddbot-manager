@@ -441,10 +441,10 @@ namespace DDBOTManager
                 err = "sha256 校验失败（期望 " + r.AssetDigest + "，实际 " + gotSha + "）";
                 return false;
             }
-            if (!G.SuppressProcessLaunch && !Util.IsValidWin64Exe(dest))
+            if (!G.SuppressProcessLaunch && !Util.IsValidPeExe(dest))
             {
                 try { File.Delete(dest); } catch { }
-                err = "下载文件不是有效的 64 位程序（疑似源返回错误页）";
+                err = "下载文件不是有效的 Windows 可执行程序（疑似源返回错误页）";
                 return false;
             }
             return true;

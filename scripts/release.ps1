@@ -21,7 +21,7 @@ $names = @('Util.cs','Net.cs','Versions.cs','Main.cs','ConfigForm.cs','BotConfig
 $files = @($names | ForEach-Object { Join-Path $src $_ })
 $args = @(
     '/nologo', '/target:winexe', ("/win32icon:" + (Join-Path $src 'app.ico')),
-    '/platform:anycpu', '/optimize+', '/codepage:65001', '/warn:0',
+    '/platform:x64', '/optimize+', '/codepage:65001', '/warn:0',
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Management.dll',
     '/r:System.Web.Extensions.dll', '/r:Microsoft.CSharp.dll',
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
