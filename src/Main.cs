@@ -860,6 +860,23 @@ namespace DDBOTManager
             try { var _ = logBox.Handle; } catch { }
             G.ApplyDarkThemeRecursive(this);   // 全窗暗色系统绘制（滚动条/数字箭头）
 
+            // R84：实机启动时按屏幕工作区适度放宽默认窗体，确保 120 列终端日志不折行（测试模式保持 960x700 几何基线）
+            if (!uiOnlyMode)
+            {
+                try
+                {
+                    Rectangle wa = Screen.FromControl(this).WorkingArea;
+                    int defW = Math.Max(960, Math.Min(1140, wa.Width - 60));
+                    int defH = Math.Max(700, Math.Min(750, wa.Height - 60));
+                    ClientSize = new Size(defW, defH);
+                }
+                catch { }
+            }
+            ClientSizeChanged += delegate
+            {
+                try { if (consolePage != null && !consolePage.IsDisposed) consolePage.OnOwnerSizeChanged(); } catch { }
+            };
+
             NavSelect(0);   // 默认主页
         }
 

@@ -249,3 +249,14 @@
   - **退出安全释放机制**：在 `SafeExit()`、`OnFormClosing`、`OnFormClosed`、`Dispose`、`Application.ApplicationExit`、`AppDomain.ProcessExit` 与 `AppDomain.UnhandledException` 均强制同步执行 `ConsoleDockManager.DetachAll()`，先 `SetParent(hwnd, IntPtr.Zero)` 解除父子关系再恢复原始 `WS_OVERLAPPEDWINDOW` 样式与位置，确保退出或自更新管理器时三个组件不断线、不退出，完好释放回桌面；重启单个组件前亦先 `Detach(key, false)` 保证原有优雅停机与自动接回顺畅工作。
   - 新增 `ConsoleHostPage`：侧边栏第 8 项「组件终端」（索引 7，原有 0..6 不变），顶部提供 3 个带实时状态圆点的胶囊切换标签（`DDBOT` / `NapCat` / `DD_Screen`）、右上角「自动接入」默认开启开关（配置项 `AutoDockConsoles=1`）及「重新接入」「弹出当前」「全部释放」按钮。
 - **构建、验证与发布**：`ConsoleHostPage.cs` 已纳入 `src/build.bat`、`scripts/release.ps1`、`src/tests/run-tests.ps1`，版本号升至 `83.0.0.0`，更新 `AUTO-ADM-005` 并新增 `AUTO-ADM-041`、`AUTO-ADM-042`（含真实 Win32 窗口嵌入与父窗关闭子窗存活验证，`AUTO-ADM-` 42/42 PASS），推送 `r83-20261219` 经 GitHub Actions 构建发布并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-20 R84：修复「组件终端」显示不全并重构 ALAS 圆角终端界面
+- **根因定位（本地 `PrintWindow` 实拍 + `conhost` 实测）**：
+  1. **隐藏 `Panel` `200×100` 缩微 Bug**：启动默认停留在「主页」且非当前标签页处于 `Visible=false`，WinForms 跳过 `DockStyle.Fill` 布局使 `clipPanel` 保持 `200×100`，导致后台自动接入把 3 个 `conhost.exe` 压缩到 25 列×6 行。
+  2. **无 `WM_ENTERSIZEMOVE` 缩放折叠滚动缓冲**：直接 `SetWindowPos` 导致 `conhost` 将 9001 行回滚缓冲折叠为单页且丢失滚动条，同时原 `WS_VSCROLL` 白条刺眼、120 列横向易被裁切。
+  3. **外观与排版瑕疵**：`StyleRoundedButton` 覆盖了标签页状态圆点自绘；空态描述文本被 `Height=48` 截断；裸黑框无卡片层级、缺 PID 信息栏与置底/重启快捷键。
+- **核心修复与 UI 重构（`src/ConsoleHostPage.cs`、`src/Main.cs`）**：
+  - **显式有效尺寸布局**：`ConsoleHostPage` 通过 `ResolveEffectivePageSize()` 与 `MainForm.ClientSizeChanged` 显式布局全部 3 个槽位（即使启动隐藏在主页也保持 `>= 680×440`），彻底根治 `200×100` 缩微；非测试模式启动窗口按工作区适度放宽至 `1140×750`（保留 `uiOnlyMode` 测试 `960×700` 基线）。
+  - **滚动缓冲保持与深色滚动条**：`ResizeWindowToHost` 用 `SendMessageTimeout` 包裹 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` 并通过 `SyncConsoleBufferToViewport`（含 `GetConsoleWindow() == IntPtr.Zero` 进程控制台守卫）同步列宽并保持 `>=3000` 行滚动缓冲；将原生白底滚动条精确裁出视口右侧，叠加自绘 `ConsoleDarkScrollBar`（支持拖拽、翻页、置底）。
+  - **ALAS 现代终端卡片**：采用圆角 `TerminalCard` 包裹、`TerminalTabPill`（抗锯齿状态圆点+光晕+完整标题+状态微字）、二级状态动作栏（PID/提示 +「置底」「弹出独立窗」「重启组件」）以及带状态徽标的空态引导卡片。
+- **验证与发布**：版本号升至 `84.0.0.0`，新增 `AUTO-ADM-043`（`AUTO-ADM-` 43/43、`AUTO-UI-` 5/5 全部 PASS，本地 `PrintWindow` 3 场景实拍复核无裁切无重叠），推送 `r84-20261220` 经 GitHub Actions 发布并部署至 `lhins-5q49tl4b`。

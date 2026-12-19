@@ -58,6 +58,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-040", "R82 离线二维码防风控一次制：连续轮换只发1封且不刷RefreshQr，上线后复位", AdminOfflineQrOncePerOutageAntiSpam);
             Run("AUTO-ADM-041", "R83 组件终端归属识别(拒WindowsTerminal与无关CMD)及三标签UI页面验证", AdminConsoleDockMatchAndPageUi);
             Run("AUTO-ADM-042", "R83 真实Win32窗口SetParent嵌入与管理器关闭自动释放(子窗口完好存活)", AdminConsoleDockRealAttachAndReleaseOnClose);
+            Run("AUTO-ADM-043", "R84 组件终端隐藏三槽位防200x100缩微校验及最小/宽窗体无重叠布局", AdminConsoleHostHiddenSizeAndMinLayout);
         }
 
         private static void ResetDdbotLogStatics()
@@ -2563,6 +2564,58 @@ namespace DDBOTManagerTests
                     ConsoleDockManager.DetachAll("测试清理");
                     ConsoleDockManager.ClearManualReleased();
                 }
+            }
+        }
+
+        private static void AdminConsoleHostHiddenSizeAndMinLayout()
+        {
+            string dir = Fixture("r84-console-layout");
+            Reset(dir);
+            using (var form = new MainForm(true))
+            {
+                form.Show();
+                Application.DoEvents();
+                Assert(!form.ConsoleHostVisible, "启动默认停留在主页，组件终端页应处于隐藏状态");
+
+                ConsoleHostPage page = form.ConsoleHostPageInstance;
+                Assert(page != null, "ConsoleHostPage 必须已构造");
+
+                // 关键防缩微断言：隐藏态下 3 个槽位宿主也必须全部完成大尺寸布局，绝不能是 200x100
+                foreach (string k in ConsoleDockManager.SlotKeys)
+                {
+                    Control host = page.GetHostPanelForTest(k);
+                    Assert(host != null, "槽位宿主缺失：" + k);
+                    Assert(host.ClientSize.Width >= 680 && host.ClientSize.Height >= 440,
+                        "隐藏态下槽位 " + k + " 尺寸不能缩微，实际=" + host.ClientSize.Width + "x" + host.ClientSize.Height);
+                }
+
+                form.OpenConsoleHostPage();
+                foreach (Size sz in new[] { new Size(940, 680), new Size(1140, 750) })
+                {
+                    form.ClientSize = sz;
+                    form.PerformLayout();
+                    Application.DoEvents();
+
+                    Control hdr = UiTree(page).Single(c => c.Name == "TerminalHeaderBar");
+                    Control info = UiTree(page).Single(c => c.Name == "TerminalInfoBar");
+                    var hdrCtrls = hdr.Controls.Cast<Control>().OrderBy(c => c.Left).ToList();
+                    for (int i = 0; i < hdrCtrls.Count; i++)
+                    {
+                        Assert(hdr.ClientRectangle.Contains(hdrCtrls[i].Bounds),
+                            "headerBar 控件越界 @" + sz + "：" + hdrCtrls[i].Name);
+                        for (int j = i + 1; j < hdrCtrls.Count; j++)
+                            Assert(!hdrCtrls[i].Bounds.IntersectsWith(hdrCtrls[j].Bounds),
+                                "headerBar 控件重叠 @" + sz + "：" + hdrCtrls[i].Name + " vs " + hdrCtrls[j].Name);
+                    }
+
+                    var infoBtns = info.Controls.Cast<Control>().Where(c => c is Button).OrderBy(c => c.Left).ToList();
+                    Control infoLbl = info.Controls.Cast<Control>().Single(c => c.Name == "TerminalActiveInfo");
+                    Assert(infoLbl.Right + 8 <= infoBtns[0].Left,
+                        "infoBar 状态文本与按钮间距不足 @" + sz);
+                    foreach (Control b in infoBtns)
+                        Assert(info.ClientRectangle.Contains(b.Bounds), "infoBar 按钮越界 @" + sz + "：" + b.Name);
+                }
+                form.Hide();
             }
         }
     }
