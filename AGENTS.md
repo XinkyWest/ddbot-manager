@@ -242,3 +242,10 @@
   - `src/Main.cs`：普通重启 `RestartNapCatSafe` 优先优雅关闭 QQ（`CloseMainWindow()` 最多等 4 秒再强杀）以保留本机快速登录信息；掉线恢复改为防风控一次制——先试本机快速登录，不可用且配置了 QQ 密码时仅试 1 次密码登录，若触发验证码/新设备验证则仅发 1 封【掉线·需验证】通知并锁死本轮不再重试；若仍需扫码则仅发 1 封离线二维码邮件并彻底停止 `RefreshQr()` 与循环重启，直到真正恢复在线或用户手动重启 NapCat。
   - `src/ConfigForm.cs`：「组件路径」页新增「QQ 登录密码(选填)」掩码输入框与「清除」按钮，保存时只写 32 位小写 `NapCatPasswordMd5`，绝不落盘明文或打日志。
 - **验证与发布**：版本号升至 `82.0.0.0`，新增 `AUTO-ADM-038..040`（`AUTO-ADM-` 40/40、`AUTO-QRN-` 12/12、`AUTO-R32-` 8/8 全部 PASS），推送 `r82-20261219` 经 GitHub Actions 构建发布并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-19 R83：「组件终端」一体化窗口自动接入与关闭安全释放
+- **核心引擎（`src/ConsoleHostPage.cs`）**：
+  - 新增 `ConsoleDockManager`：后台每 2 秒巡检可见的经典控制台顶级窗口（`ConsoleWindowClass`，显式跳过 Windows Terminal UWP 多标签宿主 `CASCADIA_HOSTING_WINDOW_CLASS`），复用 `Util.ProcessIdentity` 与 `Util.IsOwnedByDir` 严格核验进程目录归属（绝不误吞用户普通 CMD 窗口），通过 Win32 `SetParent` + 去除标题栏/边框 + 实时铺满容器将 `DDBOT` / `NapCat` / `DD_Screen` 三个窗口自动接入管理器。
+  - **退出安全释放机制**：在 `SafeExit()`、`OnFormClosing`、`OnFormClosed`、`Dispose`、`Application.ApplicationExit`、`AppDomain.ProcessExit` 与 `AppDomain.UnhandledException` 均强制同步执行 `ConsoleDockManager.DetachAll()`，先 `SetParent(hwnd, IntPtr.Zero)` 解除父子关系再恢复原始 `WS_OVERLAPPEDWINDOW` 样式与位置，确保退出或自更新管理器时三个组件不断线、不退出，完好释放回桌面；重启单个组件前亦先 `Detach(key, false)` 保证原有优雅停机与自动接回顺畅工作。
+  - 新增 `ConsoleHostPage`：侧边栏第 8 项「组件终端」（索引 7，原有 0..6 不变），顶部提供 3 个带实时状态圆点的胶囊切换标签（`DDBOT` / `NapCat` / `DD_Screen`）、右上角「自动接入」默认开启开关（配置项 `AutoDockConsoles=1`）及「重新接入」「弹出当前」「全部释放」按钮。
+- **构建、验证与发布**：`ConsoleHostPage.cs` 已纳入 `src/build.bat`、`scripts/release.ps1`、`src/tests/run-tests.ps1`，版本号升至 `83.0.0.0`，更新 `AUTO-ADM-005` 并新增 `AUTO-ADM-041`、`AUTO-ADM-042`（含真实 Win32 窗口嵌入与父窗关闭子窗存活验证，`AUTO-ADM-` 42/42 PASS），推送 `r83-20261219` 经 GitHub Actions 构建发布并部署至 `lhins-5q49tl4b`。

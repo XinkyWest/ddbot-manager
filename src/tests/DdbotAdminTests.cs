@@ -56,6 +56,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-038", "R82 EnsureQuickLoginBat智能兼容新版-q透传与老版内置-q参数", AdminQuickLoginBatArgStyle);
             Run("AUTO-ADM-039", "R82 NapCat快速登录与密码登录(成功/验证码/新设备)一次制通知且零凭据泄露", AdminNapCatQuickAndPasswordLoginOnce);
             Run("AUTO-ADM-040", "R82 离线二维码防风控一次制：连续轮换只发1封且不刷RefreshQr，上线后复位", AdminOfflineQrOncePerOutageAntiSpam);
+            Run("AUTO-ADM-041", "R83 组件终端归属识别(拒WindowsTerminal与无关CMD)及三标签UI页面验证", AdminConsoleDockMatchAndPageUi);
+            Run("AUTO-ADM-042", "R83 真实Win32窗口SetParent嵌入与管理器关闭自动释放(子窗口完好存活)", AdminConsoleDockRealAttachAndReleaseOnClose);
         }
 
         private static void ResetDdbotLogStatics()
@@ -283,9 +285,9 @@ namespace DDBOTManagerTests
             string dir = Fixture("adm-nav-layout");
             Reset(dir);
             string[] titles = MainForm.NavItemTitles;
-            Assert(titles.Length == 7, "合并备用通道后导航总数应为 7");
-            Assert(titles[0] == "主页" && titles[2] == "邮件与通知" && titles[4] == "命令定制" && titles[5] == "版本更新" && titles[6] == "推送监控",
-                "导航顺序必须符合 7 项最新布局，最后一项为推送监控");
+            Assert(titles.Length == 8, "含组件终端页后导航总数应为 8");
+            Assert(titles[0] == "主页" && titles[2] == "邮件与通知" && titles[4] == "命令定制" && titles[5] == "版本更新" && titles[6] == "推送监控" && titles[7] == "组件终端",
+                "导航顺序必须符合 8 项最新布局，原索引不变且末项为组件终端");
 
             using (var form = new MainForm(true))
             {
@@ -294,10 +296,14 @@ namespace DDBOTManagerTests
                 Application.DoEvents();
                 Assert(form.PushMonitorVisible, "切换到推送监控页后应可见");
 
+                form.OpenConsoleHostPage();
+                Application.DoEvents();
+                Assert(form.ConsoleHostVisible, "切换到组件终端页后应可见");
+
                 var navBtns = (List<Button>)typeof(MainForm).GetField("navBtns", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
                 var btnCheckUpdate = (Button)typeof(MainForm).GetField("btnCheckUpdate", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
-                Assert(navBtns.Count == 7 && btnCheckUpdate != null, "侧栏导航按钮与检查更新按钮必须齐全");
-                Rectangle lastNavRect = navBtns[6].Bounds;
+                Assert(navBtns.Count == 8 && btnCheckUpdate != null, "侧栏导航按钮与检查更新按钮必须齐全");
+                Rectangle lastNavRect = navBtns[7].Bounds;
                 Rectangle updRect = btnCheckUpdate.Bounds;
                 Assert(!lastNavRect.IntersectsWith(updRect), "新增导航项不得与底部检查更新按钮重叠");
                 form.Hide();
@@ -2455,6 +2461,108 @@ namespace DDBOTManagerTests
                 G.LastQrNotifyAt = null; G.QrOutageSince = null; G.NapCatQrRecoverAt = null;
                 G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false; G.QrOutageSilentLogged = false;
                 try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminConsoleDockMatchAndPageUi()
+        {
+            string dir = Fixture("r83-console-match");
+            Reset(dir);
+            string ddDir = Path.Combine(dir, "DDBOT");
+            string napDir = Path.Combine(dir, "NapCat");
+            string ddsDir = Path.Combine(dir, "DD_Screen");
+            Directory.CreateDirectory(ddDir);
+            Directory.CreateDirectory(napDir);
+            Directory.CreateDirectory(ddsDir);
+            string ddExe = Path.Combine(ddDir, "DDBOT-WSa.exe");
+            string napBat = Path.Combine(napDir, "quickLogin.bat");
+            string ddsExe = Path.Combine(ddsDir, "DD_Screen.exe");
+            File.WriteAllText(ddExe, "");
+            File.WriteAllText(napBat, "@echo off\r\n");
+            File.WriteAllText(ddsExe, "");
+
+            Assert(ConsoleDockManager.AutoDockEnabled, "AutoDockConsoles 默认必须开启");
+            Assert(ConsoleDockManager.IsSupportedConsoleClass("ConsoleWindowClass"), "应支持经典 ConsoleWindowClass");
+            Assert(!ConsoleDockManager.IsSupportedConsoleClass("CASCADIA_HOSTING_WINDOW_CLASS"), "必须显式拒绝 Windows Terminal UWP 宿主");
+
+            Assert(ConsoleDockManager.MatchesComponentWindow("ddbot", "ConsoleWindowClass", "DDBOT", ddExe, "\"" + ddExe + "\"", ddDir),
+                "本目录 DDBOT 控制台窗口必须命中");
+            Assert(ConsoleDockManager.MatchesComponentWindow("napcat", "ConsoleWindowClass", "NapCat V4.18", @"C:\Windows\System32\cmd.exe", "cmd.exe /c \"" + napBat + "\"", napDir),
+                "本目录 NapCat quickLogin 控制台窗口必须命中");
+            Assert(ConsoleDockManager.MatchesComponentWindow("ddscr", "ConsoleWindowClass", "DD_Screen", ddsExe, "\"" + ddsExe + "\"", ddsDir),
+                "本目录 DD_Screen 控制台窗口必须命中");
+            Assert(!ConsoleDockManager.MatchesComponentWindow("ddbot", "ConsoleWindowClass", "管理员: 命令提示符", @"C:\Windows\System32\cmd.exe", "cmd.exe", ddDir),
+                "普通无关 CMD 窗口绝不能被误接入");
+            Assert(!ConsoleDockManager.MatchesComponentWindow("ddbot", "CASCADIA_HOSTING_WINDOW_CLASS", "DDBOT", ddExe, "\"" + ddExe + "\"", ddDir),
+                "Windows Terminal 窗口绝不能被接入");
+
+            using (var form = new MainForm(true))
+            {
+                form.Show();
+                form.OpenConsoleHostPage();
+                Application.DoEvents();
+                Assert(form.ConsoleHostVisible, "应能切到组件终端页");
+                ConsoleHostPage page = form.ConsoleHostPageInstance;
+                Assert(page != null && page.ActiveSlotKey == "ddbot", "默认应选中 DDBOT 标签");
+                page.SelectSlot("napcat");
+                Assert(page.ActiveSlotKey == "napcat", "应能切换到 NapCat 标签");
+                page.SelectSlot("ddscr");
+                Assert(page.ActiveSlotKey == "ddscr", "应能切换到 DD_Screen 标签");
+                form.Hide();
+            }
+        }
+
+        private static void AdminConsoleDockRealAttachAndReleaseOnClose()
+        {
+            string dir = Fixture("r83-real-dock-release");
+            Reset(dir);
+            ConsoleDockManager.DetachAll("测试前清理");
+
+            // 创建一个真实独立的顶级 Win32 窗体，模拟外部组件的独立窗口
+            using (var fakeConsole = new Form())
+            {
+                fakeConsole.Text = "MockComponentConsole";
+                fakeConsole.StartPosition = FormStartPosition.Manual;
+                fakeConsole.Location = new Point(120, 120);
+                fakeConsole.Size = new Size(420, 260);
+                fakeConsole.Show();
+                Application.DoEvents();
+                IntPtr childHwnd = fakeConsole.Handle;
+                Assert(childHwnd != IntPtr.Zero && ConsoleDockManager.IsWindow(childHwnd), "模拟组件窗口句柄必须有效");
+                Assert(ConsoleDockManager.GetParent(childHwnd) == IntPtr.Zero, "接入前应为顶级窗口");
+
+                try
+                {
+                    using (var form = new MainForm(true))
+                    {
+                        form.Show();
+                        form.OpenConsoleHostPage();
+                        Application.DoEvents();
+
+                        Control host = form.ConsoleHostPageInstance.GetHostPanelForTest("ddbot");
+                        Assert(host != null, "DDBOT 宿主容器必须存在");
+                        bool attached = ConsoleDockManager.Attach("ddbot", childHwnd, System.Diagnostics.Process.GetCurrentProcess().Id, "MockComponentConsole", host);
+                        Assert(attached, "真实 Win32 窗口 SetParent 接入必须成功");
+                        Assert(ConsoleDockManager.IsSlotDocked("ddbot") && ConsoleDockManager.DockedCount == 1, "接入后槽位状态应为已接入");
+                        Assert(ConsoleDockManager.GetParent(childHwnd) == host.Handle, "接入后父句柄必须等于宿主 Panel 句柄");
+
+                        // 模拟关闭/销毁管理器（using 结束触发 Dispose → DetachAll）
+                    }
+                    Application.DoEvents();
+
+                    // 关键断言：管理器关闭后，原外部窗口必须完好存活且已恢复为独立顶级窗口（绝不被级联销毁）
+                    Assert(ConsoleDockManager.DockedCount == 0 && !ConsoleDockManager.IsSlotDocked("ddbot"),
+                        "管理器关闭后已接入计数必须归零");
+                    Assert(!fakeConsole.IsDisposed && ConsoleDockManager.IsWindow(childHwnd),
+                        "管理器关闭后被托管组件窗口必须依然存活，绝不能随父窗一起销毁");
+                    Assert(ConsoleDockManager.GetParent(childHwnd) == IntPtr.Zero,
+                        "管理器关闭后被托管组件窗口必须解除父子关系还原为独立顶级窗口");
+                }
+                finally
+                {
+                    ConsoleDockManager.DetachAll("测试清理");
+                    ConsoleDockManager.ClearManualReleased();
+                }
             }
         }
     }

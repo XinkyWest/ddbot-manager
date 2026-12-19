@@ -385,16 +385,17 @@ namespace DDBOTManager
         }
 
         // ================= Beta UI：ALAS 式一体深色窗（无边框 + 自绘标题栏 + 侧边导航 + 卡片） =================
-        private Panel navPanel, homePanel, cfgPanel, cmdPanel, pushPanel, titleBar;
+        private Panel navPanel, homePanel, cfgPanel, cmdPanel, pushPanel, consolePanel, titleBar;
         private CommandsPage cmdPage;
         private PushMonitorPage pushPage;
+        private ConsoleHostPage consolePage;
         private Label stateDot = null, stateText = null;
         private G.DarkToggleSwitch homeAutoStartSwitch = null;
         private readonly bool uiOnlyMode = false;
         private ConfigForm cfgForm = null;
         private readonly List<Button> navBtns = new List<Button>();
-        private static readonly string[] NavItems = { "主页", "组件路径", "邮件与通知", "机器人订阅", "命令定制", "版本更新", "推送监控" };
-        private static readonly string[] NavPages = { "", "组件路径", "邮件与通知", "机器人订阅", "", "版本更新", "" };
+        private static readonly string[] NavItems = { "主页", "组件路径", "邮件与通知", "机器人订阅", "命令定制", "版本更新", "推送监控", "组件终端" };
+        private static readonly string[] NavPages = { "", "组件路径", "邮件与通知", "机器人订阅", "", "版本更新", "", "" };
 
         // ALAS 真值色板（dark-alas.css + 真机截图 2026-10-17 修正：中性灰 + 克制紫，否定旧蓝黑高对比）
         internal static readonly Color Back = Color.FromArgb(54, 57, 63);      // #36393F 主内容
@@ -603,7 +604,7 @@ namespace DDBOTManager
             exitNav.BackColor = NavBack;
             exitNav.ForeColor = Danger;
             exitNav.Click += delegate {
-                if (MessageBox.Show("确定退出管理器吗？\n退出后保活和邮件通知都会停止。", "确认退出", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) SafeExit();
+                if (MessageBox.Show("确定退出管理器吗？\n退出后保活和邮件通知都会停止；已接入的组件窗口将自动释放回桌面，不会中断运行。", "确认退出", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) SafeExit();
             };
             navPanel.Controls.Add(exitNav);
             exitNav.BringToFront();
@@ -843,6 +844,15 @@ namespace DDBOTManager
             pushPanel.Visible = false;
             pushPanel.BackColor = Back;
             content.Controls.Add(pushPanel);
+            // R83：组件终端页（立即挂载以支持后台自动检测接入 DDBOT/NapCat/DD_Screen 窗口）
+            consolePanel = new Panel();
+            consolePanel.Dock = DockStyle.Fill;
+            consolePanel.Visible = false;
+            consolePanel.BackColor = Back;
+            content.Controls.Add(consolePanel);
+            consolePage = new ConsoleHostPage(this, uiOnlyMode);
+            consolePanel.Controls.Add(consolePage);
+            ConsoleDockManager.EnsureExitHooks();
             // 命令页懒加载：首次进入「命令定制」才构建（低配机启动开销）
                // Beta：隐藏 tabs 头 + 深色化
             // 🔴 主题修正：SetWindowTheme 需要句柄存在——强制先建关键控件句柄再应用，
@@ -983,9 +993,12 @@ namespace DDBOTManager
         /// R35：导航到「命令定制」页（真实走侧栏选中逻辑）
         internal void OpenCommandsPage() { NavSelect(4); }
         internal void OpenPushMonitorPage() { NavSelect(6); }
+        internal void OpenConsoleHostPage() { NavSelect(7); }
         internal bool CommandsPageVisible { get { return navSel == 4 && cmdPanel != null; } }
         internal bool PushMonitorVisible { get { return navSel == 6 && pushPanel != null && pushPage != null; } }
+        internal bool ConsoleHostVisible { get { return navSel == 7 && consolePanel != null && consolePage != null; } }
         internal CommandsPage CommandsPageInstance { get { return cmdPage; } }
+        internal ConsoleHostPage ConsoleHostPageInstance { get { return consolePage; } }
         internal static string[] NavItemTitles { get { return NavItems; } }
 
         private void NavSelect(int i)
@@ -1002,6 +1015,7 @@ namespace DDBOTManager
             bool home = i == 0;
             bool commands = i == 4;
             bool pushMon = i == 6;
+            bool consoleHost = i == 7;
             if (home && homeAutoStartSwitch != null) homeAutoStartSwitch.SetCheckedSilent(G.CfgGet("AutoStart") == "1");
             if (commands && cmdPage == null && cmdPanel != null)
             {
@@ -1018,12 +1032,14 @@ namespace DDBOTManager
                 pushPage.RefreshAsync();
             }
             homePanel.Visible = home;
-            cfgPanel.Visible = !home && !commands && !pushMon;
+            cfgPanel.Visible = !home && !commands && !pushMon && !consoleHost;
             if (cmdPanel != null) cmdPanel.Visible = commands;
             if (pushPanel != null) pushPanel.Visible = pushMon;
+            if (consolePanel != null) consolePanel.Visible = consoleHost;
+            if (consoleHost && consolePage != null) consolePage.OnPageShown();
             // R04：通知教程当前页，错页收起气泡并提示回正确页
             try { Onboarding.OnNavigate(NavItems[i]); } catch { }
-            if (!home && !commands && !pushMon)
+            if (!home && !commands && !pushMon && !consoleHost)
             {
                 try { cfgForm.SelectTab(NavPages[i]); } catch { }
                 if (NavPages[i] == "机器人订阅")
@@ -1080,6 +1096,8 @@ namespace DDBOTManager
 
         private void SafeExit()
         {
+            // R83：退出前第一时间同步释放所有已接入的组件窗口回桌面，确保组件零中断
+            try { ConsoleDockManager.DetachAll("安全退出"); } catch { }
             try { CloseDeviceCodeWindow(); } catch { }
             try { Net.CtrlStop(); } catch { }
             try { Net.RelayStop(); }
@@ -2807,9 +2825,8 @@ namespace DDBOTManager
                     }
                     else if (!G.SuppressProcessLaunch)
                     {
-                        // R9：统一走目录归属核验的停止（名枚举+身份核验+正常关闭优先+停止前实例复检）。
-                        // 无法确认归属的候选保守跳过（旧实现遍历全进程、遇不可读目录直接抛错中止）；
-                        // 归属确认但未能确认退出才抛错，保证旧进程不会把 Cookie 写回。
+                        // R83：停止前先释放嵌入窗口，确保 StopOwnedDDBot 的优雅关窗逻辑能看到顶级窗口
+                        try { ConsoleDockManager.Detach("ddbot", false); } catch { }
                         Util.StopReport rep = Util.StopOwnedDDBot(dir);
                         wasRunning = rep.Stopped > 0;
                         if (rep.Failed > 0) throw new IOException("DDBOT 尚未退出，请稍后重试");
@@ -2868,6 +2885,7 @@ namespace DDBOTManager
                         // UI ≥3 秒/实例（AUTO-R9S-011 实测 3244ms），核验语义与跳过日志不变。
                         if (!string.IsNullOrEmpty(dir))
                         {
+                            try { ConsoleDockManager.Detach("ddbot", false); } catch { }
                             Util.StopReport rep = Util.StopOwnedDDBot(dir);
                             if (rep.Skipped > 0) G.Log("DDBOT 重启：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                         }
@@ -2931,6 +2949,7 @@ namespace DDBOTManager
                         // 不可确认归属的进程一律不动（不再全局按名杀）。
                         // R10 原生验收（20261024）：与 RestartDDBotSafe 同构——停止移入后台，
                         // 同步执行在慢关窗实例上阻塞 UI ≥3 秒/实例（AUTO-R9S-012 实测单实例成本）。
+                        try { ConsoleDockManager.Detach("napcat", false); } catch { }
                         Util.StopReport rep = Util.StopOwnedNapCatLaunchers(dir);
                         if (rep.Skipped > 0) G.Log("NapCat 重启：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                         Thread.Sleep(2000);
@@ -3297,6 +3316,7 @@ namespace DDBOTManager
             }
             else G.Log(tag + "   QQ 未在运行，无需结束");
 
+            try { ConsoleDockManager.Detach("napcat", false); } catch { }
             Util.StopReport rep = Util.StopOwnedNapCat(dir);
             if (rep.Skipped > 0) G.Log(tag + "   跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
             bool napGone = false;
@@ -3605,6 +3625,7 @@ namespace DDBOTManager
                 try
                 {
                     G.Log("重启 DD_Screen：清理残留窗口...");
+                    try { ConsoleDockManager.Detach("ddscr", false); } catch { }
                     // R9：只清理命令行引用本 DD_Screen 目录下真实脚本的 cmd 窗（归属核验）。
                     // 旧实现按"命令行含 DD_Screen 或目录名"子串杀，会误伤用户自己的 cmd 窗口。
                     Util.StopOwnedDdScreenCmds(dir);
@@ -4500,7 +4521,21 @@ namespace DDBOTManager
                 Hide(); e.Cancel = true; return;   // 最小化到托盘（🔴 必须取消关闭——Hide 只藏窗体，
                                                    // 不 Cancel 则 FormClosing 结束后窗体仍被关闭=程序退出）
             }
+            // R83：任何非取消关闭路径（系统关机/任务栏关闭/编程 Close）均必须先释放全部已嵌入窗口
+            try { ConsoleDockManager.DetachAll("窗体关闭"); } catch { }
             base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            try { ConsoleDockManager.DetachAll("窗体已关闭"); } catch { }
+            base.OnFormClosed(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            try { ConsoleDockManager.DetachAll("窗体释放"); } catch { }
+            base.Dispose(disposing);
         }
 
         // 退出/最小化确认窗（含「记住当前的选择」）——返回 "exit"/"min"/null(取消)
@@ -4516,7 +4551,7 @@ namespace DDBOTManager
                 f.MinimizeBox = false; f.MaximizeBox = false;
                 f.Font = new Font("Microsoft YaHei UI", 9f);
                 Label l = new Label();
-                l.Text = "确定退出 DDBOT 管理器吗？\r\n退出后将停止保活和通知；最小化到托盘会在后台继续运行。";
+                l.Text = "确定退出 DDBOT 管理器吗？\r\n退出后停止保活与通知（已接入的组件窗口会自动释放回桌面）；最小化到托盘继续运行。";
                 l.Location = new Point(16, 14); l.Size = new Size(348, 44);
                 f.Controls.Add(l);
                 CheckBox mem = new CheckBox();
