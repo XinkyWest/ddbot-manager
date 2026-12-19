@@ -1819,6 +1819,7 @@ namespace DDBOTManager
         private DateTime? lastQqOnlineNotifyAt = null;
         private DateTime? qqOfflineSince = null;
         private bool qqOfflineConfirmed = false;
+        private bool napQqAutoLoginSynced = false;
         internal const int QqOfflineConfirmSec = 30;
         internal const int QqOnlineNotifyCooldownSec = 180;
         internal static Func<DateTime> SessionNowForTest = null;
@@ -1842,13 +1843,23 @@ namespace DDBOTManager
 
                 // 🔴 真实在线=本轮掉线结束：清零扫码告警冷却与掉线计时，
                 //    下次真掉线必须立刻发首封（禁止跨故障实例继承冷却）。
-                if (G.QrOutageSince != null || G.LastQrNotifyAt != null)
+                if (G.QrOutageSince != null || G.LastQrNotifyAt != null || G.QrOutageNotified || G.NapCatAutoLoginTried)
                 {
-                    G.Log("NapCat 已在线，重置掉线通知冷却与本轮掉线计时");
+                    G.Log("NapCat 已在线，重置掉线通知冷却、单次通知锁与自动登录状态");
                     G.LastQrNotifyAt = null; G.LastNapCatNotify = null; G.QrOutageSince = null;
+                    G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.QrOutageSilentLogged = false;
                     G.NapCatQrRecoverAt = null; G.NapCatRecoverAt = null; G.NapCatRecoverFail = 0;
                     // R60：登录成功后复位主动取码状态，下次掉线可立即重新取码
                     G.QrProbeMissingSince = null; G.QrProbeAt = null; G.QrProbeFail = 0;
+                }
+                if (NapCatApi.Available && !napQqAutoLoginSynced)
+                {
+                    string cfgQq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+                    if (NapCatApi.IsValidQqNumber(cfgQq))
+                    {
+                        napQqAutoLoginSynced = true;
+                        Task.Run(delegate { NapCatApi.SyncAutoLoginAccount(cfgQq); });
+                    }
                 }
                 if (recoveredFromOffline && G.CfgGet("NativeOnlineNotify") != "0"
                     && (!string.IsNullOrEmpty(G.CfgGet("NotifyTo")) || Net.NotifyCaptureForTest != null))
@@ -2394,29 +2405,48 @@ namespace DDBOTManager
                     if (showQr && CanPromptScan() && G.LastQrMtime != null && mt > G.LastQrMtime.Value)
                     {
                         if (muted) G.Log("检测到二维码变化（人工重启中，静默）");
+                        else if (G.QrOutageNotified)
+                        {
+                            // R82 防风控一次制：本轮掉线已经发送过 1 次离线二维码/验证码通知，
+                            // 绝不再随每 2 分钟二维码轮换重复发信或重启 NapCat，静待用户手动登录/重启。
+                            if (!G.QrOutageSilentLogged)
+                            {
+                                G.QrOutageSilentLogged = true;
+                                G.Log("本轮掉线已发送过 1 次离线通知，为防 QQ 风控不再重复发送邮件或触发登录，等待手动扫码或重启 NapCat");
+                            }
+                        }
+                        else if (G.NapCatAutoLoginBusy)
+                        {
+                            G.Log("检测到二维码变化（正在执行本轮单次自动登录尝试，暂不抢发邮件）");
+                        }
                         else
                         {
                             G.Log("检测到二维码变化（需扫码登录）");
-                            // 上一轮自动重启的 180s 保护期已过 = 重启后仍未连上 QQ（真实持续掉线），
-                            // 这类关键告警不能被普通扫码冷却吞掉（2026-11-20 全程无邮件的根因）。
-                            // 同时记录本轮掉线起点：即使自动重启被关，持续超过冷却时长也必须再告警。
                             if (G.QrOutageSince == null) G.QrOutageSince = DateTime.Now;
                             int qrCoolMin = 30;
                             int.TryParse(G.CfgGet("QrNotifyCoolMin"), out qrCoolMin);
                             if (qrCoolMin <= 0) qrCoolMin = 30;
                             bool afterRecovery = (G.NapCatQrRecoverAt != null && DateTime.Now >= G.NapCatQrRecoverAt.Value)
                                 || (DateTime.Now - G.QrOutageSince.Value).TotalMinutes >= qrCoolMin;
-                            SendQrScanNotify(afterRecovery, qr);
-                            if (!NapCatApi.Available)
+
+                            string cfgQq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+                            if (NapCatApi.Available && !G.NapCatAutoLoginTried && NapCatApi.IsValidQqNumber(cfgQq))
                             {
-                                // 仅在 WebUI 不可用（旧版/假死）时才抢占 WS 并自动重启 NapCat；
-                                // WebUI 正常时重启只会在 60 秒后立刻作废刚发给用户的有效二维码并引发每 3 分钟重连死循环。
-                                Net.SendOfflineEventViaWS();
-                                NapCatQrRecover();
+                                StartOneShotAutoLoginAsync(qr, afterRecovery);
                             }
                             else
                             {
-                                G.Log("NapCat WebUI 正常，保持当前二维码有效（不自动重启，避免扫码途中码失效）");
+                                DateTime? prevAt = G.LastQrNotifyAt;
+                                SendQrScanNotify(afterRecovery, qr);
+                                if (G.LastQrNotifyAt != prevAt)
+                                {
+                                    G.QrOutageNotified = true;
+                                    G.QrOutageSilentLogged = false;
+                                }
+                                if (NapCatApi.Available)
+                                    G.Log("NapCat WebUI 正常，已发送单次离线二维码（后续静默等待，不再反复刷新或重启）");
+                                else
+                                    G.Log("已发送单次离线二维码（为防风控不再循环重启 NapCat，请手动扫码或重启 NapCat）");
                             }
                         }
                     }
@@ -2885,7 +2915,12 @@ namespace DDBOTManager
             {
                 // 人工重启期间静默（进程消失与二维码刷新是预期行为）
                 G.NapCatMuteUntil = DateTime.Now.AddSeconds(240);
-                G.Log("NapCat 重启中...（后台停止本目录确知归属的启动窗，UI 不阻塞）");
+                // R82：用户手动重启 NapCat = 开启全新会话周期，复位本轮单次通知锁与自动登录锁
+                G.QrOutageNotified = false;
+                G.NapCatAutoLoginTried = false;
+                G.QrOutageSilentLogged = false;
+                napQqAutoLoginSynced = false;
+                G.Log("NapCat 重启中...（优先保留本机快速登录信息，后台重启不阻塞 UI）");
                 NapCatApi.InvalidateForRestart();
                 Net.StopOfflineWS();
                 Task.Run(delegate
@@ -2898,15 +2933,15 @@ namespace DDBOTManager
                         // 同步执行在慢关窗实例上阻塞 UI ≥3 秒/实例（AUTO-R9S-012 实测单实例成本）。
                         Util.StopReport rep = Util.StopOwnedNapCatLaunchers(dir);
                         if (rep.Skipped > 0) G.Log("NapCat 重启：跳过 " + rep.Skipped + " 个无法确认归属的进程（不按名称误杀）");
-                        Thread.Sleep(3000);
+                        Thread.Sleep(2000);
                         // 清孤儿 boot 进程：cmd 窗口被用户手关后 NapCatWinBootMain 可能残留，
                         // 新实例会连已死管道报 connect ENOENT（用户实测）。
                         // 同样只清理确认属于本目录的实例（R9 统一归属核验）。
                         Util.StopReport rep2 = Util.StopOwnedNapCatBoot(dir);
                         if (rep2.Skipped > 0) G.Log("NapCat 重启：跳过 " + rep2.Skipped + " 个无法确认归属的进程（不按名称误杀）");
                         Thread.Sleep(1000);
-                        // 用户 2026-11-29 明确要求：点击重启 NapCat 时先强制结束 QQ，再重新拉起。
-                        int qqExit = StopQQForNapCatRestart();
+                        // R82：普通重启优先优雅关闭 QQ 让其刷盘保存本地登录态（保留快速登录），仅在超时残留时才强杀。
+                        int qqExit = StopQQForNapCatRestart(true);
                         if (qqExit != 0) G.Log("NapCat 重启：QQ 清理返回 " + qqExit + "（QQ 可能未运行；继续启动 NapCat）");
                         StartNapCatChecked(dir, "NapCat 重启");
                         RefreshTrayArea();
@@ -2935,11 +2970,24 @@ namespace DDBOTManager
             {
                 G.QrProbeMissingSince = null; G.QrProbeFail = 0; return;
             }
+            // R82 防风控一次制：本轮掉线已发过一次离线二维码/验证码通知，或正在执行单次自动登录，
+            // 彻底停止主动 RefreshQr / 重启 / 重发，避免整夜刷屏触发 QQ 风控。
+            if (G.QrOutageNotified || G.NapCatAutoLoginBusy) return;
             if (G.QrProbeMissingSince == null) { G.QrProbeMissingSince = DateTime.Now; return; }
             int qrWaitSec = NapCatApi.Available ? 12 : NapCatApi.OnlineUnreachableGraceSec;
             if ((DateTime.Now - G.QrProbeMissingSince.Value).TotalSeconds < qrWaitSec) return;
             if (G.QrProbeFail >= 3) return;
             if (G.QrProbeAt != null && (DateTime.Now - G.QrProbeAt.Value).TotalSeconds < 120) return;
+
+            // R82：WebUI 可用且未试过自动登录时，优先尝试一次「快速登录 → 可选密码登录」，绝不先刷码顶掉登录流程
+            string cfgQq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+            if (NapCatApi.Available && !G.NapCatAutoLoginTried && NapCatApi.IsValidQqNumber(cfgQq))
+            {
+                G.QrProbeAt = DateTime.Now;
+                StartOneShotAutoLoginAsync(null, false);
+                return;
+            }
+
             // 若 NapCat 已在 150 秒内生成了有效二维码，绝不主动调 RefreshQr 顶掉用户正在扫的活码
             string existingQr = Util.EffectiveQrPngPath();
             if (!string.IsNullOrEmpty(existingQr) && File.Exists(existingQr))
@@ -2981,14 +3029,20 @@ namespace DDBOTManager
                         }
                     }
                     catch { }
-                    G.Log("掉线取码：已获取新二维码，弹出扫码窗口引导登录");
+                    G.Log("掉线取码：已获取新二维码，弹出扫码窗口并发送单次离线通知");
                     ShowLoginQrPopup(ref napQrPop, "扫码登录机器人QQ", png,
                         "机器人 QQ 已掉线（或登录凭证失效）。\n用手机 QQ 扫描下方二维码重新登录，登录成功后本窗口自动关闭。");
                     EnsureNapQrPopupHandlers(napQrPop);
                     if (G.QrOutageSince == null) G.QrOutageSince = DateTime.Now;
                     int qrCoolMin = 30; int.TryParse(G.CfgGet("QrNotifyCoolMin"), out qrCoolMin); if (qrCoolMin <= 0) qrCoolMin = 30;
                     bool overdue = (DateTime.Now - G.QrOutageSince.Value).TotalMinutes >= qrCoolMin;
+                    DateTime? prevAt = G.LastQrNotifyAt;
                     SendQrScanNotify(overdue, png);
+                    if (G.LastQrNotifyAt != prevAt)
+                    {
+                        G.QrOutageNotified = true;
+                        G.QrOutageSilentLogged = false;
+                    }
                     return;
                 }
                 err = ferr;
@@ -2996,16 +3050,149 @@ namespace DDBOTManager
 
             G.QrProbeFail++;
             G.Log("掉线取码失败（第 " + G.QrProbeFail + "/3 次）：" + err);
-            if (G.QrProbeFail < 3)
+            if (G.QrProbeFail >= 3)
+                G.Log("掉线取码连续 3 次失败，本轮停止自动尝试；请手动重启 NapCat 或检查 NapCat WebUI 配置");
+        }
+
+        /// <summary>R82：后台启动一次性的「本机快速登录 → 可选密码登录 → 单次告警」流程（同一次掉线绝不重复执行）。</summary>
+        private void StartOneShotAutoLoginAsync(string qrPngPath, bool afterRecovery)
+        {
+            if (G.NapCatAutoLoginTried || G.NapCatAutoLoginBusy || G.QrOutageNotified) return;
+            G.NapCatAutoLoginTried = true;
+            G.NapCatAutoLoginBusy = true;
+            Task.Run(delegate
             {
-                if (G.CfgGet("NapCatAutoRestart") == "1")
+                try { TryOneShotAutoLoginCore(qrPngPath, afterRecovery, true); }
+                catch (Exception ex) { G.Log("自动登录恢复异常：" + ex.Message); }
+                finally { G.NapCatAutoLoginBusy = false; }
+            });
+        }
+
+        /// <summary>
+        /// R82：防风控一次制自动登录核心：
+        ///   ① 优先尝试本机已有快速登录信息（TryQuickLogin）；
+        ///   ② 不可用且配置了 QQ 密码（NapCatPasswordMd5）时，仅尝试密码登录 1 次；
+        ///      若触发验证码或新设备验证，只发 1 封验证通知并锁死本轮不再重试；
+        ///   ③ 以上都未恢复在线时，只发 1 封离线二维码通知并锁死本轮不再刷屏/不再刷新。
+        /// </summary>
+        internal void TryOneShotAutoLoginCore(string qrPngPath, bool afterRecovery, bool waitOnlineCheck)
+        {
+            string qq = Regex.Replace(G.CfgGet("NapCatQQ"), "[^0-9]", "");
+            if (G.QrOutageSince == null) G.QrOutageSince = DateTime.Now;
+
+            // 步骤 ①：优先使用本机已有的快速登录信息
+            if (NapCatApi.IsValidQqNumber(qq))
+            {
+                string qerr;
+                G.Log("QQ 掉线恢复：优先尝试使用本机已有登录信息快速登录（QQ " + qq + "）…");
+                if (NapCatApi.TryQuickLogin(qq, out qerr))
                 {
-                    G.Log("掉线取码失败，按配置自动重启 NapCat（重启会清理 QQ 进程，使新码生效）");
-                    NapCatQrRecover();
+                    G.Log("QQ 掉线恢复：已提交快速登录请求，等待上线确认…");
+                    if (waitOnlineCheck)
+                    {
+                        for (int i = 0; i < 6; i++)
+                        {
+                            Thread.Sleep(1000);
+                            NapCatApi.ProbeNow();
+                            if (IsQqConfirmedOnline())
+                            {
+                                G.Log("QQ 掉线恢复：快速登录成功，机器人已自动重新上线（无需打扰）");
+                                return;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        NapCatApi.ProbeNow();
+                        if (IsQqConfirmedOnline()) return;
+                    }
+                    G.Log("QQ 掉线恢复：快速登录提交后暂未上线，继续检查是否配置了备用密码登录");
                 }
-                else G.Log("自动重启未开启（NapCatAutoRestart=1 可开启）；可点『重启 NapCat』手动扫码");
+                else
+                {
+                    G.Log("QQ 掉线恢复：快速登录未成功（" + qerr + "）");
+                }
+
+                // 步骤 ②：若配置了 QQ 密码（MD5），仅尝试 1 次密码登录
+                string pwdMd5 = (G.CfgGet("NapCatPasswordMd5") ?? "").Trim();
+                if (pwdMd5.Length == 32)
+                {
+                    G.Log("QQ 掉线恢复：尝试使用已配置的 QQ 密码登录（本轮仅尝试 1 次，遇验证码不重试）…");
+                    NapCatApi.PasswordLoginResult pr = NapCatApi.TryPasswordLogin(qq, pwdMd5);
+                    if (pr.Ok)
+                    {
+                        G.Log("QQ 掉线恢复：密码登录请求已受理，等待上线确认…");
+                        if (waitOnlineCheck)
+                        {
+                            for (int i = 0; i < 6; i++)
+                            {
+                                Thread.Sleep(1000);
+                                NapCatApi.ProbeNow();
+                                if (IsQqConfirmedOnline())
+                                {
+                                    G.Log("QQ 掉线恢复：密码登录成功，机器人已自动重新上线");
+                                    return;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            NapCatApi.ProbeNow();
+                            if (IsQqConfirmedOnline()) return;
+                        }
+                    }
+                    else if (pr.NeedCaptcha || pr.NeedNewDevice)
+                    {
+                        G.Log("QQ 掉线恢复：密码登录触发" + (pr.NeedCaptcha ? "验证码" : "新设备验证") +
+                              "，发送唯一一次通知并停止自动重试（防 QQ 风控）");
+                        SendVerificationNotifyOnce(pr, qrPngPath);
+                        return;
+                    }
+                    else
+                    {
+                        G.Log("QQ 掉线恢复：密码登录未成功（" + pr.Message + "），本轮不再重试，降级发送单次离线二维码通知");
+                    }
+                }
             }
-            else G.Log("掉线取码连续 3 次失败，本轮停止自动尝试；请手动重启 NapCat 或检查 NapCat WebUI 配置");
+
+            // 步骤 ③：仍未恢复在线 → 只发 1 封离线二维码通知，并置位 QrOutageNotified 锁死本轮
+            G.QrOutageNotified = true;
+            G.QrOutageSilentLogged = false;
+            SendQrScanNotify(afterRecovery, qrPngPath);
+        }
+
+        /// <summary>R82：密码登录触发验证码/新设备验证时，发送唯一一次通知邮件并锁死本轮不再重试。</summary>
+        private void SendVerificationNotifyOnce(NapCatApi.PasswordLoginResult res, string qrPngPath)
+        {
+            G.QrOutageNotified = true;
+            G.QrOutageSilentLogged = false;
+            DateTime now = DateTime.Now;
+            G.LastQrNotifyAt = now;
+            string ts = now.ToString("yyyy-MM-dd HH:mm:ss");
+            string kind = res != null && res.NeedCaptcha ? "安全验证码" : "新设备/异常环境验证";
+            string url = res != null ? (!string.IsNullOrEmpty(res.ProofWaterUrl) ? res.ProofWaterUrl : res.JumpUrl) : "";
+            string title = "【掉线·需验证】DDBOT QQ 登录触发" + kind;
+            string body = "来源：DDBOT 管理器监控\n时间：" + ts +
+                "\n现象：机器人 QQ 掉线后自动尝试了 1 次密码登录，触发了 QQ " + kind + "。" +
+                (string.IsNullOrEmpty(url) ? "" : ("\n验证链接：" + url)) +
+                "\n保护策略：为避免反复触发验证码导致 QQ 风控，本次掉线仅通知这一次，管理器不会再自动重试登录或刷新二维码。" +
+                "\n建议：请在有空时登录服务器手动扫码或点击「重启 NapCat」重新登录。";
+
+            byte[] pngBytes = null;
+            string caption = null;
+            if (G.CfgGet("AttachQrInMail") != "0")
+            {
+                DateTime qrAt;
+                pngBytes = TryReadFreshPngFile(qrPngPath, 180, out qrAt);
+                if (pngBytes == null) pngBytes = TryReadFreshPngFile(Util.EffectiveQrPngPath(), 180, out qrAt);
+                if (pngBytes != null)
+                {
+                    string fullBody;
+                    BuildQqQrMailContent(body, qrAt, out fullBody, out caption);
+                    body = fullBody;
+                }
+            }
+            Net.SendNotifyAsync(title, body, pngBytes, caption);
         }
 
         // R60：重启 NapCat 前清理 QQ 进程。
@@ -3037,6 +3224,10 @@ namespace DDBOTManager
                 Interlocked.Exchange(ref QqReloginBusy, 0);
                 return false;
             }
+            G.QrOutageNotified = false;
+            G.NapCatAutoLoginTried = false;
+            G.QrOutageSilentLogged = false;
+            napQqAutoLoginSynced = false;
             G.Log(tag + " 开始：备份并清除本机 QQ 免扫码凭据 → 重启 NapCat → 等待新二维码");
             Task.Run(delegate
             {
@@ -3209,7 +3400,7 @@ namespace DDBOTManager
             }
         }
 
-        private static int StopQQForNapCatRestart()
+        private static int StopQQForNapCatRestart(bool gracefulFirst = true)
         {
             if (G.CfgGet("KillQQOnNapCatRestart") == "0")
             {
@@ -3222,7 +3413,23 @@ namespace DDBOTManager
                 G.Log("NapCat 重启：QQ 未在运行，无需清理");
                 return 0;
             }
-            G.Log("NapCat 重启：正在结束 QQ 进程 " + before + " 个（不清 QQ 会复用旧登录态、不产生新二维码）");
+            if (gracefulFirst)
+            {
+                // R82：普通重启优先优雅关闭 QQ，让 NTQQ 正常刷盘保存本地快速登录态（不直接 taskkill /F 破坏会话）
+                G.Log("NapCat 重启：正在优雅关闭 QQ 进程 " + before + " 个（保留本机快速登录信息）…");
+                TryGracefulCloseQQ(4000);
+                int left = CountQQProcesses();
+                if (left == 0)
+                {
+                    G.Log("NapCat 重启：QQ 已优雅退出（快速登录态已保留）");
+                    return 0;
+                }
+                G.Log("NapCat 重启：优雅关闭超时，仍有 " + left + " 个 QQ 进程残留，转为强制清理");
+            }
+            else
+            {
+                G.Log("NapCat 重启：正在结束 QQ 进程 " + before + " 个");
+            }
             int code = RunTaskkillQQ();
             int after = CountQQProcesses();
             if (after > 0)
@@ -3233,11 +3440,31 @@ namespace DDBOTManager
             }
             if (after != 0)
             {
-                G.Log("NapCat 重启：QQ 清理未完成（残留 " + (after < 0 ? "数量未知，枚举失败" : after + " 个") + "），NapCat 可能复用旧登录态");
+                G.Log("NapCat 重启：QQ 清理未完成（残留 " + (after < 0 ? "数量未知，枚举失败" : after + " 个") + "）");
                 return -1;
             }
-            G.Log("NapCat 重启：已结束 QQ 进程 " + before + " 个，确保重启后走扫码流程");
+            G.Log("NapCat 重启：已结束 QQ 进程 " + before + " 个");
             return 0;
+        }
+
+        private static void TryGracefulCloseQQ(int maxWaitMs)
+        {
+            try
+            {
+                Process[] ps = Process.GetProcessesByName("QQ");
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    try { if (!ps[i].HasExited) ps[i].CloseMainWindow(); } catch { }
+                }
+                int waited = 0;
+                while (waited < maxWaitMs)
+                {
+                    Thread.Sleep(500);
+                    waited += 500;
+                    if (CountQQProcesses() == 0) return;
+                }
+            }
+            catch { }
         }
 
         private static int CountQQProcesses()
@@ -3302,14 +3529,15 @@ namespace DDBOTManager
             if (launcher != null)
             {
                 bat = Util.EnsureQuickLoginBat(dir, launcher, napQQ) ?? launcher;
-                if (bat == launcher && napQQ.Length > 0) args = napQQ;   // 直接调 launcher 才传参；quickLogin.bat 已固化
+                if (bat == launcher && napQQ.Length > 0)
+                    args = Util.LauncherExpectsBareQqArg(launcher) ? napQQ : ("-q " + napQQ);   // 直接调 launcher 才传参；quickLogin.bat 已固化
             }
             else
             {
                 bat = Util.ResolveNapCatBat(dir, false);
                 if (bat == null) { G.Log(prefix + "失败：目录下找不到启动脚本"); return false; }
-                // napcat.bat 支持 positional QQ 参数（不识别时忽略，无害）——与 launcher 传参语义一致
-                if (napQQ.Length > 0) args = napQQ;
+                // 新版 napcat.bat / launcher 透传 -q <QQ> 以启用本机快速登录
+                if (napQQ.Length > 0) args = Util.LauncherExpectsBareQqArg(bat) ? napQQ : ("-q " + napQQ);
             }
             // 记录启动前已存在的 QQ 进程，验证"新出现的进程"（QQ 可能本来就开着）
             // 判定主依据=NapCatWinBootMain 出现：boot 进程每次启动必新建（重启前已确保杀干净），
@@ -4029,7 +4257,8 @@ namespace DDBOTManager
                 ? "NapCat 已自动重启，但 QQ 仍未连上（二维码再次出现）——属于持续掉线"
                 : "NapCat 弹出了新的登录二维码（QQ 需要重新扫码）";
             string baseBody = "来源：DDBOT 管理器监控\n时间：" + ts + "\n现象：" + phenomenon +
-                              "\n建议：请用手机 QQ 扫描完成登录；若反复出现请检查云服务器网络与 QQ 账号状态";
+                              "\n保护策略：为防 QQ 风控，本次掉线仅发送这一次离线二维码通知，不再反复刷新或轰炸邮箱。" +
+                              "\n建议：请用手机 QQ 扫描完成登录；若二维码已过期，请在有空时手动点击「重启 NapCat」或重新扫码。";
 
             if (G.CfgGet("AttachQrInMail") == "0")
             {

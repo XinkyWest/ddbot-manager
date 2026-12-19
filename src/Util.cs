@@ -476,6 +476,12 @@ namespace DDBOTManager
         public static DateTime? LastQrMtime = null;
         public static DateTime? LastQrNotifyAt = null;
         public static DateTime? QrOutageSince = null;   // 本轮持续掉线的首个二维码变化时间；登录成功清零
+        // R82 防风控一次制状态锁：同一次掉线期间严格只发 1 次离线二维码/验证码通知、只试 1 次自动登录，
+        // 避免整夜连发 38 封邮件或反复触发 QQ 验证码引发风控；仅在真正恢复在线或用户手动重启 NapCat 时复位。
+        public static bool QrOutageNotified = false;
+        public static bool NapCatAutoLoginTried = false;
+        public static volatile bool NapCatAutoLoginBusy = false;
+        public static bool QrOutageSilentLogged = false;
         // R60 掉线主动取码（用户 2026-12-05 需求）：NapCat 在跑但未登录时，
         // 不再等 qrcode.png 变化（被踢/凭证失效不会重写该文件），由管理器主动取码并弹窗。
         public static DateTime? QrProbeMissingSince = null;   // 首次观察到"NapCat 在跑但未登录"的时刻
@@ -1883,7 +1889,7 @@ namespace DDBOTManager
     {
         public static readonly string[][] Items = new string[][] {
             new string[]{"DDBotDir", ""}, new string[]{"NapCatDir", ""}, new string[]{"DDScrDir", ""},
-            new string[]{"NapCatQQ", ""},
+            new string[]{"NapCatQQ", ""}, new string[]{"NapCatPasswordMd5", ""},
             new string[]{"NapCatAutoRestart", "0"}, new string[]{"DDBotAutoPull", "0"}, new string[]{"DDScrAutoPull", "0"},
             // R60：掉线主动取码/弹窗（默认开）与重启 NapCat 时清理 QQ（默认开）
             new string[]{"QrAutoRecover", "1"}, new string[]{"KillQQOnNapCatRestart", "1"},
@@ -2830,6 +2836,138 @@ namespace DDBOTManager
             return null;   // 探测可用且明确离线：不回落（重登期旧日志不得误填）
         }
 
+        /// <summary>R82：NapCat 密码登录结果（POST /api/QQLogin/PasswordLogin）。</summary>
+        public class PasswordLoginResult
+        {
+            public bool Ok;
+            public bool NeedCaptcha;
+            public string ProofWaterUrl = "";
+            public bool NeedNewDevice;
+            public string JumpUrl = "";
+            public string Message = "";
+        }
+
+        /// <summary>
+        /// R82：尝试通过 NapCat WebUI 使用本机已有快速登录信息登录指定 QQ（先核对快速登录列表，存在才调用 SetQuickLogin）。
+        /// </summary>
+        public static bool TryQuickLogin(string uin, out string err)
+        {
+            err = "";
+            uin = (uin ?? "").Trim();
+            if (!IsValidQqNumber(uin)) { err = "未配置有效的机器人 QQ 号"; return false; }
+
+            string baseUrl, c, aerr;
+            string listResp = PostAuthed("/api/QQLogin/GetQuickLoginListNew", "{}", 10000, out baseUrl, out c, out aerr);
+            if (listResp == null) { err = string.IsNullOrEmpty(aerr) ? "快速登录列表接口无响应" : aerr; return false; }
+            bool found = false;
+            try
+            {
+                object dataNode = JsonNode(listResp, "data");
+                var arr = dataNode as System.Collections.IEnumerable;
+                if (arr != null && !(dataNode is string))
+                {
+                    foreach (object item in arr)
+                    {
+                        if (item == null) continue;
+                        if (item is string && string.Equals(((string)item).Trim(), uin, StringComparison.Ordinal))
+                        { found = true; break; }
+                        var d = item as Dictionary<string, object>;
+                        if (d != null)
+                        {
+                            string iu = GetStr(d, "uin");
+                            if (string.IsNullOrEmpty(iu)) iu = GetStr(d, "qq");
+                            if (string.Equals((iu ?? "").Trim(), uin, StringComparison.Ordinal)) { found = true; break; }
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (!found)
+            {
+                err = "本机快速登录列表中暂无该 QQ 的有效登录态";
+                return false;
+            }
+
+            string setResp = PostAuthed("/api/QQLogin/SetQuickLogin", "{\"uin\":\"" + uin + "\"}", ProbeTimeoutMs, out baseUrl, out c, out aerr);
+            if (setResp == null) { err = string.IsNullOrEmpty(aerr) ? "快速登录提交无响应" : aerr; return false; }
+            string code = JsonPath(setResp, "code", null);
+            if (code == "0") return true;
+            string msg = JsonPath(setResp, "message", null);
+            err = string.IsNullOrEmpty(msg) ? "快速登录返回异常（code=" + code + "）" : msg;
+            return false;
+        }
+
+        /// <summary>
+        /// R82：调用 NapCat WebUI 密码登录（POST /api/QQLogin/PasswordLogin，只传 32 位小写 MD5，绝不记录密码或 MD5 到日志）。
+        /// </summary>
+        public static PasswordLoginResult TryPasswordLogin(string uin, string passwordMd5)
+        {
+            var r = new PasswordLoginResult();
+            uin = (uin ?? "").Trim();
+            string md5 = (passwordMd5 ?? "").Trim().ToLowerInvariant();
+            if (!IsValidQqNumber(uin)) { r.Message = "未配置有效的机器人 QQ 号"; return r; }
+            if (md5.Length != 32 || !Regex.IsMatch(md5, "^[0-9a-f]{32}$")) { r.Message = "未配置有效的密码摘要"; return r; }
+
+            string baseUrl, c, aerr;
+            string body = "{\"uin\":\"" + uin + "\",\"passwordMd5\":\"" + md5 + "\"}";
+            string resp = PostAuthed("/api/QQLogin/PasswordLogin", body, ProbeTimeoutMs, out baseUrl, out c, out aerr);
+            if (resp == null)
+            {
+                r.Message = string.IsNullOrEmpty(aerr) ? "密码登录接口无响应" : aerr;
+                return r;
+            }
+            try
+            {
+                string code = JsonPath(resp, "code", null);
+                string msg = JsonPath(resp, "message", null);
+                var d = JsonNode(resp, "data") as Dictionary<string, object>;
+                if (d != null)
+                {
+                    if (GetBool(d, "needCaptcha"))
+                    {
+                        r.NeedCaptcha = true;
+                        r.ProofWaterUrl = GetStr(d, "proofWaterUrl");
+                        r.Message = "需要滑块/安全验证码";
+                        return r;
+                    }
+                    if (GetBool(d, "needNewDevice"))
+                    {
+                        r.NeedNewDevice = true;
+                        r.JumpUrl = GetStr(d, "jumpUrl");
+                        r.Message = "需要新设备/异常环境安全验证";
+                        return r;
+                    }
+                }
+                if (code == "0")
+                {
+                    r.Ok = true;
+                    r.Message = string.IsNullOrEmpty(msg) ? "success" : msg;
+                    return r;
+                }
+                r.Message = string.IsNullOrEmpty(msg) ? "密码登录失败（code=" + code + "）" : msg;
+                return r;
+            }
+            catch (Exception ex)
+            {
+                r.Message = "密码登录响应解析异常：" + Util.L10N(ex.Message);
+                return r;
+            }
+        }
+
+        /// <summary>R82：同步更新 NapCat WebUI 配置里的 autoLoginAccount，避免下次启动丢失快速登录账号。</summary>
+        public static bool SyncAutoLoginAccount(string uin)
+        {
+            uin = (uin ?? "").Trim();
+            if (!IsValidQqNumber(uin)) return false;
+            try
+            {
+                string baseUrl, c, aerr;
+                string resp = PostAuthed("/api/QQLogin/SetQuickLoginQQ", "{\"uin\":\"" + uin + "\"}", 8000, out baseUrl, out c, out aerr);
+                return resp != null && JsonPath(resp, "code", null) == "0";
+            }
+            catch { return false; }
+        }
+
         /// R09：QQ 号合法性（纯数字 5–12 位）。抽成独立方法便于回归直接覆盖。
         internal static bool IsValidQqNumber(string uin)
         {
@@ -3061,6 +3199,19 @@ namespace DDBOTManager
         // ================= 控制接口支撑的通用只读探针（DDM-P01 支撑件） =================
         // 全部为"读不到就当没有"的容错语义：控制接口不能在状态查询上抛异常，
         // 否则一次 /api/status 失败就会让运维以为管理器挂了。
+
+        /// R82：计算字符串的 32 位小写十六进制 MD5（用于 NapCat 密码登录 passwordMd5，绝不落盘明文密码）。
+        public static string Md5Hex(string plain)
+        {
+            if (string.IsNullOrEmpty(plain)) return "";
+            using (var md5 = System.Security.Cryptography.MD5.Create())
+            {
+                byte[] h = md5.ComputeHash(Encoding.UTF8.GetBytes(plain));
+                var sb = new System.Text.StringBuilder(32);
+                for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
 
         /// R63（#4888-2 ①）：本地产物取证用——sha256 前 16 位。文件不存在/被占用/无权限一律返回 "?"，绝不抛。
         public static string Sha256File16(string path)
@@ -3423,28 +3574,44 @@ namespace DDBOTManager
 
         // ================= 桌面快捷方式 =================
         // 实时值由设置页输入框传入（用户原则：改了路径没保存也要生效）
+        /// R82：检测 NapCat launcher 脚本是否自己硬编码了 "-q %1"（老版脚本）；
+        /// 新版 launcher-win10-user.bat / launcher.bat 透传 "%*" 给 NapCatWinBootMain.exe，
+        /// 而 napcat.mjs 只解析 "-q <QQ>" 或 "--qq <QQ>"，漏传 "-q" 会导致快速登录被直接忽略。
+        public static bool LauncherExpectsBareQqArg(string launcherPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(launcherPath) || !File.Exists(launcherPath)) return false;
+                string txt = File.ReadAllText(launcherPath, Encoding.UTF8);
+                return Regex.IsMatch(txt, @"(?i)(-q|--qq)\s+""?%~?1""?");
+            }
+            catch { return false; }
+        }
+
         // 生成/刷新 quickLogin.bat（管理器生成版：call 官方 launcher 并固化当前 QQ 号；QQ 号变更后自动重写）。
         // 无 QQ 号配置则生成不带号的版本（双击弹二维码登录）。失败返回 null。
-        // 🔴 QQ 号是**位置参数**（官方 quickLoginExample.bat：`launcher-win10-user.bat 123456`）——
-        // 传 "-q <号>" 时 WinBootMain 把 "-q" 当号本身、真实号被忽略，回落二维码（bug105，用户实测）。
         public static string EnsureQuickLoginBat(string dir, string launcher, string qq)
         {
             try
             {
                 string p = Path.Combine(dir, "quickLogin.bat");
-                string callLine = "call \"" + launcher + "\"" + (qq.Length > 0 ? " " + qq : "");
+                qq = Regex.Replace(qq ?? "", "[^0-9]", "");
+                string qqArg = "";
+                if (qq.Length > 0)
+                    qqArg = LauncherExpectsBareQqArg(launcher) ? (" " + qq) : (" -q " + qq);
+                string callLine = "call \"" + launcher + "\"" + qqArg;
                 // 🔴 bat 内显式 title 压住 cmd 的"标题 - 命令行"附加行为（start 直接跑 bat 时
                 // 新窗口标题会被 cmd 改成 <start标题> - <完整命令行>，用户实测抓到）；
                 // 🔴 bat 内容一律纯 ASCII（bug 25：中文注释会被 cmd 按命令解析）
                 string body = "@echo off\r\n" +
                     "title " + GetNapCatWindowTitle() + "\r\n" +
                     "REM Generated by DDBOT Manager. Regenerate: Settings - Component Paths - NapCat desktop shortcut\r\n" +
-                    "REM Pass the QQ number as a bare positional argument (official quickLoginExample.bat style);\r\n" +
+                    "REM Pass -q <QQ_NUMBER> (or bare <QQ_NUMBER> for legacy launchers that prepend -q %1);\r\n" +
                     "REM without a number the QR login window shows up. Quick login needs a prior local login of that account.\r\n" +
                     callLine + "\r\n";
                 if (File.Exists(p) && File.ReadAllText(p, Encoding.UTF8).Replace("\r\n", "\n").Trim() == body.Replace("\r\n", "\n").Trim()) return p;
                 File.WriteAllText(p, body, new UTF8Encoding(false));
-                G.Log("已生成快速登录脚本 " + p + (qq.Length > 0 ? "（QQ " + qq + "）" : "（未配置 QQ 号，双击弹二维码）"));
+                G.Log("已生成快速登录脚本 " + p + (qq.Length > 0 ? "（QQ " + qq + "，参数 " + qqArg.Trim() + "）" : "（未配置 QQ 号，双击弹二维码）"));
                 return p;
             }
             catch (Exception ex) { G.Log("生成 quickLogin.bat 失败: " + ex.Message); return null; }
@@ -5172,11 +5339,16 @@ public static int CountBackups(string component)
             if (!IsScriptExtension(bat)) { G.Log("仅允许启动 .bat/.cmd 脚本，已拒绝: " + bat); return; }
             if (bat.IndexOf("..", StringComparison.Ordinal) >= 0) { G.Log("脚本路径含越界片段，已拒绝: " + bat); return; }
             string t = title != null && title.Trim().Length > 0 ? title.Trim() : Path.GetFileNameWithoutExtension(bat);
-            string cmdArgs = (args ?? "").Trim().Length > 0
-                ? " \"%DDS_ARGS%\""
-                : "";
+            string trimmedArgs = (args ?? "").Trim();
+            string cmdArgs = "";
+            if (trimmedArgs.Length > 0)
+            {
+                // 若参数是纯安全开关与数字组合（例如 "-q 3849080455"），不包裹双引号，确保 cmd 正确拆分为多参数
+                bool safeFlagArgs = Regex.IsMatch(trimmedArgs, "^[A-Za-z0-9_\\- ]+$") && trimmedArgs.IndexOf(' ') >= 0;
+                cmdArgs = safeFlagArgs ? " %DDS_ARGS%" : " \"%DDS_ARGS%\"";
+            }
             StartViaCmd("start \"%DDS_TITLE%\" \"%DDS_BAT%\"" + cmdArgs, workDir,
-                new System.Collections.Hashtable { { "DDS_BAT", bat }, { "DDS_ARGS", args ?? "" }, { "DDS_TITLE", t } });
+                new System.Collections.Hashtable { { "DDS_BAT", bat }, { "DDS_ARGS", trimmedArgs }, { "DDS_TITLE", t } });
         }
 
         /// DD_Screen 启动（带 URLS/ChromePath 环境变量；命令行恒常量）。

@@ -232,3 +232,13 @@
   - `src/DdbotAdminApi.cs` / `src/BotConfig.cs` / `src/SubsPage.cs`：新增 `GetLoginQrStatus` / `CancelLoginQrSession` 与 `QrPopup` 无重启 Admin 会话轮询模式；新版 DDBOT 下 B站/微博「扫码登录」与「重新获取二维码」全程免重启、扫码成功自动关窗、点 X 主动关闭后取消会话且不再重弹；旧版自动回落兼容路径。
   - `src/Main.cs`：`TickPushHealthWatchdog` 接入日志秒级触发 + DDBOT 60s 账号缓存穿透（65s 自动复验）+ B站/微博对称 `ShouldCheckSiteCookie` 巡检范围，并在用户打开手动码窗时避让防打架；消费 `UserRequestedQrAt` 并阻断同图重复 `ClearQrImage`。
 - **验证与发布**：版本号升至 `81.0.0.0`，新增 `AUTO-ADM-035..037`；经本地回归与 GitHub Actions 发布 `r81-20261217` 并部署至 `lhins-5q49tl4b`。
+
+## 2026-12-19 R82：修复 NapCat 重启丢失快速登录、新增可选 QQ 密码登录与防风控单次掉线通知
+- **根因定位（2026-12-19 线上日志与 `napcat.mjs` 实锤）**：
+  1. **重启后无法快速登录**：新版 `launcher-win10-user.bat` 将 `%*` 透传给 `NapCatWinBootMain.exe`，而 `napcat.mjs` 只识别 `-q <QQ>` / `--qq <QQ>`；管理器生成的 `quickLogin.bat` 仍传裸位置参数 `<QQ>` 导致被直接忽略；且普通重启直接 `taskkill /F /IM QQ.exe` 未先优雅关窗，不利于 NTQQ 刷盘保存本地登录态。
+  2. **整夜狂发 38 封离线二维码邮件**：`BotTimerTick` 在 `QrOutageSince` 超过 30 分钟后每 2 分钟随二维码轮换恒判定 `afterRecovery=true` 绕过冷却狂发邮件，同时 `TickQrOutageRecover` 持续调用 `RefreshQr()`，存在触发 QQ 风控的风险。
+- **修复与新增功能**：
+  - `src/Util.cs`：`EnsureQuickLoginBat` 智能检测 `launcher` 是否内置 `-q %1`（老版兼容位置参数，新版透传 `%*` 传 `-q <QQ>`）；`StartBat` 对安全多段开关参数（如 `-q <QQ>`）去引号拆分；`NapCatApi` 新增 `TryQuickLogin`（核对 `GetQuickLoginListNew` 后调 `SetQuickLogin`）、`TryPasswordLogin`（调 `POST /api/QQLogin/PasswordLogin`，仅传 32 位小写 MD5，识别 `needCaptcha`/`proofWaterUrl`/`needNewDevice`/`jumpUrl`）与 `SyncAutoLoginAccount`；新增 `Util.Md5Hex` 与 `G.QrOutageNotified`/`G.NapCatAutoLoginTried` 防风控状态锁。
+  - `src/Main.cs`：普通重启 `RestartNapCatSafe` 优先优雅关闭 QQ（`CloseMainWindow()` 最多等 4 秒再强杀）以保留本机快速登录信息；掉线恢复改为防风控一次制——先试本机快速登录，不可用且配置了 QQ 密码时仅试 1 次密码登录，若触发验证码/新设备验证则仅发 1 封【掉线·需验证】通知并锁死本轮不再重试；若仍需扫码则仅发 1 封离线二维码邮件并彻底停止 `RefreshQr()` 与循环重启，直到真正恢复在线或用户手动重启 NapCat。
+  - `src/ConfigForm.cs`：「组件路径」页新增「QQ 登录密码(选填)」掩码输入框与「清除」按钮，保存时只写 32 位小写 `NapCatPasswordMd5`，绝不落盘明文或打日志。
+- **验证与发布**：版本号升至 `82.0.0.0`，新增 `AUTO-ADM-038..040`（`AUTO-ADM-` 40/40、`AUTO-QRN-` 12/12、`AUTO-R32-` 8/8 全部 PASS），推送 `r82-20261219` 经 GitHub Actions 构建发布并部署至 `lhins-5q49tl4b`。

@@ -389,6 +389,7 @@ namespace DDBOTManagerTests
             G.CfgSet("InjectOffline", "0"); G.CfgSet("DDBotAutoPull", "0");
             G.CfgSet("DDScrDir", ""); G.CfgSet("QrPngPath", qr);
             G.NapCatMuteUntil = null; G.NapCatRecoverFail = 0;
+            G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false; G.QrOutageSilentLogged = false;
             NapCatApi.OnlineOverride = (Func<bool>)(() => false);
             NapCatApi.ScannedOverride = (Func<bool>)(() => false);
             FieldInfo snapF = typeof(MainForm).GetField("snap", BindingFlags.NonPublic | BindingFlags.Static);
@@ -432,6 +433,7 @@ namespace DDBOTManagerTests
             finally
             {
                 G.LastQrNotifyAt = null; G.QrOutageSince = null; G.NapCatQrRecoverAt = null;
+                G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false; G.QrOutageSilentLogged = false;
                 NapCatApi.OnlineOverride = oldOnline; NapCatApi.ScannedOverride = oldScanned;
                 NapCatQrLog.ShowOverride = null;   // 日志门隔离只在本用例内生效，绝不外溢到后续用例
                 FieldInfo snapF = typeof(MainForm).GetField("snap", BindingFlags.NonPublic | BindingFlags.Static);
@@ -547,6 +549,7 @@ namespace DDBOTManagerTests
                 G.DDBotExeName = oldExeName; G.DDBotExe = oldExe;
                 NapCatApi.OnlineOverride = oldOnline; NapCatApi.ScannedOverride = oldScanned;
                 G.LastQrNotifyAt = null; G.QrOutageSince = null; G.NapCatQrRecoverAt = null;
+                G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false; G.QrOutageSilentLogged = false;
             }
         }
 

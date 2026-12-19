@@ -22,6 +22,10 @@ namespace DDBOTManager
         private Dictionary<string, G.DarkToggleSwitch> toggles = new Dictionary<string, G.DarkToggleSwitch>();
         private Dictionary<string, bool> toggleDefaultTrue = new Dictionary<string, bool>();
         private NumericUpDown recoverMaxNud;
+        private TextBox napPwdBox;
+        private Label napPwdStatusLbl;
+        private Button napPwdClearBtn;
+        private bool napPwdCleared = false;
         internal Dictionary<string, Control> ctrls = new Dictionary<string, Control>();   // 教程遮罩挖洞用的目标控件（按钮/下拉）
         private BubbleTip overlayTip = null;
         private Control[] overlayHoles = null;
@@ -113,6 +117,67 @@ namespace DDBOTManager
             }
             fields["NapCatQQ"].Size = new Size(518, 24);
             fields["DDScrUrls"].Size = new Size(518, 24);
+
+            // R82：可选 QQ 登录密码行（仅存 32 位小写 MD5；掉线时先试快速登录，失败才试密码登录 1 次，遇验证码仅通知 1 次防风控）
+            Label napPwdLbl = new Label
+            {
+                Location = new Point(16, y1 + 2),
+                Size = new Size(156, 22),
+                Text = "QQ 登录密码(选填)",
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = MainForm.Fg,
+                BackColor = MainForm.Card
+            };
+            tp1.Controls.Add(napPwdLbl);
+            napPwdBox = new TextBox
+            {
+                Name = "NapCatPasswordBox",
+                Location = new Point(178, y1),
+                Size = new Size(326, 24),
+                Font = new Font("Consolas", 9),
+                UseSystemPasswordChar = true
+            };
+            napPwdBox.TextChanged += delegate
+            {
+                if (napPwdBox.Text.Length > 0) napPwdCleared = false;
+                UpdateNapPwdStatus();
+            };
+            tp1.Controls.Add(napPwdBox);
+            napPwdStatusLbl = new Label
+            {
+                Location = new Point(512, y1 + 3),
+                Size = new Size(112, 20),
+                Font = new Font("Microsoft YaHei UI", 8.5f),
+                ForeColor = MainForm.FgDim,
+                BackColor = MainForm.Card,
+                Text = "未设置"
+            };
+            tp1.Controls.Add(napPwdStatusLbl);
+            napPwdClearBtn = new Button
+            {
+                Text = "清除",
+                Location = new Point(632, y1),
+                Size = new Size(64, 24),
+                Font = new Font("Microsoft YaHei UI", 8.5f)
+            };
+            napPwdClearBtn.Click += delegate
+            {
+                napPwdBox.Text = "";
+                napPwdCleared = true;
+                UpdateNapPwdStatus();
+            };
+            tp1.Controls.Add(napPwdClearBtn);
+            Label napPwdHint = new Label
+            {
+                Location = new Point(178, y1 + 26),
+                Size = new Size(518, 18),
+                Font = new Font("Microsoft YaHei UI", 8.2f),
+                ForeColor = MainForm.FgDim,
+                BackColor = MainForm.Card,
+                Text = "仅存 MD5 摘要；掉线时优先本机快速登录，失败才试密码 1 次，遇验证码仅发 1 封邮件防风控"
+            };
+            tp1.Controls.Add(napPwdHint);
+            y1 += 50;
 
             Color cardInner = Color.FromArgb(40, 43, 49);
             Panel guardCard = new Panel
@@ -1306,9 +1371,39 @@ namespace DDBOTManager
             if (saveIni) Util.SaveCfg();
         }
 
+        private void UpdateNapPwdStatus()
+        {
+            if (napPwdStatusLbl == null || napPwdStatusLbl.IsDisposed) return;
+            bool hasInput = napPwdBox != null && !napPwdBox.IsDisposed && napPwdBox.Text.Length > 0;
+            bool hasSaved = (G.CfgGet("NapCatPasswordMd5") ?? "").Trim().Length == 32;
+            if (hasInput)
+            {
+                napPwdStatusLbl.Text = "待保存(MD5)";
+                napPwdStatusLbl.ForeColor = MainForm.AccentSoft;
+            }
+            else if (napPwdCleared)
+            {
+                napPwdStatusLbl.Text = "已清除(待保存)";
+                napPwdStatusLbl.ForeColor = Color.FromArgb(240, 173, 78);
+            }
+            else if (hasSaved)
+            {
+                napPwdStatusLbl.Text = "已保存(MD5)";
+                napPwdStatusLbl.ForeColor = Color.FromArgb(97, 211, 156);
+            }
+            else
+            {
+                napPwdStatusLbl.Text = "未设置";
+                napPwdStatusLbl.ForeColor = MainForm.FgDim;
+            }
+        }
+
         private void FillFields()
         {
             foreach (var kv in fields) kv.Value.Text = G.CfgGet(kv.Key);
+            napPwdCleared = false;
+            if (napPwdBox != null && !napPwdBox.IsDisposed) napPwdBox.Text = "";
+            UpdateNapPwdStatus();
             upHomeDir.Text = G.CfgGet("ManagerHome");
             if (autoStartChk != null) autoStartChk.Checked = G.CfgGet("AutoStart") == "1";
             if (updateDaysBox != null) updateDaysBox.Text = SelfUpdate.GetCheckIntervalDays().ToString();
@@ -1355,10 +1450,37 @@ namespace DDBOTManager
             var candidate = fields.ToDictionary(kv => kv.Key, kv => kv.Value.Text.Trim());
             foreach (var kv in toggles) candidate[kv.Key] = kv.Value.Checked ? "1" : "0";
             if (recoverMaxNud != null) candidate["NapCatMaxRecover"] = ((int)recoverMaxNud.Value).ToString();
+            bool napPwdUpdated = false, napPwdWasCleared = false;
+            if (napPwdBox != null && !napPwdBox.IsDisposed)
+            {
+                if (napPwdBox.Text.Length > 0)
+                {
+                    candidate["NapCatPasswordMd5"] = Util.Md5Hex(napPwdBox.Text);
+                    napPwdUpdated = true;
+                }
+                else if (napPwdCleared)
+                {
+                    candidate["NapCatPasswordMd5"] = "";
+                    napPwdWasCleared = true;
+                }
+            }
             if (!ConfirmAndApplyFields(candidate, delegate(string prompt)
             {
                 return MessageBox.Show(prompt, "配置不完整", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
             })) return;
+            if (napPwdUpdated)
+            {
+                if (napPwdBox != null && !napPwdBox.IsDisposed) napPwdBox.Text = "";
+                napPwdCleared = false;
+                UpdateNapPwdStatus();
+                G.Log("已更新 NapCat QQ 密码摘要（仅保存 MD5，不存明文）");
+            }
+            else if (napPwdWasCleared)
+            {
+                napPwdCleared = false;
+                UpdateNapPwdStatus();
+                G.Log("已清除 NapCat QQ 登录密码配置");
+            }
             if (autoStartChk != null) G.CfgSet("AutoStart", autoStartChk.Checked ? "1" : "0");
             // 镜像下拉保存：🔴 必须按文本匹配而非 SelectedItem——FillFields 用 .Text 回填时
             // SelectedItem=null，「直连」会被误判成 auto（轮1-A 白盒抓到）

@@ -53,6 +53,9 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-035", "R81 B站与微博失效日志秒级识别与对称Cookie巡检范围校验", AdminCookieLogTriggerAndScope);
             Run("AUTO-ADM-036", "R81 微博SUB已获取日志关窗识别及主动关窗/扫码成功后不再重弹", AdminWeiboSubOkAndDismissGuard);
             Run("AUTO-ADM-037", "R81 Admin无重启扫码会话状态轮询(waiting/scanned/confirmed)与取消闭环", AdminNoRestartQrSessionLifecycle);
+            Run("AUTO-ADM-038", "R82 EnsureQuickLoginBat智能兼容新版-q透传与老版内置-q参数", AdminQuickLoginBatArgStyle);
+            Run("AUTO-ADM-039", "R82 NapCat快速登录与密码登录(成功/验证码/新设备)一次制通知且零凭据泄露", AdminNapCatQuickAndPasswordLoginOnce);
+            Run("AUTO-ADM-040", "R82 离线二维码防风控一次制：连续轮换只发1封且不刷RefreshQr，上线后复位", AdminOfflineQrOncePerOutageAntiSpam);
         }
 
         private static void ResetDdbotLogStatics()
@@ -2197,6 +2200,260 @@ namespace DDBOTManagerTests
             finally
             {
                 DdbotAdminApi.ResetForTest();
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminQuickLoginBatArgStyle()
+        {
+            string dirNew = Fixture("r82-ql-new");
+            string launcherNew = Path.Combine(dirNew, "launcher-win10-user.bat");
+            File.WriteAllText(launcherNew,
+                "@echo off\r\n\"%NAPCAT_LAUNCHER_PATH%\" \"%QQPath%\" \"%NAPCAT_INJECT_PATH%\" %*\r\nREM Example: -q 123456\r\n",
+                new UTF8Encoding(false));
+            Assert(!Util.LauncherExpectsBareQqArg(launcherNew), "透传 %* 的新版 launcher 必须使用 -q <QQ>");
+            string batNew = Util.EnsureQuickLoginBat(dirNew, launcherNew, "3849080455");
+            string txtNew = File.ReadAllText(batNew, Encoding.UTF8);
+            Assert(txtNew.Contains("\"" + launcherNew + "\" -q 3849080455"),
+                "新版 quickLogin.bat 必须传 -q <QQ>，实际：\n" + txtNew);
+
+            string dirOld = Fixture("r82-ql-old");
+            string launcherOld = Path.Combine(dirOld, "launcher-win10-user.bat");
+            File.WriteAllText(launcherOld,
+                "@echo off\r\n\"%NAPCAT_LAUNCHER_PATH%\" \"%QQPath%\" \"%NAPCAT_INJECT_PATH%\" -q %1\r\n",
+                new UTF8Encoding(false));
+            Assert(Util.LauncherExpectsBareQqArg(launcherOld), "自带 -q %1 的老版 launcher 应传位置参数");
+            string batOld = Util.EnsureQuickLoginBat(dirOld, launcherOld, "3849080455");
+            string txtOld = File.ReadAllText(batOld, Encoding.UTF8);
+            Assert(txtOld.Contains("\"" + launcherOld + "\" 3849080455") && !txtOld.Contains("-q 3849080455"),
+                "老版 quickLogin.bat 应兼容位置参数，实际：\n" + txtOld);
+        }
+
+        private static void AdminNapCatQuickAndPasswordLoginOnce()
+        {
+            string dir = Fixture("r82-pwd-login");
+            Reset(dir);
+            string cfgDir = Path.Combine(dir, "config");
+            Directory.CreateDirectory(cfgDir);
+
+            int port = FreePort();
+            File.WriteAllText(Path.Combine(cfgDir, "webui.json"),
+                "{\"host\":\"127.0.0.1\",\"port\":" + port + ",\"token\":\"tok-r82\"}", new UTF8Encoding(false));
+            G.CfgSet("NapCatDir", dir);
+            G.CfgSet("NapCatQQ", "3849080455");
+            string plainPwd = "SuperSecret_R82_Test!";
+            string expectedMd5 = Util.Md5Hex(plainPwd);
+            Assert(expectedMd5.Length == 32 && expectedMd5 == expectedMd5.ToLowerInvariant(), "Md5Hex 应返回 32 位小写十六进制");
+            G.CfgSet("NapCatPasswordMd5", expectedMd5);
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+
+            int quickCalls = 0, pwdCalls = 0, mode = 0;   // 0=quick ok, 1=captcha, 2=newDevice, 3=pwd ok
+            string seenMd5 = "";
+            var th = new Thread(delegate()
+            {
+                try
+                {
+                    while (listener.IsListening)
+                    {
+                        HttpListenerContext ctx = listener.GetContext();
+                        string path = ctx.Request.Url.AbsolutePath;
+                        string reqBody = "";
+                        using (var sr = new StreamReader(ctx.Request.InputStream, Encoding.UTF8)) reqBody = sr.ReadToEnd();
+                        string resp = "{\"code\":0,\"data\":null,\"message\":\"success\"}";
+                        if (path == "/api/auth/login")
+                            resp = "{\"code\":0,\"data\":{\"Credential\":\"cred-r82\"},\"message\":\"success\"}";
+                        else if (path == "/api/QQLogin/CheckLoginStatus")
+                            resp = "{\"code\":0,\"data\":{\"isLogin\":false,\"isOffline\":true,\"loginError\":\"\"},\"message\":\"success\"}";
+                        else if (path == "/api/QQLogin/GetQuickLoginListNew")
+                            resp = mode == 0
+                                ? "{\"code\":0,\"data\":[\"3849080455\"],\"message\":\"success\"}"
+                                : "{\"code\":0,\"data\":[],\"message\":\"success\"}";
+                        else if (path == "/api/QQLogin/SetQuickLogin")
+                        {
+                            quickCalls++;
+                            resp = "{\"code\":0,\"data\":null,\"message\":\"success\"}";
+                        }
+                        else if (path == "/api/QQLogin/PasswordLogin")
+                        {
+                            pwdCalls++;
+                            if (reqBody.Contains(expectedMd5)) seenMd5 = expectedMd5;
+                            if (mode == 1)
+                                resp = "{\"code\":0,\"data\":{\"needCaptcha\":true,\"proofWaterUrl\":\"https://ti.qq.com/captcha?test=1\"},\"message\":\"success\"}";
+                            else if (mode == 2)
+                                resp = "{\"code\":0,\"data\":{\"needNewDevice\":true,\"jumpUrl\":\"https://ti.qq.com/device?test=2\"},\"message\":\"success\"}";
+                            else
+                                resp = "{\"code\":0,\"data\":null,\"message\":\"success\"}";
+                        }
+                        byte[] buf = Encoding.UTF8.GetBytes(resp);
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+                        ctx.Response.Close();
+                    }
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            var sent = new List<string>();
+            var oldCap = Net.NotifyCaptureForTest;
+            var oldOnline = NapCatApi.OnlineOverride;
+            Net.NotifyCaptureForTest = delegate(string t, string b, byte[] img, string cap) { sent.Add(t + "\n" + b); };
+            try
+            {
+                NapCatApi.ResetStateForTest();
+                string qerr;
+                Assert(NapCatApi.TryQuickLogin("3849080455", out qerr) && quickCalls == 1,
+                    "快速登录列表命中时应调用 SetQuickLogin，err=" + qerr);
+
+                // 模拟快速登录不可用 + 密码登录触发验证码
+                mode = 1;
+                Assert(!NapCatApi.TryQuickLogin("3849080455", out qerr), "快速登录列表为空时不应盲调 SetQuickLogin");
+                NapCatApi.PasswordLoginResult capRes = NapCatApi.TryPasswordLogin("3849080455", expectedMd5);
+                Assert(capRes.NeedCaptcha && capRes.ProofWaterUrl == "https://ti.qq.com/captcha?test=1" && seenMd5 == expectedMd5,
+                    "密码登录应识别 needCaptcha 与 proofWaterUrl 并传输 MD5");
+
+                // 模拟新设备验证
+                mode = 2;
+                NapCatApi.PasswordLoginResult devRes = NapCatApi.TryPasswordLogin("3849080455", expectedMd5);
+                Assert(devRes.NeedNewDevice && devRes.JumpUrl == "https://ti.qq.com/device?test=2",
+                    "密码登录应识别 needNewDevice 与 jumpUrl");
+
+                // 模拟密码登录直接成功
+                mode = 3;
+                NapCatApi.PasswordLoginResult okRes = NapCatApi.TryPasswordLogin("3849080455", expectedMd5);
+                Assert(okRes.Ok, "密码登录 code=0 且无验证挑战时应返回 Ok=true");
+
+                // 端到端一次制：验证码触发后仅发 1 封【掉线·需验证】且锁死 QrOutageNotified，且日志/邮件绝不泄露密码或 MD5
+                mode = 1;
+                pwdCalls = 0;
+                sent.Clear();
+                G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false;
+                NapCatApi.OnlineOverride = delegate() { return false; };
+                G.DrainLog();
+                using (var form = new MainForm(true))
+                {
+                    form.TryOneShotAutoLoginCore(null, false, false);
+                }
+                Assert(pwdCalls == 1, "密码登录遇验证码只能尝试 1 次，实际=" + pwdCalls);
+                Assert(sent.Count == 1 && sent[0].Contains("掉线·需验证") && sent[0].Contains("https://ti.qq.com/captcha?test=1"),
+                    "触发验证码后应仅发 1 封含验证链接的通知，实际 count=" + sent.Count);
+                Assert(G.QrOutageNotified, "触发验证码通知后必须置位 QrOutageNotified 禁止再次重试或发信");
+                string allLogs = string.Join("\n", G.DrainLog().ToArray()) + "\n" + sent[0];
+                Assert(!allLogs.Contains(plainPwd) && !allLogs.Contains(expectedMd5),
+                    "日志与邮件绝不能泄露明文密码或 MD5 摘要");
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = oldCap;
+                NapCatApi.OnlineOverride = oldOnline;
+                NapCatApi.ResetStateForTest();
+                G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false; G.QrOutageSilentLogged = false;
+                G.CfgSet("NapCatPasswordMd5", "");
+                try { listener.Stop(); listener.Close(); } catch { }
+            }
+        }
+
+        private static void AdminOfflineQrOncePerOutageAntiSpam()
+        {
+            string dir = Fixture("r82-qr-once");
+            string qr = Path.Combine(dir, "qq-qrcode.png");
+            MakePng(qr, 16, System.Drawing.Color.Red);
+            var oldOnline = NapCatApi.OnlineOverride;
+            var oldScanned = NapCatApi.ScannedOverride;
+            var oldCap = Net.NotifyCaptureForTest;
+            var oldShow = NapCatQrLog.ShowOverride;
+            FieldInfo snapF = typeof(MainForm).GetField("snap", BindingFlags.NonPublic | BindingFlags.Static);
+            FieldInfo wasF = typeof(MainForm).GetField("NapCatWasRunning", BindingFlags.NonPublic | BindingFlags.Static);
+            object oldSnap = snapF.GetValue(null);
+            object oldWas = wasF.GetValue(null);
+
+            var sent = new List<string>();
+            int refreshCalls = 0;
+            int port = FreePort();
+            string cfgDir = Path.Combine(dir, "config");
+            Directory.CreateDirectory(cfgDir);
+            File.WriteAllText(Path.Combine(cfgDir, "webui.json"),
+                "{\"host\":\"127.0.0.1\",\"port\":" + port + ",\"token\":\"tok-r82-spam\"}", new UTF8Encoding(false));
+
+            var listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            var th = new Thread(delegate()
+            {
+                try
+                {
+                    while (listener.IsListening)
+                    {
+                        HttpListenerContext ctx = listener.GetContext();
+                        if (ctx.Request.Url.AbsolutePath == "/api/QQLogin/RefreshQRcode") refreshCalls++;
+                        byte[] buf = Encoding.UTF8.GetBytes("{\"code\":0,\"data\":{\"Credential\":\"c\",\"qrcodeurl\":\"\"},\"message\":\"ok\"}");
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+                        ctx.Response.Close();
+                    }
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+
+            try
+            {
+                PrepareNapQrTick(dir, qr, DateTime.Now);
+                G.CfgSet("NapCatDir", dir);
+                G.CfgSet("NotifyTo", "anti-spam@example.com");
+                NapCatApi.ResetStateForTest();
+                NapCatApi.OnlineOverride = delegate() { return false; };
+                NapCatApi.ScannedOverride = delegate() { return false; };
+                NapCatQrLog.ShowOverride = delegate(string p) { return null; };
+                Net.NotifyCaptureForTest = delegate(string t, string b, byte[] img, string cap) { sent.Add(t); };
+
+                DateTime baseMt = DateTime.Now.AddSeconds(-10);
+                G.LastQrMtime = baseMt.AddSeconds(-5);
+                G.QrOutageSince = DateTime.Now.AddMinutes(-40);   // 模拟已超过 30 分钟冷却的整夜掉线
+                using (var form = new MainForm(true))
+                {
+                    // 连续 5 次二维码文件轮换（模拟一夜 38 次每 2 分钟轮换）
+                    for (int i = 1; i <= 5; i++)
+                    {
+                        MakePng(qr, 16, System.Drawing.Color.FromArgb(20 * i, 40, 80));
+                        File.SetLastWriteTime(qr, baseMt.AddSeconds(i));
+                        TickOnce(form);
+                    }
+                    Assert(sent.Count == 1, "同一次掉线内连续 5 次二维码轮换（即使超 30m）也只能发 1 封邮件，实际=" + sent.Count);
+                    Assert(G.QrOutageNotified, "发完首封后 QrOutageNotified 必须保持 true");
+
+                    // TickQrOutageRecover 在已通知状态下绝不能调用 RefreshQr
+                    G.QrProbeMissingSince = DateTime.Now.AddMinutes(-5);
+                    G.QrProbeAt = null;
+                    File.SetLastWriteTime(qr, DateTime.Now.AddMinutes(-5));
+                    form.TickQrOutageRecover(true);
+                    Assert(refreshCalls == 0, "已发过单次离线通知后 TickQrOutageRecover 不得调用 RefreshQr，实际=" + refreshCalls);
+
+                    // 真正恢复上线后必须复位单次通知锁与自动登录锁
+                    G.NapCatAutoLoginTried = true;
+                    NapCatApi.OnlineOverride = delegate() { return true; };
+                    form.TickNapCatSession();
+                    Assert(!G.QrOutageNotified && !G.NapCatAutoLoginTried,
+                        "恢复在线后必须复位 QrOutageNotified 与 NapCatAutoLoginTried");
+                }
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = oldCap;
+                NapCatApi.OnlineOverride = oldOnline;
+                NapCatApi.ScannedOverride = oldScanned;
+                NapCatQrLog.ShowOverride = oldShow;
+                NapCatApi.ResetStateForTest();
+                snapF.SetValue(null, oldSnap);
+                wasF.SetValue(null, oldWas);
+                G.LastQrNotifyAt = null; G.QrOutageSince = null; G.NapCatQrRecoverAt = null;
+                G.QrOutageNotified = false; G.NapCatAutoLoginTried = false; G.NapCatAutoLoginBusy = false; G.QrOutageSilentLogged = false;
                 try { listener.Stop(); listener.Close(); } catch { }
             }
         }
