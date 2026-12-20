@@ -62,6 +62,8 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-044", "R85 人工重启静默期内不阻塞单次快速登录与密码自动登录且未配密码时不误发掉线邮件", AdminManualRestartMuteUnblocksAutoLogin);
             Run("AUTO-ADM-045", "R85 控制面 /api/consoles/detach 与 /api/exit 鉴权及零损释放已嵌入组件窗口闭环", AdminCtrlDetachAndExitApiLoop);
             Run("AUTO-ADM-046", "R86 组件终端尺寸去重防 conhost 重排崩溃与无控制台窗口降级引导校验", AdminConsoleResizeDedupAndNoWindowGuide);
+            Run("AUTO-ADM-047", "R87 邮件回复指令解析：IMAP推导、MIME解码、白名单校验、关键词与平台识别", AdminMailCommandParsingAndSecurity);
+            Run("AUTO-ADM-048", "R87 邮件回复远程重发端到端：Mock IMAP(ID握手/UID基线/白名单)与微博/QQ重发闭环", AdminMailCommandEndToEndImapResend);
         }
 
         private static void ResetDdbotLogStatics()
@@ -2873,6 +2875,215 @@ namespace DDBOTManagerTests
                     ConsoleDockManager.DetachAll("测试清理");
                     ConsoleDockManager.ClearManualReleased();
                 }
+            }
+        }
+
+        private static void AdminMailCommandParsingAndSecurity()
+        {
+            int port;
+            Assert(MailCommand.DeriveImapHost("smtp.163.com", "", out port) == "imap.163.com" && port == 993,
+                "smtp.163.com 应自动推导为 imap.163.com:993");
+            Assert(MailCommand.DeriveImapHost("smtp.qq.com", "imap.custom.net:1993", out port) == "imap.custom.net" && port == 1993,
+                "显式 ImapHost:port 应优先于 SmtpHost");
+
+            Assert(MailCommand.IsAllowedSender("=?utf-8?B?5bCP5pif5pif?= <736719642@qq.com>", "736719642@qq.com"),
+                "编码显示名 + 匹配邮箱应通过白名单");
+            Assert(!MailCommand.IsAllowedSender("attacker@evil.com", "736719642@qq.com"),
+                "非 NotifyTo 陌生发件人必须被白名单拦截");
+
+            string encSub = "=?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes("Re: 【凭证失效】DDBOT 微博登录态已失效")) + "?=";
+            string decSub = MailCommand.DecodeMimeHeader(encSub);
+            Assert(decSub.Contains("微博登录态已失效"), "RFC 2047 UTF-8 Base64 主题必须正确解码，实际：" + decSub);
+
+            string rawMail =
+                "From: 736719642@qq.com\r\n" +
+                "Subject: " + encSub + "\r\n" +
+                "Content-Type: text/plain; charset=utf-8\r\n" +
+                "Content-Transfer-Encoding: base64\r\n\r\n" +
+                Convert.ToBase64String(Encoding.UTF8.GetBytes("重发\r\n\r\n------------------ 原始邮件 ------------------\r\n发件人: westxinky@163.com\r\n请勿匹配原文里的 B站 字样"));
+            string reply = MailCommand.ExtractReplyBodyText(rawMail);
+            Assert(reply == "重发", "ExtractReplyBodyText 应剥离引用原邮件只留用户回复，实际：" + reply);
+            Assert(MailCommand.MatchesKeyword(reply, "重发,再来一次"), "默认关键词「重发」应命中");
+            Assert(!MailCommand.MatchesKeyword("收到谢谢", "重发"), "无关回复不应误触发");
+
+            var wbTargets = MailCommand.ResolveTargetPlatforms(decSub, reply);
+            Assert(wbTargets.Count == 1 && wbTargets[0] == "weibo", "回复微博失效邮件应解析目标为 weibo");
+
+            var qqTargets = MailCommand.ResolveTargetPlatforms("Re: 【掉线·需扫码】DDBOT 掉线通知", "重发");
+            Assert(qqTargets.Count == 1 && qqTargets[0] == "qq", "回复掉线需扫码邮件应解析目标为 qq");
+
+            var explicitBili = MailCommand.ResolveTargetPlatforms("新邮件", "重发 B站");
+            Assert(explicitBili.Count == 1 && explicitBili[0] == "bilibili", "显式指定 B站 应解析目标为 bilibili");
+
+            var autoTargets = MailCommand.ResolveTargetPlatforms("新邮件", "重发");
+            Assert(autoTargets.Count == 1 && autoTargets[0] == "auto", "未指明平台且非回复告警主题时应回落 auto");
+        }
+
+        private static void AdminMailCommandEndToEndImapResend()
+        {
+            string dir = Fixture("r87-mailcmd-e2e");
+            Reset(dir);
+            MailCommand.ResetForTest();
+
+            int imapPort = CtrlFreePort();
+            int adminPort = CtrlFreePort();
+            string ddDir = Path.Combine(dir, "DDBOT");
+            Directory.CreateDirectory(ddDir);
+            File.WriteAllText(Path.Combine(ddDir, "application.yaml"),
+                "admin:\n  enable: true\n  addr: \"127.0.0.1:" + adminPort + "\"\n  token: \"t-r87\"\n", Encoding.UTF8);
+            G.CfgSet("DDBotDir", ddDir);
+            G.CfgSet("MailCmdEnabled", "1");
+            G.CfgSet("MailResendKeyword", "重发");
+            G.CfgSet("NotifyTo", "736719642@qq.com");
+
+            // 1. 启动 Mock DDBOT Admin API（提供无重启微博二维码）
+            byte[] fakePng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 };
+            string fakePngB64 = Convert.ToBase64String(fakePng);
+            var adminListener = new HttpListener();
+            adminListener.Prefixes.Add("http://127.0.0.1:" + adminPort + "/");
+            adminListener.Start();
+            var adminTh = new Thread(delegate()
+            {
+                try
+                {
+                    while (adminListener.IsListening)
+                    {
+                        var ctx = adminListener.GetContext();
+                        string p = ctx.Request.Url.AbsolutePath;
+                        string resp = "{\"ok\":true}";
+                        if (p == "/api/v1/health") resp = "{\"ok\":true,\"uptimeSec\":10,\"version\":\"next-dev\"}";
+                        else if (p == "/api/v1/login/qrcode") resp = "{\"ok\":true,\"sessionId\":\"s-r87\",\"pngBase64\":\"" + fakePngB64 + "\"}";
+                        byte[] buf = Encoding.UTF8.GetBytes(resp);
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.OutputStream.Write(buf, 0, buf.Length);
+                        ctx.Response.Close();
+                    }
+                }
+                catch { }
+            });
+            adminTh.IsBackground = true;
+            adminTh.Start();
+
+            // 2. 启动 Mock IMAP 服务器（记录是否发了 RFC 2971 ID，两轮轮询：第 1 轮建立基线 UID=10，第 2 轮塞入 UID=11 陌生人与 UID=12 合法回复「重发」）
+            var imapTcp = new System.Net.Sockets.TcpListener(IPAddress.Loopback, imapPort);
+            imapTcp.Start();
+            int phase = 0;
+            bool sawIdCmd = false;
+            string encWbSub = "=?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes("Re: 【凭证失效】DDBOT 微博登录态已失效")) + "?=";
+            string msg11Hdr = "From: spam@other.com\r\nSubject: " + encWbSub + "\r\nDate: Sun, 20 Dec 2026 17:10:00 +0800\r\n\r\n";
+            string msg12Hdr = "From: 736719642@qq.com\r\nSubject: " + encWbSub + "\r\nDate: Sun, 20 Dec 2026 17:11:00 +0800\r\n\r\n";
+            string msg12Full = "From: 736719642@qq.com\r\nSubject: " + encWbSub + "\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+                Convert.ToBase64String(Encoding.UTF8.GetBytes("重发"));
+
+            var imapTh = new Thread(delegate()
+            {
+                try
+                {
+                    while (true)
+                    {
+                        using (var client = imapTcp.AcceptTcpClient())
+                        using (var ns = client.GetStream())
+                        using (var rd = new StreamReader(ns, Encoding.GetEncoding("iso-8859-1")))
+                        using (var wr = new StreamWriter(ns, new UTF8Encoding(false)) { NewLine = "\r\n", AutoFlush = true })
+                        {
+                            wr.WriteLine("* OK Mock IMAP Ready");
+                            string line;
+                            while ((line = rd.ReadLine()) != null)
+                            {
+                                string[] parts = line.Split(new char[] { ' ' }, 3);
+                                if (parts.Length < 2) continue;
+                                string tag = parts[0];
+                                string verb = parts[1].ToUpperInvariant();
+                                if (verb == "LOGIN") wr.WriteLine(tag + " OK LOGIN completed");
+                                else if (verb == "ID") { sawIdCmd = true; wr.WriteLine("* ID NIL"); wr.WriteLine(tag + " OK ID completed"); }
+                                else if (verb == "SELECT")
+                                {
+                                    wr.WriteLine("* OK [UIDVALIDITY 1001] UIDs valid");
+                                    wr.WriteLine("* OK [UIDNEXT " + (phase == 0 ? "11" : "13") + "] Predicted next UID");
+                                    wr.WriteLine(tag + " OK [READ-WRITE] SELECT completed");
+                                }
+                                else if (verb == "UID" && parts.Length >= 3)
+                                {
+                                    string rest = parts[2];
+                                    if (rest.StartsWith("SEARCH", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        wr.WriteLine(phase == 0 ? "* SEARCH 10" : "* SEARCH 11 12");
+                                        wr.WriteLine(tag + " OK SEARCH completed");
+                                    }
+                                    else if (rest.StartsWith("FETCH 11 ", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        wr.WriteLine("* 2 FETCH (UID 11 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {" + msg11Hdr.Length + "}");
+                                        wr.Write(msg11Hdr);
+                                        wr.WriteLine(")");
+                                        wr.WriteLine(tag + " OK FETCH completed");
+                                    }
+                                    else if (rest.StartsWith("FETCH 12 ", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        string payload = rest.IndexOf("HEADER.FIELDS", StringComparison.OrdinalIgnoreCase) >= 0 ? msg12Hdr : msg12Full;
+                                        wr.WriteLine("* 3 FETCH (UID 12 BODY[] {" + payload.Length + "}");
+                                        wr.Write(payload);
+                                        wr.WriteLine(")");
+                                        wr.WriteLine(tag + " OK FETCH completed");
+                                    }
+                                    else wr.WriteLine(tag + " OK UID noop");
+                                }
+                                else if (verb == "LOGOUT")
+                                {
+                                    wr.WriteLine("* BYE Mock IMAP");
+                                    wr.WriteLine(tag + " OK LOGOUT completed");
+                                    break;
+                                }
+                                else wr.WriteLine(tag + " OK");
+                            }
+                        }
+                    }
+                }
+                catch { }
+            });
+            imapTh.IsBackground = true;
+            imapTh.Start();
+
+            var sentMails = new List<Tuple<string, string, int>>();
+            var oldCap = Net.NotifyCaptureForTest;
+            Net.NotifyCaptureForTest = delegate(string t, string b, byte[] img, string cap)
+            {
+                sentMails.Add(Tuple.Create(t, b, img == null ? 0 : img.Length));
+            };
+            try
+            {
+                string err;
+                // 第 1 轮：建立基线（UID=10），不触发旧邮件
+                var r1 = MailCommand.PollOnceCore("127.0.0.1", imapPort, false, "westxinky@163.com", "auth-pass", "736719642@qq.com", "重发", out err);
+                Assert(string.IsNullOrEmpty(err) && r1.Count == 0, "首轮应仅建立基线不触发旧邮件，err=" + err);
+                Assert(sawIdCmd, "IMAP 必须发送 RFC 2971 ID 指令以兼容网易 163 邮箱");
+
+                // 第 2 轮：UID=11 陌生人被拦截，UID=12 白名单回复「重发」命中微博
+                phase = 1;
+                var r2 = MailCommand.PollOnceCore("127.0.0.1", imapPort, false, "westxinky@163.com", "auth-pass", "736719642@qq.com", "重发", out err);
+                Assert(string.IsNullOrEmpty(err) && r2.Count == 1, "第 2 轮应仅命中 1 条白名单回复指令，实际=" + r2.Count + " err=" + err);
+                Assert(r2[0].Uid == 12 && r2[0].Targets.Count == 1 && r2[0].Targets[0] == "weibo",
+                    "命中的指令应为 UID=12 且目标 weibo");
+
+                DdbotAdminApi.ResetForTest();
+                using (var form = new MainForm(true))
+                {
+                    form.HandleMailCommand(r2[0]);
+                    Assert(sentMails.Count == 1 && sentMails[0].Item1.Contains("重发·微博二维码") && sentMails[0].Item3 == fakePng.Length,
+                        "HandleMailCommand 应成功无重启获取微博 PNG 并重发邮件，实际 count=" + sentMails.Count);
+
+                    // 30 秒冷却期内再次重发同一平台应被拦截
+                    form.HandleMailCommand(r2[0]);
+                    Assert(sentMails.Count == 1, "30 秒防连击冷却期内重复请求不应重复发信");
+                }
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = oldCap;
+                MailCommand.ResetForTest();
+                DdbotAdminApi.ResetForTest();
+                try { imapTcp.Stop(); } catch { }
+                try { adminListener.Stop(); } catch { }
             }
         }
     }

@@ -275,3 +275,13 @@
   - 移除 `ResizeWindowToHost` 与 `RestoreDetachedWindow` 中跨进程 `SyncConsoleBufferToViewport` 调用，并在 `DockedSlot` 中记录 `LastHostW`/`LastHostH` 对同尺寸 `ResizeSlot` 去重，彻底杜绝频繁重排触发 `conhost.exe` 崩溃。
   - 手动点击「立即接入窗口 / 重新接入」若确认组件在运行但无独立 `ConsoleWindowClass` 窗口，明确标记并提示「无控制台窗口」，主按钮切换为「重启 \<组件\> 并接入」以一键重建终端并自动接入。
 - **验证与发布**：版本号升至 `86.0.0.0`，新增 `AUTO-ADM-046` PASS，推送 `r86-20261220` 经 GitHub Actions 全量构建发布并无损热升级至 `lhins-5q49tl4b`。
+
+## 2026-12-20 R87：邮件回复关键词远程重发最新二维码（IMAP-SSL 收件箱指令）
+- **新增 IMAP 邮件指令引擎（`src/MailCommand.cs`）**：
+  - 复用已配置 SMTP 账号与授权码，留空 `ImapHost` 时自动由 `SmtpHost` 推导（如 `smtp.163.com` → `imap.163.com:993`）；登录后自动发送 RFC 2971 `ID` 握手兼容网易 163/126 邮箱。
+  - 首次连接仅建立 `UID` 基线（绝不触发历史旧邮件），后续每 20 秒后台轮询一次新邮件；严格校验发件人属于 `NotifyTo` 通知收件人白名单；完整解码 RFC 2047 主题与 `base64`/`quoted-printable`/`multipart` 正文并剥离引用原邮件。
+  - 支持用户自定义关键词（`MailResendKeyword`，默认 `重发`，逗号分隔多词），优先识别回复正文显式指定的 QQ/B站/微博，其次按回复原邮件主题自动定位平台，未指定时自动探测当前掉线平台；带单平台 30 秒防连击冷却。
+- **配置界面与重发闭环（`src/Util.cs`、`src/ConfigForm.cs`、`src/Main.cs`）**：
+  - 「邮件与通知」页新增「邮件回复重发二维码」椭圆开关（默认开）、「重发触发关键词」（默认 `重发`）与「IMAP 服务器(留空自动)」。
+  - 外发 QQ/B站/微博二维码告警邮件正文追加「回复关键词远程重发」提示；`HandleMailCommand` 按目标平台直接刷新 NapCat QQ 二维码或调用 DDBOT Admin API 无重启生成 B站/微博二维码并重发。
+- **构建与验证**：`MailCommand.cs` 已纳入 `src/build.bat`、`scripts/release.ps1`、`src/tests/run-tests.ps1`，版本号升至 `87.0.0.0`，新增 `AUTO-ADM-047`、`AUTO-ADM-048` 覆盖解析/白名单/Mock IMAP 端到端闭环，推送 `r87-20261220` 经 GitHub Actions 构建发布并无损热升级至 `lhins-5q49tl4b`。

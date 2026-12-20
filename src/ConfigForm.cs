@@ -312,18 +312,24 @@ namespace DDBOTManager
             AddToggleItem(mailCard, "AttachQrInMail", "掉线邮件附带二维码", true, 16, my + 4, cardInner);
             AddToggleItem(mailCard, "NativeOnlineNotify", "原生上下线通知", true, 350, my + 4, cardInner);
             AddToggleItem(mailCard, "AutoRenewCookie", "Cookie 过期自动续期", false, 16, my + 34, cardInner);
+            AddToggleItem(mailCard, "MailCmdEnabled", "邮件回复重发二维码", true, 350, my + 34, cardInner);
+
+            int my2 = AddFieldsToContainer(mailCard, my + 68, new string[][] {
+                new string[]{"MailResendKeyword", "重发触发关键词", null},
+                new string[]{"ImapHost", "IMAP 服务器(留空自动)", null}
+            }, cardInner);
 
             Label pwdChk = new Label
             {
-                Location = new Point(16, my + 66),
-                Size = new Size(648, 54),
+                Location = new Point(16, my2 + 6),
+                Size = new Size(648, 66),
                 Font = new Font("Microsoft YaHei UI", 8.4f),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner,
-                Text = "提示：授权码会明文存在 ddbot-manager.ini 里，不要发给别人。\n端口建议把 465 放第一位（例如 465,587,25）。\n开启上方开关后，不需要再安装旧版模板。"
+                Text = "提示：授权码会明文存在 ddbot-manager.ini 里，不要发给别人；端口建议把 465 放第一位（例如 465,587,25）。\n开启「邮件回复重发二维码」后，收到二维码邮件若过期，用通知收件人邮箱直接回复关键词（默认「重发」，多个用逗号分隔）即可远程重发最新二维码。\nIMAP 服务器留空将自动按 SMTP 地址推导（如 smtp.163.com → imap.163.com:993）。"
             };
             mailCard.Controls.Add(pwdChk);
-            mailCard.Height = my + 128;
+            mailCard.Height = my2 + 78;
 
             Panel bakCard = new Panel
             {

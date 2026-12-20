@@ -1575,6 +1575,8 @@ namespace DDBOTManager
                         }
                     }
                 }
+                // ---- R87：邮件回复远程指令（IMAP 收件箱轮询，收到用户回复关键词后重发最新二维码） ----
+                MailCommand.TickAsync(HandleMailCommand);
             }
             catch { }
         }
@@ -2599,6 +2601,8 @@ namespace DDBOTManager
                         TickPlatformQrSuccess(SubsPage.GetLoginWindow("weibo"), "weibo");
                     }
                 }
+                // ---- R87：邮件回复远程指令（IMAP 收件箱轮询，收到用户回复关键词后重发最新二维码） ----
+                MailCommand.TickAsync(HandleMailCommand);
             }
             catch { }
         }
@@ -4212,6 +4216,8 @@ namespace DDBOTManager
             {
                 body.Append("\n二维码：已生成最新").Append(label).Append("登录二维码并附于本邮件内，请直接用手机客户端扫码续期（无需重启 DDBOT）。");
                 body.Append("\n有效期：预计 ").Append(qrTtlMin).Append(" 分钟左右；若打开邮件时已过期，请前往管理器「推送监控」或 DDBOT WebUI 重新取码。");
+                if (G.CfgGet("MailCmdEnabled") != "0")
+                    body.Append("\n远程重发：若二维码已过期，也可直接回复本邮件「").Append(MailCommand.PrimaryKeyword()).Append("」远程重新获取最新二维码。");
             }
             else if (attachQr)
             {
@@ -4316,7 +4322,10 @@ namespace DDBOTManager
                       " ｜ 预计有效至：" + at.AddMinutes(2).ToString("HH:mm:ss") +
                       "（约 2 分钟，如已过期请在管理器扫码窗重新获取）";
             fullBody = baseBody + "\n二维码：已附带最新 QQ 登录二维码，请用手机 QQ 扫码登录。" +
-                       "\n有效期：预计至 " + at.AddMinutes(2).ToString("HH:mm:ss") + "（约 2 分钟）；若已过期请在管理器中重新触发取码。";
+                       "\n有效期：预计至 " + at.AddMinutes(2).ToString("HH:mm:ss") + "（约 2 分钟）；若已过期请在管理器中重新触发取码。" +
+                       (G.CfgGet("MailCmdEnabled") != "0"
+                           ? ("\n远程重发：若二维码已过期，可直接回复本邮件「" + MailCommand.PrimaryKeyword() + "」远程重新获取最新二维码。")
+                           : "");
         }
 
         /// <summary>扫码/持续掉线告警。保留单 bool 签名以兼容既有反射检查。</summary>
@@ -4407,6 +4416,139 @@ namespace DDBOTManager
                 BuildQqQrMailContent(baseBody, fetchedAt, out fullBody, out caption);
                 Net.SendNotifyAsync(title, fullBody, fetched, caption);
             });
+        }
+
+        // ================= R87：邮件回复远程重发二维码处理 =================
+        internal void HandleMailCommand(MailCommand.ReceivedCommand cmd)
+        {
+            if (cmd == null) return;
+            var targets = new List<string>(cmd.Targets ?? new List<string>());
+            if (targets.Count == 0) targets.Add("auto");
+            G.Log("【邮件指令】收到来自 " + cmd.FromAddress + " 的重发请求（目标：" + string.Join(",", targets.ToArray()) + "）");
+
+            if (targets.Count == 1 && targets[0] == "auto")
+            {
+                targets.Clear();
+                if (!IsQqConfirmedOnline()) targets.Add("qq");
+                try
+                {
+                    bool ok, li;
+                    string nm, mg, er;
+                    ok = DdbotAdminApi.GetPlatformAccount("bilibili", out li, out nm, out mg, out er);
+                    if (ok && !li) targets.Add("bilibili");
+                    ok = DdbotAdminApi.GetPlatformAccount("weibo", out li, out nm, out mg, out er);
+                    if (ok && !li) targets.Add("weibo");
+                }
+                catch { }
+                if (targets.Count == 0)
+                {
+                    G.Log("【邮件指令】未检测到掉线平台，回复状态确认邮件");
+                    Net.SendNotifyAsync("【重发结果】当前各平台登录态均正常",
+                        "来源：DDBOT 管理器邮件指令\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                        "\n结果：检测当前 QQ / B站 / 微博登录态均正常，无需重新扫码。\n如需强制获取某个平台二维码，请回复「" +
+                        MailCommand.PrimaryKeyword() + " QQ」或「" + MailCommand.PrimaryKeyword() + " B站」或「" +
+                        MailCommand.PrimaryKeyword() + " 微博」。", null, null);
+                    return;
+                }
+            }
+
+            foreach (string t in targets)
+            {
+                string target = (t ?? "").Trim().ToLowerInvariant();
+                if (target != "qq" && target != "bilibili" && target != "weibo") continue;
+                if (!MailCommand.TryConsumePlatformCooldown(target))
+                {
+                    G.Log("【邮件指令】" + target + " 重发冷却中（" + MailCommand.PlatformCooldownSec + "秒防连击），忽略重复请求");
+                    continue;
+                }
+                if (target == "qq") ResendQqQrByMailCommand();
+                else if (target == "bilibili") ResendSiteQrByMailCommand("bilibili", "B站", 3);
+                else if (target == "weibo") ResendSiteQrByMailCommand("weibo", "微博", 5);
+            }
+        }
+
+        private void ResendQqQrByMailCommand()
+        {
+            string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            if (IsQqConfirmedOnline())
+            {
+                G.Log("【邮件指令】QQ 当前已在线，无需重发二维码");
+                Net.SendNotifyAsync("【重发结果】QQ 机器人当前已在线",
+                    "来源：DDBOT 管理器邮件指令\n时间：" + ts + "\n结果：机器人 QQ 当前处于在线状态，无需重新扫码。", null, null);
+                return;
+            }
+
+            byte[] fetched = null;
+            DateTime? fetchedAt = null;
+            string err = "";
+            string tmp = Path.Combine(Path.GetTempPath(), "ddm-mailcmd-qq-" + Guid.NewGuid().ToString("N") + ".png");
+            try
+            {
+                string rerr = NapCatApi.RefreshQr();
+                if (rerr == null)
+                {
+                    string ferr = NapCatApi.FetchQrToFile(tmp);
+                    if (ferr == null)
+                    {
+                        DateTime at;
+                        fetched = TryReadFreshPngFile(tmp, 180, out at);
+                        if (fetched != null) fetchedAt = at;
+                    }
+                    else err = ferr;
+                }
+                else err = rerr;
+
+                if (fetched == null)
+                {
+                    DateTime at;
+                    fetched = TryReadFreshPngFile(Util.EffectiveQrPngPath(), 180, out at);
+                    if (fetched != null) fetchedAt = at;
+                }
+            }
+            catch (Exception ex) { err = ex.Message; }
+            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+
+            if (fetched != null)
+            {
+                G.Log("【邮件指令】已刷新并重发最新 QQ 登录二维码邮件");
+                string baseBody = "来源：DDBOT 管理器邮件指令\n时间：" + ts + "\n说明：已按你的邮件回复指令重新刷新 QQ 登录二维码。";
+                string fullBody, caption;
+                BuildQqQrMailContent(baseBody, fetchedAt ?? DateTime.Now, out fullBody, out caption);
+                Net.SendNotifyAsync("【重发·QQ二维码】DDBOT QQ 登录二维码", fullBody, fetched, caption);
+            }
+            else
+            {
+                G.Log("【邮件指令】重发 QQ 二维码失败：" + err);
+                Net.SendNotifyAsync("【重发失败】未能获取最新 QQ 二维码",
+                    "来源：DDBOT 管理器邮件指令\n时间：" + ts + "\n原因：" + (string.IsNullOrEmpty(err) ? "NapCat WebUI 未就绪或暂未出码" : err) +
+                    "\n建议：请稍后再回复「" + MailCommand.PrimaryKeyword() + " QQ」重试，或登录服务器检查 NapCat 状态。", null, null);
+            }
+        }
+
+        private void ResendSiteQrByMailCommand(string site, string label, int qrTtlMin)
+        {
+            string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            byte[] qrBytes = null;
+            string sessId = "", qrErr = "";
+            if (DdbotAdminApi.RequestLoginQrCode(site, out qrBytes, out sessId, out qrErr) && qrBytes != null)
+            {
+                DateTime qrGenAt = DateTime.Now;
+                string caption = "生成时间：" + qrGenAt.ToString("yyyy-MM-dd HH:mm:ss") +
+                                 " ｜ 预计有效至：" + qrGenAt.AddMinutes(qrTtlMin).ToString("HH:mm:ss") +
+                                 "（约 " + qrTtlMin + " 分钟，如过期可再次回复「" + MailCommand.PrimaryKeyword() + "」）";
+                string body = "来源：DDBOT 管理器邮件指令\n时间：" + ts +
+                              "\n说明：已按你的邮件回复指令无重启生成最新" + label + "登录二维码，请直接用手机客户端扫码。" +
+                              "\n有效期：预计 " + qrTtlMin + " 分钟左右；若再次过期可直接回复本邮件「" + MailCommand.PrimaryKeyword() + "」重新获取。";
+                G.Log("【邮件指令】已无重启生成并重发最新" + label + "登录二维码邮件");
+                Net.SendNotifyAsync("【重发·" + label + "二维码】DDBOT " + label + "登录二维码", body, qrBytes, caption);
+            }
+            else
+            {
+                G.Log("【邮件指令】重发" + label + "二维码失败：" + qrErr);
+                Net.SendNotifyAsync("【重发失败】未能获取最新" + label + "二维码",
+                    "来源：DDBOT 管理器邮件指令\n时间：" + ts + "\n原因：" + (string.IsNullOrEmpty(qrErr) ? "DDBOT Admin API 不可用" : qrErr) +
+                    "\n建议：请确认新版 DDBOT 正在运行且已开启 Admin API，或登录服务器扫码。", null, null);
+            }
         }
 
         // ================= 测试邮件 / SMTP 诊断（后台线程） =================
