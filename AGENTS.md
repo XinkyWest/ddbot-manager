@@ -285,3 +285,10 @@
   - 「邮件与通知」页新增「邮件回复重发二维码」椭圆开关（默认开）、「重发触发关键词」（默认 `重发`）与「IMAP 服务器(留空自动)」。
   - 外发 QQ/B站/微博二维码告警邮件正文追加「回复关键词远程重发」提示；`HandleMailCommand` 按目标平台直接刷新 NapCat QQ 二维码或调用 DDBOT Admin API 无重启生成 B站/微博二维码并重发。
 - **构建与验证**：`MailCommand.cs` 已纳入 `src/build.bat`、`scripts/release.ps1`、`src/tests/run-tests.ps1`，版本号升至 `87.0.0.0`，新增 `AUTO-ADM-047`、`AUTO-ADM-048` 覆盖解析/白名单/Mock IMAP 端到端闭环，推送 `r87-20261220` 经 GitHub Actions 构建发布并无损热升级至 `lhins-5q49tl4b`。
+
+## 2026-12-20 R88：后台无窗口兼容（实时日志接入视图）+ 修复释放时 `conhost.exe` 重排崩溃
+- **后台无窗口实时日志接入（`src/ConsoleHostPage.cs`）**：
+  - 当组件（NapCat / DDBOT / DD_Screen）在后台运行且无独立 `ConsoleWindowClass` 窗口时，若对应日志目录存在最新 `.log`，自动切换为黑底等宽实时日志终端视图（`ConsoleLogFallback_<key>`，支持 ANSI 转义剥离、每 2 秒增量刷新、滚轮/复制/「置底」），状态标签显示绿点「日志接入」，无需重启组件即可直接查看实时日志；一旦后续出现真实控制台窗口则自动无缝切换回 Win32 嵌入。
+- **彻底修复 `RestoreDetachedWindow` 触发 `conhost.exe` `0xc0000409 (0x6b36b)` 崩溃（`src/ConsoleHostPage.cs`）**：
+  - 释放窗口回桌面时改用 `SWP_NOSIZE` 保持当前宽度并移除 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`，避免 Windows Server 2022 `conhost.exe (10.0.20348)` 在释放重排宽字符/VT 缓冲区时触发 `TextBuffer::Reflow` 崩溃。
+- **验证与发布**：版本号升至 `88.0.0.0`，新增 `AUTO-ADM-049` PASS，推送 `r88-20261220` 经 GitHub Actions 全量构建发布并无损热升级至 `lhins-5q49tl4b`。

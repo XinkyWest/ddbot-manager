@@ -64,6 +64,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-046", "R86 组件终端尺寸去重防 conhost 重排崩溃与无控制台窗口降级引导校验", AdminConsoleResizeDedupAndNoWindowGuide);
             Run("AUTO-ADM-047", "R87 邮件回复指令解析：IMAP推导、MIME解码、白名单校验、关键词与平台识别", AdminMailCommandParsingAndSecurity);
             Run("AUTO-ADM-048", "R87 邮件回复远程重发端到端：Mock IMAP(ID握手/UID基线/白名单)与微博/QQ重发闭环", AdminMailCommandEndToEndImapResend);
+            Run("AUTO-ADM-049", "R88 后台无控制台窗口运行自动切换实时日志接入视图与ANSI剥离校验", AdminConsoleHeadlessLogFallbackView);
         }
 
         private static void ResetDdbotLogStatics()
@@ -3084,6 +3085,45 @@ namespace DDBOTManagerTests
                 DdbotAdminApi.ResetForTest();
                 try { imapTcp.Stop(); } catch { }
                 try { adminListener.Stop(); } catch { }
+            }
+        }
+
+        private static void AdminConsoleHeadlessLogFallbackView()
+        {
+            string dir = Fixture("r88-headless-logview");
+            Reset(dir);
+            string ncDir = Path.Combine(dir, "NapCat");
+            string logDir = Path.Combine(ncDir, "logs");
+            Directory.CreateDirectory(logDir);
+            string oldLog = Path.Combine(logDir, "2026-12-19_10-00-00.log");
+            string newLog = Path.Combine(logDir, "2026-12-20_17-30-00.log");
+            File.WriteAllText(oldLog, "old line\n", Encoding.UTF8);
+            File.SetLastWriteTimeUtc(oldLog, DateTime.UtcNow.AddHours(-2));
+            File.WriteAllText(newLog, "\x1B[32m[info]\x1B[0m NapCat 后台日志接入测试行\n第二行正常输出\n", Encoding.UTF8);
+
+            G.CfgSet("NapCatDir", ncDir);
+            Assert(string.Equals(ConsoleHostPage.FindLatestComponentLogFile("napcat"), newLog, StringComparison.OrdinalIgnoreCase),
+                "应选中最新修改的 NapCat 日志文件");
+            string tail = ConsoleHostPage.ReadLogTailText(newLog, 4096);
+            Assert(tail.Contains("[info] NapCat 后台日志接入测试行") && !tail.Contains("\x1B["),
+                "ReadLogTailText 应剥离 ANSI 转义序列并保留中文日志，实际：" + tail);
+
+            using (var form = new MainForm(true))
+            {
+                form.Show();
+                form.OpenConsoleHostPage();
+                var page = form.ConsoleHostPageInstance;
+                page.ComponentRunningOverrideForTest = delegate(string k) { return k == "napcat"; };
+                page.SelectSlot("napcat");
+                Application.DoEvents();
+
+                Assert(page.IsLogFallbackActive("napcat"), "无控制台窗口但进程运行且存在日志时，必须激活日志接入模式");
+                var logTb = UiTree(page).OfType<TextBox>().Single(c => c.Name == "ConsoleLogFallback_napcat");
+                Assert(logTb.Visible && logTb.Text.Contains("NapCat 后台日志接入测试行"),
+                    "实时日志文本框必须可见并渲染最新日志内容");
+                var infoLbl = UiTree(page).OfType<Label>().Single(c => c.Name == "TerminalActiveInfo");
+                Assert(infoLbl.Text.Contains("实时日志视图"), "状态栏必须明确提示已自动切换实时日志视图，实际：" + infoLbl.Text);
+                form.Hide();
             }
         }
     }

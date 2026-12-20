@@ -165,6 +165,7 @@ namespace DDBOTManager
         private const int WS_EX_WINDOWEDGE = 0x00000100;
         private const int WS_EX_CLIENTEDGE = 0x00000200;
 
+        private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
@@ -724,10 +725,10 @@ namespace DDBOTManager
                     y = 70 + cascadeIndex * 36;
                 }
 
-                SendNotifyTimeout(slot.Hwnd, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
-                SetWindowPos(slot.Hwnd, IntPtr.Zero, x, y, w, h,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-                SendNotifyTimeout(slot.Hwnd, WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
+                // R88：释放时保持原宽（SWP_NOSIZE）且不再触发 WM_ENTERSIZEMOVE 重排，
+                // 避免 Windows Server 2022 conhost.exe (10.0.20348) 在宽字符/VT 缓冲重排时触发 0xc0000409 (0x6b36b) 崩溃。
+                SetWindowPos(slot.Hwnd, IntPtr.Zero, x, y, 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
                 ShowWindow(slot.Hwnd, SW_SHOWNOACTIVATE);
                 return true;
             }
@@ -971,7 +972,10 @@ namespace DDBOTManager
         private readonly Dictionary<string, Label> emptyTitles = new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Label> emptyDescs = new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Button> emptyActionBtns = new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TextBox> logViews = new Dictionary<string, TextBox>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> logSigs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> noWindowKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal Func<string, bool> ComponentRunningOverrideForTest = null;
         private readonly G.DarkToggleSwitch autoDockSwitch;
         private readonly Button btnRedock, btnReleaseAll;
         private readonly Button btnScrollBottom, btnPopCurrent, btnRestartCurrent;
@@ -1108,7 +1112,11 @@ namespace DDBOTManager
 
             btnScrollBottom = MakeBarBtn("置底", 54, 26);
             btnScrollBottom.Name = "BtnScrollBottom";
-            btnScrollBottom.Click += delegate { ConsoleDockManager.ScrollToBottom(activeKey); SyncActiveScrollBar(); };
+            btnScrollBottom.Click += delegate
+            {
+                if (IsLogFallbackActive(activeKey)) ScrollLogViewToBottom(activeKey);
+                else { ConsoleDockManager.ScrollToBottom(activeKey); SyncActiveScrollBar(); }
+            };
             infoBar.Controls.Add(btnScrollBottom);
 
             btnPopCurrent = MakeBarBtn("弹出独立窗", 86, 26);
@@ -1230,6 +1238,21 @@ namespace DDBOTManager
                 actBtn.Click += delegate { OnEmptyActionClick(k); };
                 card.Controls.Add(actBtn);
 
+                TextBox logBox = new TextBox
+                {
+                    Name = "ConsoleLogFallback_" + k,
+                    Dock = DockStyle.Fill,
+                    Multiline = true,
+                    ReadOnly = true,
+                    BorderStyle = BorderStyle.None,
+                    BackColor = TerminalBg,
+                    ForeColor = Color.FromArgb(214, 220, 232),
+                    Font = new Font("Consolas", 9.5f),
+                    ScrollBars = ScrollBars.Vertical,
+                    WordWrap = false,
+                    Visible = false
+                };
+                clipPanel.Controls.Add(logBox);
                 clipPanel.Controls.Add(card);
                 slotBox.Controls.Add(clipPanel);
                 slotBox.Controls.Add(darkScroll);
@@ -1238,6 +1261,7 @@ namespace DDBOTManager
                 slotContainers[k] = slotBox;
                 clipPanels[k] = clipPanel;
                 scrollBars[k] = darkScroll;
+                logViews[k] = logBox;
                 emptyCards[k] = card;
                 emptyBadges[k] = badgeLbl;
                 emptyTitles[k] = titleLbl;
@@ -1254,6 +1278,8 @@ namespace DDBOTManager
                 if (IsDisposed) return;
                 bool pruned = ConsoleDockManager.PruneDead();
                 if (pruned) RefreshUiStates();
+                if (Visible && IsLogFallbackActive(activeKey))
+                    PumpFallbackLogView(activeKey, false);
                 if (!uiOnlyMode && !G.SuppressProcessLaunch && ConsoleDockManager.AutoDockEnabled)
                     TriggerScanAsync(false);
                 else
@@ -1497,6 +1523,7 @@ namespace DDBOTManager
 
         private bool IsComponentRunning(string key)
         {
+            if (ComponentRunningOverrideForTest != null) return ComponentRunningOverrideForTest(key);
             try
             {
                 if (key == "ddbot")
@@ -1510,9 +1537,122 @@ namespace DDBOTManager
             return false;
         }
 
+        internal static string FindLatestComponentLogFile(string key)
+        {
+            try
+            {
+                string dir = "";
+                if (key == "napcat")
+                {
+                    string nd = G.CfgGet("NapCatDir");
+                    if (!string.IsNullOrEmpty(nd)) dir = Path.Combine(nd, "logs");
+                }
+                else if (key == "ddbot")
+                {
+                    string dd = G.CfgGet("DDBotDir");
+                    if (!string.IsNullOrEmpty(dd)) dir = Path.Combine(dd, "logs");
+                }
+                else if (key == "ddscr")
+                {
+                    string sd = G.CfgGet("DDScrDir");
+                    if (!string.IsNullOrEmpty(sd))
+                    {
+                        string sub = Path.Combine(sd, "logs");
+                        dir = Directory.Exists(sub) ? sub : sd;
+                    }
+                }
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return "";
+                string[] files = Directory.GetFiles(dir, "*.log");
+                if (files == null || files.Length == 0) return "";
+                string best = "";
+                DateTime bestTime = DateTime.MinValue;
+                foreach (string f in files)
+                {
+                    DateTime t = File.GetLastWriteTimeUtc(f);
+                    if (t >= bestTime) { bestTime = t; best = f; }
+                }
+                return best;
+            }
+            catch { return ""; }
+        }
+
+        internal static string ReadLogTailText(string path, int maxBytes = 36000)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return "";
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    long len = fs.Length;
+                    int toRead = (int)Math.Min(len, maxBytes);
+                    if (len > toRead) fs.Seek(len - toRead, SeekOrigin.Begin);
+                    byte[] buf = new byte[toRead];
+                    int got = 0;
+                    while (got < toRead)
+                    {
+                        int n = fs.Read(buf, got, toRead - got);
+                        if (n <= 0) break;
+                        got += n;
+                    }
+                    string raw = Encoding.UTF8.GetString(buf, 0, got);
+                    if (len > toRead)
+                    {
+                        int nl = raw.IndexOf('\n');
+                        if (nl >= 0 && nl + 1 < raw.Length) raw = raw.Substring(nl + 1);
+                    }
+                    string clean = System.Text.RegularExpressions.Regex.Replace(raw, @"\x1B\[[0-9;?]*[A-Za-z]", "");
+                    return clean.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\r\n");
+                }
+            }
+            catch { return ""; }
+        }
+
+        internal bool IsLogFallbackActive(string key)
+        {
+            if (ConsoleDockManager.IsSlotDocked(key)) return false;
+            if (!IsComponentRunning(key)) return false;
+            return !string.IsNullOrEmpty(FindLatestComponentLogFile(key));
+        }
+
+        private void ScrollLogViewToBottom(string key)
+        {
+            TextBox tb;
+            if (!logViews.TryGetValue(key, out tb) || tb.IsDisposed) return;
+            try
+            {
+                tb.SelectionStart = tb.TextLength;
+                tb.SelectionLength = 0;
+                tb.ScrollToCaret();
+            }
+            catch { }
+        }
+
+        private void PumpFallbackLogView(string key, bool forceScrollBottom)
+        {
+            TextBox tb;
+            if (!logViews.TryGetValue(key, out tb) || tb.IsDisposed) return;
+            string logPath = FindLatestComponentLogFile(key);
+            if (string.IsNullOrEmpty(logPath)) return;
+            try
+            {
+                FileInfo fi = new FileInfo(logPath);
+                string sig = logPath + "|" + fi.Length + "|" + fi.LastWriteTimeUtc.Ticks;
+                string prev;
+                if (logSigs.TryGetValue(key, out prev) && prev == sig && !forceScrollBottom) return;
+                logSigs[key] = sig;
+                string text = ReadLogTailText(logPath, 36000);
+                if (string.IsNullOrEmpty(text))
+                    text = "（日志文件暂无内容：" + Path.GetFileName(logPath) + "）";
+                tb.Text = text;
+                ScrollLogViewToBottom(key);
+            }
+            catch { }
+        }
+
         private Color GetSlotStatusColor(string key)
         {
             if (ConsoleDockManager.IsSlotDocked(key)) return DotDocked;
+            if (IsLogFallbackActive(key)) return DotDocked;
             if (IsComponentRunning(key)) return DotRunning;
             return DotStopped;
         }
@@ -1520,7 +1660,8 @@ namespace DDBOTManager
         private string GetSlotStatusTag(string key)
         {
             if (ConsoleDockManager.IsSlotDocked(key)) return "已接入";
-            if (IsComponentRunning(key)) return "独立窗";
+            if (IsLogFallbackActive(key)) return "日志接入";
+            if (IsComponentRunning(key)) return "后台运行";
             return "未启动";
         }
 
@@ -1562,14 +1703,32 @@ namespace DDBOTManager
             {
                 bool docked = ConsoleDockManager.IsSlotDocked(key);
                 bool running = IsComponentRunning(key);
+                bool logFallback = !docked && running && !string.IsNullOrEmpty(FindLatestComponentLogFile(key));
                 string name = ConsoleDockManager.DisplayNameOf(key);
 
                 if (docked || !running) noWindowKeys.Remove(key);
 
+                TextBox lv;
+                bool hasLv = logViews.TryGetValue(key, out lv) && !lv.IsDisposed;
                 Panel card = emptyCards[key];
-                card.Visible = !docked;
-                if (!docked)
+                if (docked)
                 {
+                    if (hasLv) lv.Visible = false;
+                    card.Visible = false;
+                    ConsoleDockManager.ResizeSlot(key, clipPanels[key]);
+                }
+                else if (logFallback && hasLv)
+                {
+                    card.Visible = false;
+                    bool firstShow = !lv.Visible;
+                    lv.Visible = true;
+                    lv.BringToFront();
+                    PumpFallbackLogView(key, firstShow);
+                }
+                else
+                {
+                    if (hasLv) lv.Visible = false;
+                    card.Visible = true;
                     if (running && noWindowKeys.Contains(key))
                     {
                         emptyBadges[key].Text = "无控制台窗口";
@@ -1598,23 +1757,26 @@ namespace DDBOTManager
                     }
                     CenterEmptyCard(key);
                 }
-                else
-                {
-                    ConsoleDockManager.ResizeSlot(key, clipPanels[key]);
-                }
             }
 
             ConsoleDockManager.DockedSlot curSlot = ConsoleDockManager.GetDocked(activeKey);
             bool curDocked = curSlot != null;
+            bool curLogFallback = IsLogFallbackActive(activeKey);
             string curName = ConsoleDockManager.DisplayNameOf(activeKey);
             if (curDocked)
             {
                 activeInfoLbl.Text = "● " + curName + " 已接入（PID " + curSlot.Pid + "）· 支持鼠标滚轮/拖拽滚动条回看与右键复制；关闭管理器会自动释放";
                 activeInfoLbl.ForeColor = DotDocked;
             }
+            else if (curLogFallback)
+            {
+                string lf = Path.GetFileName(FindLatestComponentLogFile(activeKey));
+                activeInfoLbl.Text = "● " + curName + " 后台无窗口运行中 · 已自动切换实时日志视图（" + lf + "），无需重启即可查看";
+                activeInfoLbl.ForeColor = DotDocked;
+            }
             else if (IsComponentRunning(activeKey))
             {
-                activeInfoLbl.Text = "● " + curName + " 正在独立窗口运行 · 可点「重新接入」收回";
+                activeInfoLbl.Text = "● " + curName + " 正在后台/独立窗口运行 · 可点「重新接入」或「重启组件」";
                 activeInfoLbl.ForeColor = DotRunning;
             }
             else
@@ -1624,7 +1786,7 @@ namespace DDBOTManager
             }
 
             btnPopCurrent.Enabled = curDocked;
-            btnScrollBottom.Enabled = curDocked;
+            btnScrollBottom.Enabled = curDocked || curLogFallback;
             btnReleaseAll.Enabled = ConsoleDockManager.DockedCount > 0;
             RefreshTabDotsOnly();
             SyncActiveScrollBar();
