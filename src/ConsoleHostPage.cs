@@ -40,6 +40,8 @@ namespace DDBOTManager
             public int OrigExStyle;
             public RECT OrigRect;
             public DateTime AttachedAt;
+            public int LastHostW;
+            public int LastHostH;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -510,7 +512,7 @@ namespace DDBOTManager
                     ManualReleased.Remove(hwnd);
                 }
 
-                ResizeWindowToHost(hwnd, (uint)Math.Max(0, pid), hostPanel);
+                ResizeWindowToHost(hwnd, hostPanel, slot, true);
                 G.Log("【组件终端】已自动接入 " + slot.DisplayName + " 窗口 (PID " + pid + "，可在左侧「组件终端」页查看)");
                 return true;
             }
@@ -521,12 +523,12 @@ namespace DDBOTManager
             }
         }
 
-        /// <summary>同步调整已嵌入窗口尺寸以铺满宿主容器（带防缩微守卫与历史滚动缓冲保持）。</summary>
-        public static void ResizeSlot(string key, Control hostPanel)
+        /// <summary>同步调整已嵌入窗口尺寸以铺满宿主容器（带防缩微守卫与尺寸去重，避免频繁触发 conhost 重排崩溃）。</summary>
+        public static void ResizeSlot(string key, Control hostPanel, bool force = false)
         {
             DockedSlot slot = GetDocked(key);
             if (slot == null || hostPanel == null || hostPanel.IsDisposed) return;
-            ResizeWindowToHost(slot.Hwnd, (uint)Math.Max(0, slot.Pid), hostPanel);
+            ResizeWindowToHost(slot.Hwnd, hostPanel, slot, force);
         }
 
         private static void SendNotifyTimeout(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -535,20 +537,22 @@ namespace DDBOTManager
             SendMessageTimeout(hwnd, msg, wParam, lParam, SMTO_ABORTIFHUNG, 250, out dummy);
         }
 
-        private static void ResizeWindowToHost(IntPtr hwnd, uint pid, Control clipPanel)
+        private static void ResizeWindowToHost(IntPtr hwnd, Control clipPanel, DockedSlot slot, bool force)
         {
             if (hwnd == IntPtr.Zero || !IsWindow(hwnd) || clipPanel == null || clipPanel.IsDisposed) return;
             int clipW = clipPanel.ClientSize.Width;
             int clipH = clipPanel.ClientSize.Height;
             // 防呆守卫：绝不把控制台压成 WinForms 默认 200x100 缩微尺寸
             if (clipW < 300 || clipH < 160) return;
+            if (!force && slot != null && slot.LastHostW == clipW && slot.LastHostH == clipH) return;
 
-            // 包裹 WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE，防止 conhost 编程缩放时折叠历史滚动缓冲
+            // 包裹 WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE，让 conhost 原生重排并保留历史滚动缓冲；
+            // R86：严禁在此期间跨进程 AttachConsole + SetConsoleScreenBufferSize（Windows Server 2022 conhost.exe 10.0.20348
+            // 在 VT/宽字符重排期间被外部并发改缓冲尺寸会触发 0xc0000409 FAST_FAIL_FATAL_APP_EXIT 崩溃）。
             SendNotifyTimeout(hwnd, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
             try
             {
                 MoveWindow(hwnd, 0, 0, clipW, clipH, true);
-                SyncConsoleBufferToViewport(pid);
 
                 RECT wr, cr;
                 if (GetWindowRect(hwnd, out wr) && GetClientRect(hwnd, out cr))
@@ -560,6 +564,7 @@ namespace DDBOTManager
                         MoveWindow(hwnd, 0, 0, clipW + sbExtra, clipH, true);
                     }
                 }
+                if (slot != null) { slot.LastHostW = clipW; slot.LastHostH = clipH; }
             }
             finally
             {
@@ -722,7 +727,6 @@ namespace DDBOTManager
                 SendNotifyTimeout(slot.Hwnd, WM_ENTERSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
                 SetWindowPos(slot.Hwnd, IntPtr.Zero, x, y, w, h,
                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-                SyncConsoleBufferToViewport((uint)Math.Max(0, slot.Pid));
                 SendNotifyTimeout(slot.Hwnd, WM_EXITSIZEMOVE, IntPtr.Zero, IntPtr.Zero);
                 ShowWindow(slot.Hwnd, SW_SHOWNOACTIVATE);
                 return true;
@@ -967,6 +971,7 @@ namespace DDBOTManager
         private readonly Dictionary<string, Label> emptyTitles = new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Label> emptyDescs = new Dictionary<string, Label>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Button> emptyActionBtns = new Dictionary<string, Button>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> noWindowKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly G.DarkToggleSwitch autoDockSwitch;
         private readonly Button btnRedock, btnReleaseAll;
         private readonly Button btnScrollBottom, btnPopCurrent, btnRestartCurrent;
@@ -1416,7 +1421,13 @@ namespace DDBOTManager
                 TriggerScanAsync(false);
         }
 
-        public void TriggerScanAsync(bool includeManualReleased)
+        internal void MarkNoWindowForTest(string key)
+        {
+            if (!string.IsNullOrEmpty(key)) noWindowKeys.Add(key);
+            RefreshUiStates();
+        }
+
+        public void TriggerScanAsync(bool includeManualReleased, string manualTargetKey = null)
         {
             if (IsDisposed || scanBusy) return;
             if (!includeManualReleased && !ConsoleDockManager.AutoDockEnabled) return;
@@ -1430,28 +1441,53 @@ namespace DDBOTManager
                 try
                 {
                     var found = ConsoleDockManager.ScanCandidates(selfHandle, includeManualReleased);
-                    if (found.Count > 0 && !IsDisposed)
+                    if (!IsDisposed)
                     {
                         try
                         {
                             BeginInvoke(new Action(delegate
                             {
                                 if (IsDisposed) return;
-                                LayoutAllControls();
-                                foreach (var c in found)
+                                if (found.Count > 0)
                                 {
-                                    Panel host;
-                                    if (clipPanels.TryGetValue(c.Key, out host) && !host.IsDisposed)
-                                        ConsoleDockManager.Attach(c.Key, c.Hwnd, c.Pid, c.Title, host);
+                                    LayoutAllControls();
+                                    foreach (var c in found)
+                                    {
+                                        Panel host;
+                                        if (clipPanels.TryGetValue(c.Key, out host) && !host.IsDisposed)
+                                        {
+                                            if (ConsoleDockManager.Attach(c.Key, c.Hwnd, c.Pid, c.Title, host))
+                                                noWindowKeys.Remove(c.Key);
+                                        }
+                                    }
                                 }
-                                RefreshUiStates();
+                                if (includeManualReleased)
+                                {
+                                    string[] checkKeys = string.IsNullOrEmpty(manualTargetKey)
+                                        ? ConsoleDockManager.SlotKeys
+                                        : new string[] { manualTargetKey };
+                                    foreach (string k in checkKeys)
+                                    {
+                                        if (!ConsoleDockManager.IsSlotDocked(k) && IsComponentRunning(k))
+                                        {
+                                            noWindowKeys.Add(k);
+                                            string nm = ConsoleDockManager.DisplayNameOf(k);
+                                            G.Log("【组件终端】未找到 " + nm + " 的可接入控制台窗口（原控制台可能已关闭或无窗口运行），可点「重启 " + nm + " 并接入」重建终端");
+                                        }
+                                    }
+                                    RefreshUiStates();
+                                }
+                                else if (found.Count > 0)
+                                {
+                                    RefreshUiStates();
+                                }
+                                else
+                                {
+                                    RefreshTabDotsOnly();
+                                }
                             }));
                         }
                         catch { }
-                    }
-                    else if (!IsDisposed)
-                    {
-                        try { BeginInvoke(new Action(RefreshTabDotsOnly)); } catch { }
                     }
                 }
                 catch { }
@@ -1528,11 +1564,21 @@ namespace DDBOTManager
                 bool running = IsComponentRunning(key);
                 string name = ConsoleDockManager.DisplayNameOf(key);
 
+                if (docked || !running) noWindowKeys.Remove(key);
+
                 Panel card = emptyCards[key];
                 card.Visible = !docked;
                 if (!docked)
                 {
-                    if (running)
+                    if (running && noWindowKeys.Contains(key))
+                    {
+                        emptyBadges[key].Text = "无控制台窗口";
+                        emptyBadges[key].ForeColor = DotRunning;
+                        emptyTitles[key].Text = name + " 正在后台运行（无控制台窗口）";
+                        emptyDescs[key].Text = "未检测到可接入的独立控制台窗口（原控制台可能已关闭、异常退出或无窗口运行）。\n点击下方按钮可重启 " + name + " 重建终端并自动接入。";
+                        emptyActionBtns[key].Text = "重启 " + name + " 并接入";
+                    }
+                    else if (running)
                     {
                         emptyBadges[key].Text = "独立窗口运行中";
                         emptyBadges[key].ForeColor = DotRunning;
@@ -1606,8 +1652,14 @@ namespace DDBOTManager
         {
             if (IsComponentRunning(key))
             {
+                if (noWindowKeys.Contains(key))
+                {
+                    noWindowKeys.Remove(key);
+                    RestartComponent(key);
+                    return;
+                }
                 ConsoleDockManager.ClearManualReleased();
-                TriggerScanAsync(true);
+                TriggerScanAsync(true, key);
                 return;
             }
             RestartComponent(key);

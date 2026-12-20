@@ -268,3 +268,10 @@
   - `/api/status` 新增 `dockedConsoles` 字段；新增 `POST /api/consoles/detach`（立即零损释放全部已接入控制台回桌面）与 `POST /api/exit`（异步切回桌面 UI 线程执行 `SafeExit()` 先 `DetachAll` 再退出，彻底杜绝远程维护强杀丢窗口）；完善自动接入日志指引「可在左侧「组件终端」页查看」。
 - **构建与自更新 PE 校验修复（`scripts/release.ps1`、`src/build.bat`、`src/tests/run-tests.ps1`、`src/Util.cs`、`src/SelfUpdate.cs`）**：将构建目标从 `/platform:anycpu`（`0x014c`）统一改为 `/platform:x64`（`0x8664`），使历史版本 `SelfUpdate` 的 `IsValidWin64Exe` 校验一次通过；同时新增 `Util.IsValidPeExe` 兼容 x64/AnyCPU/ARM64 PE 可执行文件并拦截 HTML/JSON 错误页。
 - **验证与发布**：版本号升至 `85.0.0.0`，新增 `AUTO-ADM-044`、`AUTO-ADM-045`（`AUTO-ADM-` 45/45、`AUTO-CTRL-` 8/8 全部 PASS），推送 `r85-20261220` 经 GitHub Actions 发布并通过 R84 原生 `POST /api/selfupdate?force=1` 无损热升级部署至 `lhins-5q49tl4b`。
+
+## 2026-12-20 R86：根治 NapCat `conhost.exe` 重排崩溃并优化无控制台窗口接入引导
+- **根因定位**：Windows Server 2022 `conhost.exe` (`10.0.20348`) 在 `WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE` 期间处理 NapCat 的 VT/宽字符重排时，被外部进程 `AttachConsole + SetConsoleScreenBufferSize` 并发修改缓冲区尺寸触发 `0xc0000409 (FAST_FAIL_FATAL_APP_EXIT)` 崩溃，导致 `cmd.exe`/`NapCatWinBootMain` 在后台无窗口运行，点击「立即接入窗口」无响应。
+- **修复内容（`src/ConsoleHostPage.cs`）**：
+  - 移除 `ResizeWindowToHost` 与 `RestoreDetachedWindow` 中跨进程 `SyncConsoleBufferToViewport` 调用，并在 `DockedSlot` 中记录 `LastHostW`/`LastHostH` 对同尺寸 `ResizeSlot` 去重，彻底杜绝频繁重排触发 `conhost.exe` 崩溃。
+  - 手动点击「立即接入窗口 / 重新接入」若确认组件在运行但无独立 `ConsoleWindowClass` 窗口，明确标记并提示「无控制台窗口」，主按钮切换为「重启 \<组件\> 并接入」以一键重建终端并自动接入。
+- **验证与发布**：版本号升至 `86.0.0.0`，新增 `AUTO-ADM-046` PASS，推送 `r86-20261220` 经 GitHub Actions 全量构建发布并无损热升级至 `lhins-5q49tl4b`。

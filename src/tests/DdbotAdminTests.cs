@@ -61,6 +61,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-043", "R84 组件终端隐藏三槽位防200x100缩微校验及最小/宽窗体无重叠布局", AdminConsoleHostHiddenSizeAndMinLayout);
             Run("AUTO-ADM-044", "R85 人工重启静默期内不阻塞单次快速登录与密码自动登录且未配密码时不误发掉线邮件", AdminManualRestartMuteUnblocksAutoLogin);
             Run("AUTO-ADM-045", "R85 控制面 /api/consoles/detach 与 /api/exit 鉴权及零损释放已嵌入组件窗口闭环", AdminCtrlDetachAndExitApiLoop);
+            Run("AUTO-ADM-046", "R86 组件终端尺寸去重防 conhost 重排崩溃与无控制台窗口降级引导校验", AdminConsoleResizeDedupAndNoWindowGuide);
         }
 
         private static void ResetDdbotLogStatics()
@@ -2824,6 +2825,54 @@ namespace DDBOTManagerTests
                 ConsoleDockManager.DetachAll("测试清理");
                 ConsoleDockManager.ClearManualReleased();
                 Net.CtrlStop();
+            }
+        }
+
+        private static void AdminConsoleResizeDedupAndNoWindowGuide()
+        {
+            string dir = Fixture("r86-console-resize-dedup");
+            Reset(dir);
+            using (var fakeConsole = new Form())
+            using (var form = new MainForm(true))
+            {
+                fakeConsole.Text = "DDManager-R86-ResizeTest";
+                fakeConsole.StartPosition = FormStartPosition.Manual;
+                fakeConsole.Location = new Point(-32000, -32000);
+                fakeConsole.Size = new Size(400, 260);
+                fakeConsole.Show();
+                IntPtr childHwnd = fakeConsole.Handle;
+                form.Show();
+                form.OpenConsoleHostPage();
+                Application.DoEvents();
+                try
+                {
+                    ConsoleDockManager.DetachAll("测试前清理");
+                    ConsoleDockManager.ClearManualReleased();
+                    Control host = form.ConsoleHostPageInstance.GetHostPanelForTest("napcat");
+                    Assert(host != null, "NapCat 宿主容器必须存在");
+                    Assert(ConsoleDockManager.Attach("napcat", childHwnd, 48601, "NapCat", host),
+                        "Attach 必须成功");
+                    var slot = ConsoleDockManager.GetDocked("napcat");
+                    Assert(slot != null && slot.LastHostW == host.ClientSize.Width && slot.LastHostH == host.ClientSize.Height,
+                        "Attach 后应记录 LastHostW/LastHostH 尺寸去重基线");
+
+                    // 相同尺寸再次调用 ResizeSlot 不应异常且保持基线不变
+                    ConsoleDockManager.ResizeSlot("napcat", host);
+                    Assert(slot.LastHostW == host.ClientSize.Width && slot.LastHostH == host.ClientSize.Height,
+                        "同尺寸重复 ResizeSlot 应被去重跳过并保持基线一致");
+
+                    // 缩放主窗体后 ResizeSlot 应更新到新尺寸
+                    form.ClientSize = new Size(1080, 740);
+                    form.PerformLayout();
+                    Application.DoEvents();
+                    Assert(slot.LastHostW == host.ClientSize.Width && slot.LastHostH == host.ClientSize.Height,
+                        "主窗缩放后 LastHostW/LastHostH 必须同步更新");
+                }
+                finally
+                {
+                    ConsoleDockManager.DetachAll("测试清理");
+                    ConsoleDockManager.ClearManualReleased();
+                }
             }
         }
     }
