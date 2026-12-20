@@ -2952,7 +2952,7 @@ namespace DDBOTManagerTests
                         string p = ctx.Request.Url.AbsolutePath;
                         string resp = "{\"ok\":true}";
                         if (p == "/api/v1/health") resp = "{\"ok\":true,\"uptimeSec\":10,\"version\":\"next-dev\"}";
-                        else if (p == "/api/v1/login/qrcode") resp = "{\"ok\":true,\"sessionId\":\"s-r87\",\"pngBase64\":\"" + fakePngB64 + "\"}";
+                        else if (p == "/api/v1/login/qrcode") resp = "{\"ok\":true,\"session\":\"s-r87\",\"image\":\"data:image/png;base64," + fakePngB64 + "\"}";
                         byte[] buf = Encoding.UTF8.GetBytes(resp);
                         ctx.Response.StatusCode = 200;
                         ctx.Response.ContentType = "application/json";
