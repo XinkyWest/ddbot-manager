@@ -2889,8 +2889,12 @@ namespace DDBOTManagerTests
 
             Assert(MailCommand.IsAllowedSender("=?utf-8?B?5bCP5pif5pif?= <736719642@qq.com>", "736719642@qq.com"),
                 "编码显示名 + 匹配邮箱应通过白名单");
-            Assert(!MailCommand.IsAllowedSender("attacker@evil.com", "736719642@qq.com"),
-                "非 NotifyTo 陌生发件人必须被白名单拦截");
+            Assert(!MailCommand.IsAllowedSender("xinkywest@qq.com", "736719642@qq.com", ""),
+                "未配置别名白名单时，QQ 英文别名应被拦截");
+            Assert(MailCommand.IsAllowedSender("=?utf-8?B?eGlua3l3ZXN0?= <xinkywest@qq.com>", "736719642@qq.com", "xinkywest@qq.com"),
+                "配置 MailCmdAllowFrom 别名后，QQ 英文别名应放行");
+            Assert(!MailCommand.IsAllowedSender("attacker@evil.com", "736719642@qq.com", "xinkywest@qq.com"),
+                "非 NotifyTo 且非别名的陌生发件人必须被白名单拦截");
 
             string encSub = "=?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes("Re: 【凭证失效】DDBOT 微博登录态已失效")) + "?=";
             string decSub = MailCommand.DecodeMimeHeader(encSub);

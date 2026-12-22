@@ -316,6 +316,7 @@ namespace DDBOTManager
 
             int my2 = AddFieldsToContainer(mailCard, my + 68, new string[][] {
                 new string[]{"MailResendKeyword", "重发触发关键词", null},
+                new string[]{"MailCmdAllowFrom", "指令白名单别名(可选)", null},
                 new string[]{"ImapHost", "IMAP 服务器(留空自动)", null}
             }, cardInner);
 
@@ -326,7 +327,7 @@ namespace DDBOTManager
                 Font = new Font("Microsoft YaHei UI", 8.4f),
                 ForeColor = MainForm.FgDim,
                 BackColor = cardInner,
-                Text = "提示：授权码会明文存在 ddbot-manager.ini 里，不要发给别人；端口建议把 465 放第一位（例如 465,587,25）。\n开启「邮件回复重发二维码」后，收到二维码邮件若过期，用通知收件人邮箱直接回复关键词（默认「重发」，多个用逗号分隔）即可远程重发最新二维码。\nIMAP 服务器留空将自动按 SMTP 地址推导（如 smtp.163.com → imap.163.com:993）。"
+                Text = "提示：授权码会明文存在 ddbot-manager.ini 里，不要发给别人；端口建议把 465 放第一位（例如 465,587,25）。\n开启「邮件回复重发二维码」后，用通知收件人（或上方白名单别名，逗号分隔）直接回复「重发」即可远程获取最新二维码。\nIMAP 服务器留空将自动按 SMTP 地址推导（如 smtp.163.com → imap.163.com:993）。"
             };
             mailCard.Controls.Add(pwdChk);
             mailCard.Height = my2 + 78;

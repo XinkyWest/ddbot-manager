@@ -117,12 +117,13 @@ namespace DDBOTManager
             return m2.Success ? m2.Groups[1].Value.Trim().ToLowerInvariant() : "";
         }
 
-        /// <summary>校验发件人是否命中 NotifyTo 白名单（支持逗号/分号分隔多个通知收件人）。</summary>
-        public static bool IsAllowedSender(string fromHeader, string notifyToCfg)
+        /// <summary>校验发件人是否命中 NotifyTo 或附加别名白名单 MailCmdAllowFrom（支持逗号/分号/空格分隔多个邮箱）。</summary>
+        public static bool IsAllowedSender(string fromHeader, string notifyToCfg, string allowFromCfg = "")
         {
             string from = ExtractEmailAddress(fromHeader);
-            if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(notifyToCfg)) return false;
-            string[] allowed = notifyToCfg.Split(new char[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (string.IsNullOrEmpty(from)) return false;
+            string combined = (notifyToCfg ?? "") + "," + (allowFromCfg ?? "");
+            string[] allowed = combined.Split(new char[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string a in allowed)
             {
                 string norm = ExtractEmailAddress(a);
@@ -431,12 +432,13 @@ namespace DDBOTManager
 
             if (Interlocked.CompareExchange(ref pollBusy, 1, 0) != 0) return;
             string kwCfg = G.CfgGet("MailResendKeyword");
+            string allowFromCfg = (G.CfgGet("MailCmdAllowFrom") ?? "").Trim();
             Task.Run(delegate
             {
                 try
                 {
                     string err;
-                    var cmds = PollOnceCore(host, port, true, user, pass, notifyTo, kwCfg, out err);
+                    var cmds = PollOnceCore(host, port, true, user, pass, notifyTo, kwCfg, out err, allowFromCfg);
                     if (!string.IsNullOrEmpty(err))
                     {
                         lock (StateLock)
@@ -475,7 +477,7 @@ namespace DDBOTManager
         /// </summary>
         internal static List<ReceivedCommand> PollOnceCore(
             string host, int port, bool useSsl, string user, string pass,
-            string notifyToCfg, string keywordCfg, out string err)
+            string notifyToCfg, string keywordCfg, out string err, string allowFromCfg = "")
         {
             err = "";
             var cmds = new List<ReceivedCommand>();
@@ -581,7 +583,8 @@ namespace DDBOTManager
                                 lastUid = initUid;
                                 baselinePrimed = true;
                             }
-                            G.Log("【邮件指令】IMAP 监听已就绪（" + host + ":" + port + "，仅响应来自 " + notifyToCfg + " 的「" + PrimaryKeyword() + "」回复）");
+                            string allowDesc = string.IsNullOrEmpty(allowFromCfg) ? notifyToCfg : (notifyToCfg + " / " + allowFromCfg);
+                            G.Log("【邮件指令】IMAP 监听已就绪（" + host + ":" + port + "，仅响应来自 " + allowDesc + " 的「" + PrimaryKeyword() + "」回复）");
                             SendLogout(reader, writer, nextTag);
                             return cmds;
                         }
@@ -612,9 +615,19 @@ namespace DDBOTManager
                             if (string.IsNullOrEmpty(hdrRaw)) continue;
 
                             string fromHdr = GetHeaderValue(hdrRaw, "From");
-                            if (!IsAllowedSender(fromHdr, notifyToCfg)) continue;
-
                             string subHdr = DecodeMimeHeader(GetHeaderValue(hdrRaw, "Subject"));
+                            if (!IsAllowedSender(fromHdr, notifyToCfg, allowFromCfg))
+                            {
+                                string fromAddr = ExtractEmailAddress(fromHdr);
+                                if (!string.IsNullOrEmpty(fromAddr) &&
+                                    (subHdr.IndexOf("DDBOT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     subHdr.IndexOf("掉线", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     subHdr.IndexOf("凭证失效", StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    G.Log("【邮件指令】忽略非白名单发件人 " + fromAddr + "（如需允许别名发指令，请在「邮件与通知」的「指令白名单别名」中添加）");
+                                }
+                                continue;
+                            }
                             string fullRaw = FetchLiteral(reader, writer, nextTag, uid, "BODY.PEEK[]<0." + MaxBodyFetchBytes + ">");
                             string replyText = ExtractReplyBodyText(fullRaw);
 

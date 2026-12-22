@@ -292,3 +292,9 @@
 - **彻底修复 `RestoreDetachedWindow` 触发 `conhost.exe` `0xc0000409 (0x6b36b)` 崩溃（`src/ConsoleHostPage.cs`）**：
   - 释放窗口回桌面时改用 `SWP_NOSIZE` 保持当前宽度并移除 `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`，避免 Windows Server 2022 `conhost.exe (10.0.20348)` 在释放重排宽字符/VT 缓冲区时触发 `TextBuffer::Reflow` 崩溃。
 - **验证与发布**：版本号升至 `88.0.0.0`，新增 `AUTO-ADM-049` PASS，推送 `r88-20261220` 经 GitHub Actions 全量构建发布并无损热升级至 `lhins-5q49tl4b`。
+
+## 2026-12-22 R89：邮件回复指令支持附加白名单别名（`MailCmdAllowFrom`）
+- **别名白名单与拦截日志（`src/Util.cs`、`src/MailCommand.cs`、`src/ConfigForm.cs`）**：
+  - 新增默认为空的配置项 `MailCmdAllowFrom`（「邮件与通知」页「指令白名单别名(可选)」，支持逗号/分号分隔多个别名邮箱，兼容 QQ 邮箱数字号与英文别名混用）。
+  - `MailCommand.IsAllowedSender` 同时核对 `NotifyTo` 与 `MailCmdAllowFrom`；遇到非白名单发件人回复告警邮件时输出明确日志提示，不再静默跳过。
+- **验证与部署**：版本号升至 `89.0.0.0`，扩展 `AUTO-ADM-047` 覆盖默认拦截/别名放行/陌生人拦截，推送 `r89-20261222` 经 GitHub Actions 构建发布并在 `lhins-5q49tl4b` 配置 `MailCmdAllowFrom=xinkywest@qq.com` 后无损热升级至 R89。
