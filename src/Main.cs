@@ -1577,6 +1577,8 @@ namespace DDBOTManager
                 }
                 // ---- R87：邮件回复远程指令（IMAP 收件箱轮询，收到用户回复关键词后重发最新二维码） ----
                 MailCommand.TickAsync(HandleMailCommand);
+                // ---- R90：NTQQ 富媒体通道假死自动自愈（连续多次 rich media transfer failed 时自动重启 NapCat） ----
+                TickRichMediaWatchdog();
             }
             catch { }
         }
@@ -2603,6 +2605,8 @@ namespace DDBOTManager
                 }
                 // ---- R87：邮件回复远程指令（IMAP 收件箱轮询，收到用户回复关键词后重发最新二维码） ----
                 MailCommand.TickAsync(HandleMailCommand);
+                // ---- R90：NTQQ 富媒体通道假死自动自愈（连续多次 rich media transfer failed 时自动重启 NapCat） ----
+                TickRichMediaWatchdog();
             }
             catch { }
         }
@@ -4416,6 +4420,49 @@ namespace DDBOTManager
                 BuildQqQrMailContent(baseBody, fetchedAt, out fullBody, out caption);
                 Net.SendNotifyAsync(title, fullBody, fetched, caption);
             });
+        }
+
+        internal static DateTime? LastRichMediaRecoverAt = null;
+        internal const int RichMediaFailThreshold = 3;
+        internal const int RichMediaRecoverCoolMin = 30;
+        internal static Action RichMediaRestartOverrideForTest = null;
+
+        /// <summary>
+        /// R90：检测 DDBOT 连续出现 rich media transfer failed（NTQQ 富媒体上传通道半假死），
+        /// 在 15 分钟内累计达到 3 次独立失败且不在冷却期（30 分钟）时自动重启 NapCat 恢复推送并通知。
+        /// </summary>
+        internal bool TickRichMediaWatchdog()
+        {
+            if (G.IsAnyMaintenanceActive()) return false;
+            if (Volatile.Read(ref NapCatRestartBusy) == 1) return false;
+            if (G.NapCatMuteUntil != null && DateTime.Now < G.NapCatMuteUntil.Value) return false;
+            if (DdbotLog.RichMediaFailCount < RichMediaFailThreshold || DdbotLog.LastRichMediaFailAt == null) return false;
+            if ((DateTime.Now - DdbotLog.LastRichMediaFailAt.Value).TotalMinutes >= 15)
+            {
+                DdbotLog.ResetRichMediaFail();
+                return false;
+            }
+            if (LastRichMediaRecoverAt != null && (DateTime.Now - LastRichMediaRecoverAt.Value).TotalMinutes < RichMediaRecoverCoolMin)
+                return false;
+
+            int fails = DdbotLog.RichMediaFailCount;
+            LastRichMediaRecoverAt = DateTime.Now;
+            DdbotLog.ResetRichMediaFail();
+            G.Log("检测到连续 " + fails + " 次图文推送失败（rich media transfer failed，NTQQ 图片通道假死），自动重启 NapCat 恢复");
+            if (RichMediaRestartOverrideForTest != null)
+            {
+                RichMediaRestartOverrideForTest();
+            }
+            else
+            {
+                RestartNapCatSafe();
+            }
+            Net.SendNotifyAsync("【自动自愈】NapCat 发图通道异常，已自动重启",
+                "来源：DDBOT 管理器健康巡检\n时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
+                "\n现象：检测到连续 " + fails + " 次群推送触发 rich media transfer failed（NTQQ 富媒体上传通道假死）。" +
+                "\n处理：管理器已自动重启 NapCat 以恢复图片推送（30 分钟内最多自动处理 1 次，防止触发风控）；重启后将自动尝试快速登录/密码登录。",
+                null, null);
+            return true;
         }
 
         // ================= R87：邮件回复远程重发二维码处理 =================

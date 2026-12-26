@@ -1970,6 +1970,25 @@ namespace DDBOTManager
         public static DateTime? LastWeiboQrAt = null;
         /// 观测到 "二维码已保存:" 的时刻（图已落盘）
         public static DateTime? LastWeiboQrSavedAt = null;
+        public static int RichMediaFailCount = 0;
+        public static DateTime? LastRichMediaFailAt = null;
+
+        public static void ResetRichMediaFail()
+        {
+            RichMediaFailCount = 0;
+            LastRichMediaFailAt = null;
+        }
+
+        internal static bool IsRichMediaTransferFailedLog(string ln)
+        {
+            if (string.IsNullOrEmpty(ln)) return false;
+            if (ln.IndexOf("rich media transfer failed", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (ln.IndexOf("retcode=1200", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                (ln.IndexOf("sendMsg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 ln.IndexOf("onMsgInfoListUpdate", StringComparison.OrdinalIgnoreCase) >= 0))
+                return true;
+            return false;
+        }
         /// 用户手动点「重新获取」的时刻：5 分钟窗内绕过新鲜度/幂等门（手动意图优先）
         public static DateTime? UserRequestedQrAt = null;
 
@@ -2188,8 +2207,24 @@ namespace DDBOTManager
                     raw.Contains("bot 已上线") || raw.Contains("BOT已上线"))
                 {
                     LastBotOnlineAt = DateTime.Now;
+                    ResetRichMediaFail();
                     Match m = Regex.Match(raw, @"(?:Bot online:|bot\s*已上线[：:])\s*(\d{5,12})", RegexOptions.IgnoreCase);
                     if (m.Success) LastBotUin = m.Groups[1].Value;
+                }
+                if (IsRichMediaTransferFailedLog(raw))
+                {
+                    DateTime nowRm = DateTime.Now;
+                    if (LastRichMediaFailAt == null || (nowRm - LastRichMediaFailAt.Value).TotalMinutes >= 15)
+                    {
+                        RichMediaFailCount = 1;
+                        LastRichMediaFailAt = nowRm;
+                    }
+                    else if ((nowRm - LastRichMediaFailAt.Value).TotalSeconds >= 8)
+                    {
+                        // 单条群消息失败 DDBOT 会同秒连打 3 行日志，8 秒去重避免 1 条失败被误算为 3 次
+                        RichMediaFailCount++;
+                        LastRichMediaFailAt = nowRm;
+                    }
                 }
                 if (raw.Contains("B站扫码登陆成功") || raw.Contains("B站扫码登录成功")) LastBiliScanOkAt = DateTime.Now;
                 if (raw.Contains("微博扫码登陆成功") || raw.Contains("微博扫码登录成功")) LastWeiboScanOkAt = DateTime.Now;

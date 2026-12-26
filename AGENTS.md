@@ -298,3 +298,9 @@
   - 新增默认为空的配置项 `MailCmdAllowFrom`（「邮件与通知」页「指令白名单别名(可选)」，支持逗号/分号分隔多个别名邮箱，兼容 QQ 邮箱数字号与英文别名混用）。
   - `MailCommand.IsAllowedSender` 同时核对 `NotifyTo` 与 `MailCmdAllowFrom`；遇到非白名单发件人回复告警邮件时输出明确日志提示，不再静默跳过。
 - **验证与部署**：版本号升至 `89.0.0.0`，扩展 `AUTO-ADM-047` 覆盖默认拦截/别名放行/陌生人拦截，推送 `r89-20261222` 经 GitHub Actions 构建发布并在 `lhins-5q49tl4b` 配置 `MailCmdAllowFrom=xinkywest@qq.com` 后无损热升级至 R89。
+
+## 2026-12-26 R90：NTQQ 富媒体通道假死（`rich media transfer failed`）自动自愈守护
+- **日志去重识别与自动重启（`src/Util.cs`、`src/Main.cs`）**：
+  - `DdbotLog.Pump()` 增量监听 `rich media transfer failed` / `retcode=1200 + sendMsg`，采用 8 秒去重窗（将 DDBOT 单条群消息失败同秒连打的 3 行日志归一为 1 次独立失败），并在 `Bot online` / 15 分钟过期后自动清零。
+  - `MainForm.TickRichMediaWatchdog()`（不依赖 Admin API，新旧 DDBOT 通用）在 15 分钟内累计达到 3 次独立失败且不在维护/静默/30 分钟防风控冷却期内时，自动调用 `RestartNapCatSafe()` 重启 NapCat 恢复图片上传通道，并发送 1 封「【自动自愈】NapCat 发图通道异常，已自动重启」邮件通知。
+- **验证与部署**：版本号升至 `90.0.0.0`，新增 `AUTO-ADM-050` PASS，推送 `r90-20261226` 经 GitHub Actions 构建发布并无损热升级至 `lhins-5q49tl4b`。

@@ -65,6 +65,7 @@ namespace DDBOTManagerTests
             Run("AUTO-ADM-047", "R87 邮件回复指令解析：IMAP推导、MIME解码、白名单校验、关键词与平台识别", AdminMailCommandParsingAndSecurity);
             Run("AUTO-ADM-048", "R87 邮件回复远程重发端到端：Mock IMAP(ID握手/UID基线/白名单)与微博/QQ重发闭环", AdminMailCommandEndToEndImapResend);
             Run("AUTO-ADM-049", "R88 后台无控制台窗口运行自动切换实时日志接入视图与ANSI剥离校验", AdminConsoleHeadlessLogFallbackView);
+            Run("AUTO-ADM-050", "R90 富媒体通道假死(rich media transfer failed)去重计数、自动重启自愈与30分钟防风控冷却", AdminRichMediaTransferFailedWatchdog);
         }
 
         private static void ResetDdbotLogStatics()
@@ -3128,6 +3129,76 @@ namespace DDBOTManagerTests
                 var infoLbl = UiTree(page).OfType<Label>().Single(c => c.Name == "TerminalActiveInfo");
                 Assert(infoLbl.Text.Contains("实时日志视图"), "状态栏必须明确提示已自动切换实时日志视图，实际：" + infoLbl.Text);
                 form.Hide();
+            }
+        }
+
+        private static void AdminRichMediaTransferFailedWatchdog()
+        {
+            string dir = Fixture("r90-rich-media-watchdog");
+            Reset(dir);
+            string ddDir = Path.Combine(dir, "DDBOT");
+            string logDir = Path.Combine(ddDir, "logs");
+            Directory.CreateDirectory(logDir);
+            string todayLog = Path.Combine(logDir, DateTime.Now.ToString("yyyy-MM-dd") + ".log");
+            File.WriteAllText(todayLog, "time=\"2026-12-26T22:00:00+08:00\" level=\"info\" msg=\"init\"\n", Encoding.UTF8);
+            G.CfgSet("DDBotDir", ddDir);
+
+            var oldCap = Net.NotifyCaptureForTest;
+            var oldRestart = MainForm.RichMediaRestartOverrideForTest;
+            var sent = new List<string>();
+            int restarts = 0;
+            Net.NotifyCaptureForTest = delegate(string t, string b, byte[] img, string cap) { sent.Add(t + "\n" + b); };
+            MainForm.RichMediaRestartOverrideForTest = delegate() { restarts++; };
+            try
+            {
+                ResetDdbotLogStatics();
+                DdbotLog.ResetRichMediaFail();
+                MainForm.LastRichMediaRecoverAt = null;
+                G.NapCatMuteUntil = null;
+                DdbotLog.Pump(); // prime offset
+
+                // 1. 同一条推送失败 DDBOT 同秒连打 3 行 rich media transfer failed → 去重后只能计 1 次，绝不能误触发重启
+                File.AppendAllText(todayLog,
+                    "level=\"warning\" msg=\"SendApi error: retcode=1200 errMsg=rich media transfer failed\"\n" +
+                    "level=\"error\" msg=\"群消息发送失败：rich media transfer failed\"\n" +
+                    "level=\"error\" msg=\"request rejected: retcode=1200 rich media transfer failed\"\n",
+                    Encoding.UTF8);
+                DdbotLog.Pump();
+                Assert(DdbotLog.RichMediaFailCount == 1, "同秒 3 行失败日志应去重为 1 次，实际=" + DdbotLog.RichMediaFailCount);
+
+                using (var form = new MainForm(true))
+                {
+                    Assert(!form.TickRichMediaWatchdog() && restarts == 0, "仅 1 次失败不应触发自动重启");
+
+                    // 2. 模拟间隔 >8 秒后第 2、第 3 次独立失败
+                    DdbotLog.LastRichMediaFailAt = DateTime.Now.AddSeconds(-15);
+                    File.AppendAllText(todayLog, "level=\"error\" msg=\"rich media transfer failed\"\n", Encoding.UTF8);
+                    DdbotLog.Pump();
+                    Assert(DdbotLog.RichMediaFailCount == 2, "第 2 次独立失败计数应为 2");
+                    Assert(!form.TickRichMediaWatchdog() && restarts == 0, "2 次失败仍未达阈值 3");
+
+                    DdbotLog.LastRichMediaFailAt = DateTime.Now.AddSeconds(-15);
+                    File.AppendAllText(todayLog, "level=\"error\" msg=\"retcode=1200 NodeIKernelMsgService/sendMsg\"\n", Encoding.UTF8);
+                    DdbotLog.Pump();
+                    Assert(DdbotLog.RichMediaFailCount == 3, "第 3 次独立失败计数应为 3");
+
+                    Assert(form.TickRichMediaWatchdog(), "达到 3 次独立失败必须触发自动自愈");
+                    Assert(restarts == 1, "应调用 1 次 NapCat 重启，实际=" + restarts);
+                    Assert(DdbotLog.RichMediaFailCount == 0, "触发自愈后失败计数应清零");
+                    Assert(sent.Count == 1 && sent[0].Contains("自动自愈"), "应发送 1 封自动自愈邮件");
+
+                    // 3. 30 分钟冷却期内再次累计 3 次失败也不得重复重启（防风控）
+                    DdbotLog.RichMediaFailCount = 3;
+                    DdbotLog.LastRichMediaFailAt = DateTime.Now;
+                    Assert(!form.TickRichMediaWatchdog() && restarts == 1, "30 分钟冷却期内绝不得重复重启 NapCat");
+                }
+            }
+            finally
+            {
+                Net.NotifyCaptureForTest = oldCap;
+                MainForm.RichMediaRestartOverrideForTest = oldRestart;
+                MainForm.LastRichMediaRecoverAt = null;
+                DdbotLog.ResetRichMediaFail();
             }
         }
     }
